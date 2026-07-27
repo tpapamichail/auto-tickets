@@ -1,6 +1,6 @@
 # T22 — Pipeline wiring & finalize
 
-    Status: todo
+    Status: done
     Phase: 6
     depends_on: T15, T16, T20, T21
     blocks: T25

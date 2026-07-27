@@ -83,6 +83,18 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    // `POLLER_ENABLED=false` σημαίνει «το instance δεν σαρώνει εισερχόμενα»:
+    // ο worker, ο reaper και τα endpoints δουλεύουν κανονικά. Χρήσιμο σε e2e
+    // και σε τοπικό τρέξιμο χωρίς έγκυρα credentials Zoho — αλλιώς το boot και
+    // μόνο αρκεί για να χτυπηθεί το πραγματικό API.
+    if (!this.config.pollerEnabled) {
+      this.logger.warn(
+        'Ο poller είναι απενεργοποιημένος (POLLER_ENABLED=false) — ' +
+          'κανένας κύκλος σάρωσης δεν θα τρέξει.',
+      );
+      return;
+    }
+
     const interval = setInterval(() => {
       void this.pollOnce();
     }, this.config.pollIntervalSeconds * 1000);

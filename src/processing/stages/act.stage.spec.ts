@@ -570,78 +570,126 @@ describe('ActStage — APPEND_TO_TICKET', () => {
   });
 });
 
-describe('ActStage — NEEDS_REVIEW', () => {
-  const decision: Decision = { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' };
+describe('ActStage — NEEDS_REVIEW / SKIP', () => {
+  it.each([
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+    ['SKIP', { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }],
+  ] as const)(
+    'δεν αγγίζει το Desk και δεν μετακινεί τίποτα στο execute για %s',
+    async (_kind, decision) => {
+      const harness = await createHarness();
 
-  it('μετακινεί το μήνυμα στον φάκελο review χωρίς καμία κλήση στο Desk', async () => {
+      const result = await harness.stage.execute(context(), decision);
+
+      // Η μετακίνηση ανήκει πλέον στο finalize (T22): πρώτα γράφεται το Mongo.
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+      expect(harness.desk.createContact).not.toHaveBeenCalled();
+      expect(harness.desk.createTicket).not.toHaveBeenCalled();
+      expect(harness.desk.addComment).not.toHaveBeenCalled();
+      expect(result).toEqual<ActResult>({ executed: true });
+    },
+  );
+});
+
+describe('ActStage — moveForDecision', () => {
+  const needsReview: Decision = {
+    kind: 'NEEDS_REVIEW',
+    reason: 'LOW_CONFIDENCE',
+  };
+  const skip: Decision = { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' };
+
+  it('μετακινεί στον φάκελο review όσα χρειάζονται ανθρώπινη κρίση', async () => {
     const harness = await createHarness();
 
-    const result = await harness.stage.execute(context(), decision);
+    const result = await harness.stage.moveForDecision(context(), needsReview);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
       REVIEW_FOLDER_ID,
     );
-    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
-    expect(harness.desk.createContact).not.toHaveBeenCalled();
-    expect(harness.desk.createTicket).not.toHaveBeenCalled();
-    expect(harness.desk.addComment).not.toHaveBeenCalled();
-    expect(result).toEqual<ActResult>({
-      executed: true,
-      movedToFolderId: REVIEW_FOLDER_ID,
-    });
+    expect(result).toEqual({ moved: true, folderId: REVIEW_FOLDER_ID });
   });
 
-  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος review', async () => {
-    const harness = await createHarness({ zohoMailReviewFolderId: '   ' });
-
-    const result = await harness.stage.execute(context(), decision);
-
-    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result.executed).toBe(true);
-    expect(result.movedToFolderId).toBeUndefined();
-    expect(result.warnings).toEqual(['FOLDER_NOT_CONFIGURED']);
-  });
-
-  it('δεν ακυρώνει την απόφαση όταν αποτύχει η μετακίνηση', async () => {
-    const harness = await createHarness();
-    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
-
-    const result = await harness.stage.execute(context(), decision);
-
-    expect(result.executed).toBe(true);
-    expect(result.warnings).toEqual(['MOVE_FAILED']);
-  });
-});
-
-describe('ActStage — SKIP', () => {
-  const decision: Decision = { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' };
-
-  it('μετακινεί το μήνυμα στον φάκελο processed χωρίς καμία κλήση στο Desk', async () => {
+  it('μετακινεί στον φάκελο processed όσα απορρίφθηκαν', async () => {
     const harness = await createHarness();
 
-    const result = await harness.stage.execute(context(), decision);
+    const result = await harness.stage.moveForDecision(context(), skip);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
       PROCESSED_FOLDER_ID,
     );
-    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
-    expect(harness.desk.createContact).not.toHaveBeenCalled();
-    expect(harness.desk.createTicket).not.toHaveBeenCalled();
-    expect(harness.desk.addComment).not.toHaveBeenCalled();
-    expect(result).toEqual<ActResult>({
-      executed: true,
-      movedToFolderId: PROCESSED_FOLDER_ID,
-    });
+    expect(result).toEqual({ moved: true, folderId: PROCESSED_FOLDER_ID });
+  });
+
+  it.each([
+    [
+      'CREATE_TICKET',
+      { kind: 'CREATE_TICKET', classification: CLASSIFICATION },
+    ],
+    [
+      'APPEND_TO_TICKET',
+      { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
+    ],
+  ] as const)(
+    'δεν μετακινεί το email όταν το αίτημα έγινε ticket (%s)',
+    async (_kind, decision) => {
+      const harness = await createHarness();
+
+      const result = await harness.stage.moveForDecision(context(), decision);
+
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(result).toEqual({ moved: false });
+    },
+  );
+
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος review', async () => {
+    const harness = await createHarness({ zohoMailReviewFolderId: '   ' });
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
   });
 
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος processed', async () => {
     const harness = await createHarness({ zohoMailProcessedFolderId: '' });
 
-    const result = await harness.stage.execute(context(), decision);
+    const result = await harness.stage.moveForDecision(context(), skip);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result.warnings).toEqual(['FOLDER_NOT_CONFIGURED']);
+    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+  });
+
+  it('δεν πετά ποτέ όταν αποτύχει η κλήση — επιστρέφει warning', async () => {
+    const harness = await createHarness();
+    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(result).toEqual({ moved: false, warning: 'MOVE_FAILED' });
+  });
+
+  it('δεν μετακινεί τίποτα σε shadow mode', async () => {
+    const harness = await createHarness({ shadowMode: true });
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false });
+  });
+
+  it('θεωρεί shadow mode το config που δεν διαβάζεται και δεν μετακινεί', async () => {
+    const harness = await createHarness({
+      get shadowMode(): boolean {
+        throw new Error('το env δεν φορτώθηκε');
+      },
+    });
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false });
   });
 });

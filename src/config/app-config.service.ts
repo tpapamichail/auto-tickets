@@ -177,6 +177,10 @@ export class AppConfigService {
     return this.get('SHADOW_MODE');
   }
 
+  get pollerEnabled(): boolean {
+    return this.get('POLLER_ENABLED');
+  }
+
   get pollIntervalSeconds(): number {
     return this.get('POLL_INTERVAL_SECONDS');
   }

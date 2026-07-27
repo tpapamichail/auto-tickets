@@ -1,0 +1,302 @@
+import { Logger } from '@nestjs/common';
+
+import { Classification } from '../../classification/llm/classification.schema';
+import { MetricsService } from '../../metrics/metrics.service';
+import {
+  ProcessedMessageRepository,
+  StatusPatch,
+} from '../../persistence/repositories/processed-message.repository';
+import { Decision, PipelineContext } from '../pipeline.types';
+import { ActStage, MoveResult } from './act.stage';
+import { DecisionOutcome } from './decide.stage';
+import { FinalizeStage } from './finalize.stage';
+
+const CLASSIFICATION: Classification = {
+  isSupportRequest: true,
+  confidence: 0.9,
+  reasoning: 'Ο πελάτης αναφέρει πρόβλημα.',
+  category: 'hosting',
+  priority: 'Normal',
+  suggestedSubject: 'Πρόβλημα πρόσβασης',
+  summary: 'Δεν μπαίνει στο cPanel.',
+  containsCredentials: false,
+};
+
+const CREATE_TICKET: Decision = {
+  kind: 'CREATE_TICKET',
+  classification: CLASSIFICATION,
+};
+
+function context(): PipelineContext {
+  return {
+    zohoMessageId: 'msg-1',
+    summary: {
+      messageId: 'msg-1',
+      threadId: 'thr-1',
+      folderId: 'inbox',
+      fromAddress: 'pelatis@example.com',
+      subject: 'Δεν μπαίνω στο cPanel',
+      receivedTime: new Date('2026-01-01T10:00:00.000Z'),
+    },
+    bodyText: 'Το μυστικό περιεχόμενο του πελάτη',
+  };
+}
+
+interface Harness {
+  stage: FinalizeStage;
+  markStatus: jest.Mock<Promise<void>, [string, StatusPatch]>;
+  moveForDecision: jest.Mock<Promise<MoveResult>, [PipelineContext, Decision]>;
+  recordMessage: jest.Mock<void, [string, string, boolean]>;
+  order: string[];
+}
+
+function createHarness(move: MoveResult = { moved: false }): Harness {
+  const order: string[] = [];
+
+  const markStatus = jest.fn<Promise<void>, [string, StatusPatch]>(() => {
+    order.push('markStatus');
+    return Promise.resolve();
+  });
+
+  const moveForDecision = jest.fn<
+    Promise<MoveResult>,
+    [PipelineContext, Decision]
+  >(() => {
+    order.push('moveForDecision');
+    return Promise.resolve(move);
+  });
+
+  const recordMessage = jest.fn<void, [string, string, boolean]>();
+
+  const stage = new FinalizeStage(
+    { markStatus } as unknown as ProcessedMessageRepository,
+    { moveForDecision } as unknown as ActStage,
+    { recordMessage } as unknown as MetricsService,
+  );
+
+  return { stage, markStatus, moveForDecision, recordMessage, order };
+}
+
+const outcome = (decision: Decision): DecisionOutcome => ({
+  decision,
+  decisionPath: decision.kind === 'CREATE_TICKET' ? 'LLM' : 'RULE',
+});
+
+beforeEach(() => {
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe('FinalizeStage — εγγραφή στο processed_messages', () => {
+  it('γράφει TICKETED με το ticket id όταν δημιουργήθηκε ticket', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+      executed: true,
+      deskTicketId: 'ticket-99',
+    });
+
+    expect(harness.markStatus).toHaveBeenCalledWith('msg-1', {
+      status: 'TICKETED',
+      decisionPath: 'LLM',
+      decision: CLASSIFICATION,
+      deskTicketId: 'ticket-99',
+      shadowMode: false,
+      lastError: null,
+    });
+  });
+
+  it('γράφει APPENDED όταν το σχόλιο μπήκε σε υπάρχον ticket', async () => {
+    const harness = createHarness();
+    const decision: Decision = {
+      kind: 'APPEND_TO_TICKET',
+      deskTicketId: 'ticket-42',
+    };
+
+    await harness.stage.execute(
+      context(),
+      { decision, decisionPath: 'THREAD_MATCH' },
+      { executed: true, deskTicketId: 'ticket-42' },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'APPENDED',
+      decisionPath: 'THREAD_MATCH',
+      deskTicketId: 'ticket-42',
+      decision: null,
+    });
+  });
+
+  it('γράφει SKIPPED για απόρριψη κανόνα', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'AUTO_SUBMITTED' }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'SKIPPED',
+      deskTicketId: null,
+    });
+  });
+
+  it('γράφει NEEDS_REVIEW για απόφαση ανθρώπινης κρίσης', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(
+      context(),
+      {
+        decision: { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' },
+        decisionPath: 'LLM',
+      },
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'NEEDS_REVIEW',
+    });
+  });
+});
+
+describe('FinalizeStage — shadow mode', () => {
+  it('γράφει shadowMode true και το status που θα έμπαινε', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+      executed: false,
+      wouldBe: CREATE_TICKET,
+    });
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'TICKETED',
+      shadowMode: true,
+      deskTicketId: null,
+    });
+  });
+
+  it('γράφει shadowMode false όταν η ενέργεια εκτελέστηκε πραγματικά', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+      executed: true,
+      deskTicketId: 'ticket-99',
+    });
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      shadowMode: false,
+    });
+  });
+});
+
+describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
+  it('γράφει πρώτα στο Mongo και μετακινεί το email μετά', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+      { executed: true },
+    );
+
+    expect(harness.order).toEqual(['markStatus', 'moveForDecision']);
+  });
+
+  it('δεν μετακινεί το email όταν αποτύχει η εγγραφή στο Mongo', async () => {
+    const harness = createHarness();
+    harness.markStatus.mockRejectedValue(new Error('mongo κάτω'));
+
+    await expect(
+      harness.stage.execute(
+        context(),
+        outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+        { executed: true },
+      ),
+    ).rejects.toThrow('mongo κάτω');
+
+    expect(harness.moveForDecision).not.toHaveBeenCalled();
+  });
+
+  it('κρατά το status που γράφτηκε όταν αποτύχει η μετακίνηση', async () => {
+    const harness = createHarness({ moved: false, warning: 'MOVE_FAILED' });
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus).toHaveBeenCalledTimes(1);
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'SKIPPED',
+    });
+  });
+
+  it('λογάρει warn — όχι error — όταν αποτύχει η μετακίνηση', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn');
+    const error = jest.spyOn(Logger.prototype, 'error');
+    const harness = createHarness({ moved: false, warning: 'MOVE_FAILED' });
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+      { executed: true },
+    );
+
+    expect(warn).toHaveBeenCalled();
+    expect(String(warn.mock.calls[0][0])).toContain('msg-1');
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('δεν αφήνει την εξαίρεση της μετακίνησης να ακυρώσει το finalize', async () => {
+    const harness = createHarness();
+    harness.moveForDecision.mockRejectedValue(new Error('zoho κάτω'));
+
+    await expect(
+      harness.stage.execute(
+        context(),
+        outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+        { executed: true },
+      ),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('FinalizeStage — μετρικές και logs', () => {
+  it('μετρά το μήνυμα με απόφαση, μονοπάτι και shadow mode', async () => {
+    const harness = createHarness();
+
+    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+      executed: false,
+      wouldBe: CREATE_TICKET,
+    });
+
+    expect(harness.recordMessage).toHaveBeenCalledWith(
+      'CREATE_TICKET',
+      'LLM',
+      true,
+    );
+  });
+
+  it('δεν γράφει ποτέ περιεχόμενο email στα logs', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log');
+    const harness = createHarness();
+
+    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+      executed: true,
+      deskTicketId: 'ticket-99',
+    });
+
+    expect(log).toHaveBeenCalled();
+    for (const call of log.mock.calls) {
+      expect(JSON.stringify(call)).not.toContain('μυστικό περιεχόμενο');
+      expect(JSON.stringify(call)).toContain('msg-1');
+    }
+  });
+});

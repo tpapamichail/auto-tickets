@@ -126,6 +126,50 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
     });
   });
 
+  describe('markStatus — shadowMode', () => {
+    it('ξαναγράφει το shadowMode που διαπίστωσε το act stage', async () => {
+      await repository.claim(claimInput({ shadowMode: false }));
+
+      await repository.markStatus('msg-1', {
+        status: 'TICKETED',
+        shadowMode: true,
+      });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.shadowMode).toBe(true);
+    });
+
+    it('αφήνει το shadowMode ανέπαφο όταν δεν δίνεται στο patch', async () => {
+      await repository.claim(claimInput({ shadowMode: true }));
+
+      await repository.markStatus('msg-1', { status: 'SKIPPED' });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.shadowMode).toBe(true);
+    });
+  });
+
+  describe('findByMessageId', () => {
+    it('επιστρέφει την εγγραφή του μηνύματος με τα στοιχεία του claim', async () => {
+      await repository.claim(claimInput());
+
+      const found = await repository.findByMessageId('msg-1');
+
+      expect(found).toMatchObject({
+        zohoMessageId: 'msg-1',
+        zohoThreadId: 'thread-1',
+        folderId: 'folder-1',
+        fromAddress: 'buyer@example.com',
+        subject: 'Ενδιαφέρομαι για το όχημα',
+        status: 'CLAIMED',
+      });
+    });
+
+    it('επιστρέφει null όταν το μήνυμα δεν έχει πιαστεί ποτέ', async () => {
+      await expect(repository.findByMessageId('άγνωστο')).resolves.toBeNull();
+    });
+  });
+
   describe('findStale', () => {
     it('επιστρέφει μόνο CLAIMED εγγραφές παλαιότερες του κατωφλίου', async () => {
       await repository.claim(claimInput({ zohoMessageId: 'stale-1' }));

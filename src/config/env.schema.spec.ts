@@ -156,6 +156,20 @@ describe('validateEnv', () => {
     expect(config.SHADOW_MODE).toBe(true);
   });
 
+  it('ενεργοποιεί τον poller όταν λείπει το POLLER_ENABLED', () => {
+    const env = validEnv();
+    delete env.POLLER_ENABLED;
+
+    expect(validateEnv(env).POLLER_ENABLED).toBe(true);
+  });
+
+  it('επιτρέπει να απενεργοποιηθεί ο poller ρητά', () => {
+    const env = validEnv();
+    env.POLLER_ENABLED = 'false';
+
+    expect(validateEnv(env).POLLER_ENABLED).toBe(false);
+  });
+
   it('σκάει όταν λείπει υποχρεωτική μεταβλητή χωρίς default (π.χ. ZOHO_CLIENT_ID)', () => {
     const env = validEnv();
     delete env.ZOHO_CLIENT_ID;
