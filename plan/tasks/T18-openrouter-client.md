@@ -1,6 +1,6 @@
 # T18 — OpenRouter client + boot verification
 
-    Status: todo
+    Status: done
     Phase: 5
     depends_on: T02
     blocks: T20

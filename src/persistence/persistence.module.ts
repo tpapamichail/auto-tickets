@@ -14,6 +14,10 @@ import {
   ClassificationAudit,
   ClassificationAuditSchema,
 } from './schemas/classification-audit.schema';
+import { ProcessedMessageRepository } from './repositories/processed-message.repository';
+import { ThreadTicketMapRepository } from './repositories/thread-ticket-map.repository';
+import { OAuthTokenRepository } from './repositories/oauth-token.repository';
+import { ClassificationAuditRepository } from './repositories/classification-audit.repository';
 
 @Module({
   imports: [
@@ -24,6 +28,18 @@ import {
       { name: ClassificationAudit.name, schema: ClassificationAuditSchema },
     ]),
   ],
-  exports: [MongooseModule],
+  providers: [
+    ProcessedMessageRepository,
+    ThreadTicketMapRepository,
+    OAuthTokenRepository,
+    ClassificationAuditRepository,
+  ],
+  exports: [
+    MongooseModule,
+    ProcessedMessageRepository,
+    ThreadTicketMapRepository,
+    OAuthTokenRepository,
+    ClassificationAuditRepository,
+  ],
 })
 export class PersistenceModule {}

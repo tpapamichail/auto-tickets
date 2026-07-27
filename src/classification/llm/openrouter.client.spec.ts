@@ -1,0 +1,375 @@
+import { Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import nock from 'nock';
+import { AppConfigService } from '../../config/app-config.service';
+import { OpenRouterClient } from './openrouter.client';
+
+const HOST = 'https://openrouter.test';
+const BASE_PATH = '/api/v1';
+const MODEL = 'vendor/model-x';
+
+type ConfigOverrides = Partial<Record<string, unknown>>;
+
+function configStub(overrides: ConfigOverrides = {}): AppConfigService {
+  return {
+    openRouterApiKey: 'test-key',
+    openRouterBaseUrl: `${HOST}${BASE_PATH}`,
+    openRouterModel: MODEL,
+    openRouterAppUrl: 'https://app.test',
+    openRouterAppTitle: 'zoho-triage',
+    openRouterTimeoutMs: 500,
+    openRouterMaxRetries: 2,
+    openRouterVerifyModelOnBoot: false,
+    openRouterEnablePromptCache: false,
+    ...overrides,
+  } as unknown as AppConfigService;
+}
+
+async function createClient(
+  overrides: ConfigOverrides = {},
+): Promise<OpenRouterClient> {
+  const moduleRef = await Test.createTestingModule({
+    providers: [
+      OpenRouterClient,
+      { provide: AppConfigService, useValue: configStub(overrides) },
+    ],
+  }).compile();
+
+  return moduleRef.get(OpenRouterClient);
+}
+
+const JSON_SCHEMA = {
+  type: 'object',
+  properties: { intent: { type: 'string' } },
+  required: ['intent'],
+  additionalProperties: false,
+};
+
+const PROMPT = {
+  system: 'είσαι ταξινομητής',
+  user: 'θέλω hosting',
+  jsonSchema: JSON_SCHEMA,
+};
+
+function completionBody(content = '{"intent":"support"}') {
+  return {
+    id: 'gen-1',
+    model: MODEL,
+    choices: [{ index: 0, message: { role: 'assistant', content } }],
+    usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 },
+  };
+}
+
+beforeAll(() => {
+  nock.disableNetConnect();
+});
+
+afterAll(() => {
+  nock.enableNetConnect();
+  nock.restore();
+});
+
+afterEach(() => {
+  nock.abortPendingRequests();
+  nock.cleanAll();
+  jest.restoreAllMocks();
+});
+
+describe('OpenRouterClient.complete', () => {
+  it('επιστρέφει το raw περιεχόμενο, το usage και τη διάρκεια της κλήσης', async () => {
+    const scope = nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(200, completionBody());
+
+    const client = await createClient();
+    const result = await client.complete(PROMPT);
+
+    expect(result.raw).toBe('{"intent":"support"}');
+    expect(result.model).toBe(MODEL);
+    expect(result.usage).toEqual({
+      promptTokens: 120,
+      completionTokens: 30,
+      totalTokens: 150,
+    });
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(scope.isDone()).toBe(true);
+  });
+});
+
+describe('OpenRouterClient — το σώμα και οι κεφαλίδες του αιτήματος', () => {
+  interface ChatRequestBody {
+    model: string;
+    messages: unknown[];
+    response_format: unknown;
+  }
+
+  function captureRequest(): {
+    body: () => ChatRequestBody;
+    headers: () => Record<string, string | string[] | undefined>;
+  } {
+    let body = {} as ChatRequestBody;
+    let headers: Record<string, string | string[] | undefined> = {};
+
+    nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(function (_uri, requestBody) {
+        body = requestBody as unknown as ChatRequestBody;
+        headers = this.req.headers;
+        return [200, completionBody()];
+      });
+
+    return { body: () => body, headers: () => headers };
+  }
+
+  it('ζητά strict json_schema με το schema που του δόθηκε', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient();
+    await client.complete({ ...PROMPT, schemaName: 'classification' });
+
+    expect(captured.body().response_format).toEqual({
+      type: 'json_schema',
+      json_schema: {
+        name: 'classification',
+        strict: true,
+        schema: JSON_SCHEMA,
+      },
+    });
+    expect(captured.body().model).toBe(MODEL);
+  });
+
+  it('στέλνει τις κεφαλίδες attribution του OpenRouter', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient();
+    await client.complete(PROMPT);
+
+    expect(captured.headers()['http-referer']).toBe('https://app.test');
+    expect(captured.headers()['x-title']).toBe('zoho-triage');
+  });
+
+  it('παραλείπει το HTTP-Referer όταν δεν έχει οριστεί OPENROUTER_APP_URL', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient({ openRouterAppUrl: undefined });
+    await client.complete(PROMPT);
+
+    expect(captured.headers()['http-referer']).toBeUndefined();
+    expect(captured.headers()['x-title']).toBe('zoho-triage');
+  });
+
+  it('στέλνει το system prompt ως σκέτο κείμενο όταν το prompt cache είναι κλειστό', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient({ openRouterEnablePromptCache: false });
+    await client.complete(PROMPT);
+
+    expect(captured.body().messages[0]).toEqual({
+      role: 'system',
+      content: PROMPT.system,
+    });
+  });
+
+  it('σημαδεύει το system block με cache_control όταν το prompt cache είναι ανοιχτό', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient({ openRouterEnablePromptCache: true });
+    await client.complete(PROMPT);
+
+    expect(captured.body().messages[0]).toEqual({
+      role: 'system',
+      content: [
+        {
+          type: 'text',
+          text: PROMPT.system,
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+    });
+    expect(captured.body().messages[1]).toEqual({
+      role: 'user',
+      content: PROMPT.user,
+    });
+  });
+
+  it('αποτυγχάνει όταν η απάντηση δεν έχει καθόλου περιεχόμενο', async () => {
+    nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(200, { id: 'gen-2', model: MODEL, choices: [], usage: {} });
+
+    const client = await createClient();
+
+    await expect(client.complete(PROMPT)).rejects.toThrow(/κενή απάντηση/);
+  });
+});
+
+describe('OpenRouterClient — retries', () => {
+  it('ξαναπροσπαθεί μετά από 429 και επιστρέφει το αποτέλεσμα της δεύτερης κλήσης', async () => {
+    let calls = 0;
+    nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .times(2)
+      .reply(() => {
+        calls += 1;
+        return calls === 1
+          ? [429, { error: 'rate limited' }]
+          : [200, completionBody()];
+      });
+
+    const client = await createClient({ openRouterMaxRetries: 2 });
+    const result = await client.complete(PROMPT);
+
+    expect(calls).toBe(2);
+    expect(result.raw).toBe('{"intent":"support"}');
+  });
+
+  it('δεν ξαναπροσπαθεί σε 400 — κάνει ακριβώς μία HTTP κλήση', async () => {
+    let calls = 0;
+    nock(HOST)
+      .persist()
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(() => {
+        calls += 1;
+        return [400, { error: { message: 'bad request' } }];
+      });
+
+    const client = await createClient({ openRouterMaxRetries: 2 });
+
+    await expect(client.complete(PROMPT)).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
+  it('ξαναπροσπαθεί σε 500 και σταματά όταν εξαντληθούν οι προσπάθειες', async () => {
+    let calls = 0;
+    nock(HOST)
+      .persist()
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(() => {
+        calls += 1;
+        return [500, { error: { message: 'upstream down' } }];
+      });
+
+    const client = await createClient({ openRouterMaxRetries: 2 });
+
+    await expect(client.complete(PROMPT)).rejects.toThrow();
+    expect(calls).toBe(3);
+  });
+
+  it('δεν ξαναπροσπαθεί όταν το OPENROUTER_MAX_RETRIES είναι 0', async () => {
+    let calls = 0;
+    nock(HOST)
+      .persist()
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(() => {
+        calls += 1;
+        return [503, { error: { message: 'unavailable' } }];
+      });
+
+    const client = await createClient({ openRouterMaxRetries: 0 });
+
+    await expect(client.complete(PROMPT)).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
+  it('αποτυγχάνει μέσα στο όριο του timeout αντί να περιμένει την απάντηση', async () => {
+    nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .delay(2000)
+      .reply(200, completionBody());
+
+    const client = await createClient({
+      openRouterTimeoutMs: 150,
+      openRouterMaxRetries: 0,
+    });
+
+    const startedAt = Date.now();
+    await expect(client.complete(PROMPT)).rejects.toThrow();
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+  });
+});
+
+describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () => {
+  function modelsBody(models: unknown[]) {
+    return { data: models };
+  }
+
+  it('δεν χτυπά καθόλου το /models όταν ο έλεγχος είναι απενεργοποιημένος', async () => {
+    const scope = nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(200, modelsBody([]));
+
+    const client = await createClient({ openRouterVerifyModelOnBoot: false });
+    await client.onModuleInit();
+
+    expect(scope.isDone()).toBe(false);
+  });
+
+  it('περνά όταν το μοντέλο δηλώνει structured_outputs', async () => {
+    const scope = nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(
+        200,
+        modelsBody([
+          {
+            id: MODEL,
+            supported_parameters: ['tools', 'structured_outputs'],
+          },
+        ]),
+      );
+
+    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    await expect(client.onModuleInit()).resolves.toBeUndefined();
+    expect(scope.isDone()).toBe(true);
+  });
+
+  it('σκάει στο boot όταν το μοντέλο δεν υποστηρίζει structured_outputs', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(200, modelsBody([{ id: MODEL, supported_parameters: ['tools'] }]));
+
+    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+
+    await expect(client.onModuleInit()).rejects.toThrow(
+      /structured_outputs[\s\S]*NEEDS_REVIEW/,
+    );
+  });
+
+  it('σκάει στο boot με το slug στο μήνυμα όταν το μοντέλο δεν υπάρχει', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(
+        200,
+        modelsBody([
+          { id: 'other/model', supported_parameters: ['structured_outputs'] },
+        ]),
+      );
+
+    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+
+    await expect(client.onModuleInit()).rejects.toThrow(MODEL);
+  });
+
+  it('προειδοποιεί χωρίς να σκάσει όταν το /models είναι απροσπέλαστο', async () => {
+    nock(HOST).get(`${BASE_PATH}/models`).replyWithError('ECONNREFUSED');
+
+    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+
+    await expect(client.onModuleInit()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('προειδοποιεί χωρίς να σκάσει όταν το /models απαντά με σφάλμα HTTP', async () => {
+    nock(HOST).get(`${BASE_PATH}/models`).reply(500, 'boom');
+
+    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+
+    await expect(client.onModuleInit()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+  });
+});

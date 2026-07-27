@@ -124,7 +124,7 @@ graph TD
 
 | Blocker | Επηρεάζει | Κατάσταση |
 |---|---|---|
-| Λίστα κατηγοριών για το `category` enum | T19 | **Εκκρεμεί** |
+| Λίστα κατηγοριών για το `category` enum | T19 | **Λύθηκε** 2026-07-27 (D4) |
 | `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_PROCESSED_FOLDER_ID` | smoke test | Θέλει scope `ZohoMail.folders.CREATE` και `--create-folders` (D15) |
 | `OPENROUTER_MODEL` slug | T18 boot check | Εκκρεμεί — δες `DECISIONS.md` D10 |
 
