@@ -1,6 +1,6 @@
 # T13 — Poller service
 
-    Status: todo
+    Status: done
     Phase: 3
     depends_on: T06, T09, T12
     blocks: T22

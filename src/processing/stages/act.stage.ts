@@ -1,0 +1,410 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+
+import {
+  sanitizeSingleLine,
+  sanitizeSubject,
+  sanitizeSummary,
+} from '../../common/text/sanitizer';
+import { AppConfigService } from '../../config/app-config.service';
+import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
+import { CreateContactInput } from '../../zoho/desk/dto/contact.dto';
+import { ZohoDeskClient } from '../../zoho/desk/zoho-desk.client';
+import { ZohoMailClient } from '../../zoho/mail/zoho-mail.client';
+import {
+  ClassificationResult,
+  Decision,
+  MailMessageSummary,
+  PipelineContext,
+} from '../pipeline.types';
+
+/** Το υποσύνολο του config που χρειάζεται το stage — τίποτα άλλο. */
+export type ActStageConfig = Pick<
+  AppConfigService,
+  | 'shadowMode'
+  | 'zohoDeskDefaultDepartmentId'
+  | 'zohoMailReviewFolderId'
+  | 'zohoMailProcessedFolderId'
+>;
+
+/** Tag του D6 — μόνο σήμανση, το priority μένει αυτό που έκρινε το LLM. */
+export const CREDENTIALS_TAG = 'contains-credentials';
+
+/**
+ * Τα συνημμένα **δεν** μεταφέρονται (non-goal). Το tag υπάρχει ώστε ο agent
+ * να ξέρει ότι το πρωτότυπο email είχε αρχεία και να τα ζητήσει αν χρειαστεί —
+ * αλλιώς η πληροφορία χάνεται αθόρυβα.
+ */
+export const ATTACHMENT_TAG = 'has-attachment';
+
+/**
+ * Το `description` του Desk είναι υποχρεωτικό string. Όταν δεν υπάρχει ούτε
+ * κείμενο ούτε περίληψη, στέλνουμε αυτό — ποτέ `undefined` και ποτέ κενό:
+ * ένα ticket χωρίς σώμα μοιάζει με bug του Desk αντί για ελλιπή ανάκτηση.
+ */
+export const DESCRIPTION_FALLBACK =
+  '(Το περιεχόμενο του email δεν ανακτήθηκε — δείτε το πρωτότυπο μήνυμα στο Zoho Mail.)';
+
+/** Όριο μήκους για ονόματα επαφής· ό,τι έρχεται από header είναι untrusted. */
+const CONTACT_NAME_MAX_LENGTH = 80;
+
+/**
+ * Μη μοιραίες αστοχίες. Καταγράφονται ως **κωδικοί** (ποτέ περιεχόμενο
+ * email) και ταξιδεύουν στο `ActResult`, ώστε το finalize (T22) και οι
+ * μετρικές (T24) να τις βλέπουν χωρίς να χρειάζεται parsing των logs.
+ */
+export const ACT_WARNINGS = [
+  'THREAD_MAP_WRITE_FAILED',
+  'FOLDER_NOT_CONFIGURED',
+  'MOVE_FAILED',
+] as const;
+
+export type ActWarning = (typeof ACT_WARNINGS)[number];
+
+/**
+ * Τι έκανε (ή τι **θα** έκανε) το act stage. Ό,τι χρειάζεται το finalize
+ * (T22) για να γράψει το `processed_messages` βρίσκεται εδώ:
+ *
+ * - `executed: false` σημαίνει **αποκλειστικά** shadow mode· το finalize
+ *   γράφει `shadowMode: !result.executed` και το status που θα έμπαινε.
+ * - `wouldBe` υπάρχει **μόνο** όταν `executed === false` — είναι η απόφαση
+ *   αυτούσια, ώστε η αναφορά shadow (T23) να μη χρειάζεται δεύτερη πηγή.
+ * - `deskTicketId` γεμίζει και στο `CREATE_TICKET` (νέο ticket) και στο
+ *   `APPEND_TO_TICKET` (υπάρχον), ώστε το finalize να γράφει ένα πεδίο.
+ * - `movedToFolderId` λέει πού πήγε το email· απών όταν δεν έγινε (ή
+ *   απέτυχε) μετακίνηση.
+ * - `warnings` = ό,τι πήγε στραβά **χωρίς** να ακυρώσει την ενέργεια.
+ */
+export interface ActResult {
+  readonly executed: boolean;
+  readonly wouldBe?: Decision;
+  readonly deskTicketId?: string;
+  readonly contactId?: string;
+  readonly movedToFolderId?: string;
+  readonly warnings?: readonly ActWarning[];
+}
+
+/**
+ * Η εκτέλεση της απόφασης — και **το μοναδικό σημείο σε ολόκληρο το
+ * codebase που ελέγχει το `SHADOW_MODE`**.
+ *
+ * Ο guard είναι η πρώτη γραμμή της `execute()` και δεν υπάρχει δεύτερος:
+ * κάθε πραγματική εγγραφή (Desk, Mail, `thread_ticket_map`) περνά από εδώ,
+ * οπότε ένα `if` αρκεί για να εγγυηθεί ότι σε shadow mode δεν αγγίζεται
+ * τίποτα έξω. Αν κάποια στιγμή φανεί ότι χρειάζεται `if (shadowMode)` αλλού,
+ * λάθος έχει το πλάνο, όχι ο κανόνας.
+ *
+ * Δύο επιλογές που δεν είναι προφανείς:
+ *
+ * 1. **Καμία αποτυχία δευτερεύουσας ενέργειας δεν ακυρώνει την κύρια.** Η
+ *    εγγραφή του `thread_ticket_map` και η μετακίνηση του email γίνονται
+ *    μετά την αμετάκλητη ενέργεια στο Desk· αν σκάσουν, το ticket υπάρχει
+ *    ήδη. Επιστρέφουμε επιτυχία με `warning` — αλλιώς το finalize δεν θα
+ *    έτρεχε ποτέ και το μήνυμα θα έμενε χωρίς status στη Mongo.
+ * 2. **Το `bodyText` πάει στο Desk αυτούσιο.** Έχει ήδη περάσει από το
+ *    `htmlToText` του normalize stage, οπότε markup δεν επιβιώνει· ένα
+ *    δεύτερο πέρασμα από τον sanitizer θα κατέστρεφε ακριβώς το τεχνικό
+ *    περιεχόμενο (logs, snippets, `a < b`) που χρειάζεται ο agent. Ο
+ *    sanitizer εφαρμόζεται σε ό,τι παρήγαγε το **LLM** ή ό,τι ήρθε από
+ *    header — subject, περίληψη, όνομα επαφής.
+ */
+@Injectable()
+export class ActStage {
+  private readonly logger = new Logger(ActStage.name);
+
+  constructor(
+    @Inject(AppConfigService) private readonly config: ActStageConfig,
+    private readonly desk: ZohoDeskClient,
+    private readonly mail: ZohoMailClient,
+    private readonly threadTicketMap: ThreadTicketMapRepository,
+  ) {}
+
+  async execute(ctx: PipelineContext, decision: Decision): Promise<ActResult> {
+    // ── Ο shadow guard. Ένα σημείο, στην κορυφή, χωρίς εξαιρέσεις. ──
+    if (this.isShadowMode()) {
+      this.log(ctx, `shadow mode — καμία ενέργεια για ${decision.kind}`);
+      return { executed: false, wouldBe: decision };
+    }
+
+    switch (decision.kind) {
+      case 'CREATE_TICKET':
+        return this.createTicket(ctx, decision.classification);
+      case 'APPEND_TO_TICKET':
+        return this.appendToTicket(ctx, decision.deskTicketId);
+      case 'NEEDS_REVIEW':
+        return this.move(ctx, 'review');
+      case 'SKIP':
+        return this.move(ctx, 'processed');
+      default:
+        return assertNever(decision);
+    }
+  }
+
+  // ── CREATE_TICKET ────────────────────────────────────────────
+
+  private async createTicket(
+    ctx: PipelineContext,
+    classification: ClassificationResult,
+  ): Promise<ActResult> {
+    const contactId = await this.resolveContactId(ctx.summary);
+
+    const ticket = await this.desk.createTicket({
+      // D3 — ένα department, από config· δεν το αποφασίζει το LLM.
+      departmentId: this.config.zohoDeskDefaultDepartmentId,
+      contactId,
+      subject: sanitizeSubject(classification.suggestedSubject),
+      description: buildDescription(ctx, classification),
+      // D13 — το enum ταιριάζει ήδη με το picklist· καμία μετάφραση.
+      priority: classification.priority,
+      tags: buildTags(ctx.summary, classification),
+    });
+
+    this.log(
+      ctx,
+      `δημιουργήθηκε ticket deskTicketId=${ticket.id} contactId=${contactId}`,
+    );
+
+    const warnings = await this.rememberThread(ctx, ticket.id, contactId);
+
+    return {
+      executed: true,
+      deskTicketId: ticket.id,
+      contactId,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  /** Βρες ή δημιούργησε — η απόφαση ανήκει εδώ, όχι στον client (T10). */
+  private async resolveContactId(summary: MailMessageSummary): Promise<string> {
+    const existing = await this.desk.findContactByEmail(summary.fromAddress);
+
+    if (existing !== null) {
+      return existing.id;
+    }
+
+    const created = await this.desk.createContact(buildContactInput(summary));
+    return created.id;
+  }
+
+  /**
+   * Η εγγραφή του map γίνεται **μετά** τη δημιουργία του ticket και δεν
+   * επιτρέπεται να την ακυρώσει: το ticket υπάρχει ήδη. Χαμένο map σημαίνει
+   * ότι η επόμενη απάντηση στο thread θα ανοίξει δεύτερο ticket — ανεκτό
+   * false positive, σε αντίθεση με το χαμένο αίτημα.
+   */
+  private async rememberThread(
+    ctx: PipelineContext,
+    deskTicketId: string,
+    contactId: string,
+  ): Promise<ActWarning[]> {
+    try {
+      await this.threadTicketMap.upsert({
+        zohoThreadId: ctx.summary.threadId,
+        deskTicketId,
+        contactId,
+      });
+      return [];
+    } catch (error) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Η εγγραφή στο thread_ticket_map απέτυχε ` +
+          `(${describe(error)}) — το ticket ${deskTicketId} υπάρχει ήδη, η επόμενη ` +
+          'απάντηση στο thread θα ανοίξει δεύτερο ticket.',
+      );
+      return ['THREAD_MAP_WRITE_FAILED'];
+    }
+  }
+
+  // ── APPEND_TO_TICKET ─────────────────────────────────────────
+
+  private async appendToTicket(
+    ctx: PipelineContext,
+    deskTicketId: string,
+  ): Promise<ActResult> {
+    await this.desk.addComment(deskTicketId, buildDescription(ctx));
+    this.log(ctx, `προστέθηκε σχόλιο στο deskTicketId=${deskTicketId}`);
+
+    return { executed: true, deskTicketId };
+  }
+
+  // ── NEEDS_REVIEW / SKIP ──────────────────────────────────────
+
+  /**
+   * Μετακίνηση του email — **καμία** ενέργεια στο Desk.
+   *
+   * Δύο αστοχίες αντιμετωπίζονται ίδια, γιατί έχουν την ίδια σωστή έκβαση:
+   * το μήνυμα μένει εκεί που είναι, δηλαδή ορατό σε άνθρωπο.
+   *
+   * - **Το folder id λείπει** (ανοιχτό blocker στο `plan/README.md`): δεν
+   *   στέλνουμε κενό `destfolderId` στο Zoho — θα ήταν είτε σφάλμα είτε,
+   *   χειρότερα, μετακίνηση σε λάθος φάκελο. Log `error`, καμία κλήση.
+   * - **Η κλήση αποτυγχάνει**: το Mongo είναι η πηγή αλήθειας, όχι ο
+   *   φάκελος (ARCHITECTURE.md). Log `warn` και συνεχίζουμε, ώστε το
+   *   finalize να προλάβει να γράψει το status.
+   */
+  private async move(
+    ctx: PipelineContext,
+    target: 'review' | 'processed',
+  ): Promise<ActResult> {
+    const folderId = this.folderId(target);
+
+    if (folderId === null) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένος φάκελος ${target} — ` +
+          'το μήνυμα παραμένει στο inbox, ορατό σε άνθρωπο.',
+      );
+      return { executed: true, warnings: ['FOLDER_NOT_CONFIGURED'] };
+    }
+
+    try {
+      await this.mail.moveToFolder(ctx.summary.messageId, folderId);
+    } catch (error) {
+      this.logger.warn(
+        `[${ctx.zohoMessageId}] Η μετακίνηση στον φάκελο ${target} απέτυχε ` +
+          `(${describe(error)}) — το status δεν αλλάζει.`,
+      );
+      return { executed: true, warnings: ['MOVE_FAILED'] };
+    }
+
+    this.log(ctx, `το μήνυμα μετακινήθηκε σε ${target} (${folderId})`);
+
+    return { executed: true, movedToFolderId: folderId };
+  }
+
+  /** `null` όταν το id λείπει, είναι κενό ή ο getter πετάει. */
+  private folderId(target: 'review' | 'processed'): string | null {
+    try {
+      const value =
+        target === 'review'
+          ? this.config.zohoMailReviewFolderId
+          : this.config.zohoMailProcessedFolderId;
+
+      return typeof value === 'string' && value.trim() !== '' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ── Υποδομή ──────────────────────────────────────────────────
+
+  /**
+   * **Fail safe.** Αν το `SHADOW_MODE` δεν διαβάζεται (config που πετάει, env
+   * που δεν φορτώθηκε) ή δεν είναι boolean, το stage θεωρεί ότι είμαστε σε
+   * shadow mode. Άγνωστη ρύθμιση δεν επιτρέπεται ποτέ να καταλήξει σε
+   * πραγματικές εγγραφές προς το Desk.
+   */
+  private isShadowMode(): boolean {
+    try {
+      return this.config.shadowMode !== false;
+    } catch {
+      this.logger.error(
+        'Το SHADOW_MODE δεν διαβάζεται — το act stage μένει σε shadow mode.',
+      );
+      return true;
+    }
+  }
+
+  /** Κάθε γραμμή φέρει το `zohoMessageId` — ποτέ περιεχόμενο email. */
+  private log(ctx: PipelineContext, message: string): void {
+    this.logger.log(`[${ctx.zohoMessageId}] ${message}`);
+  }
+}
+
+/**
+ * `[category]` (D4 — ποτέ ως πεδίο του ticket) + οι προαιρετικές σημάνσεις.
+ * Το priority **δεν** επηρεάζεται από καμία από αυτές (D6).
+ */
+function buildTags(
+  summary: MailMessageSummary,
+  classification: ClassificationResult,
+): string[] {
+  const tags: string[] = [classification.category];
+
+  if (classification.containsCredentials) {
+    tags.push(CREDENTIALS_TAG);
+  }
+
+  if (summary.hasAttachment === true) {
+    tags.push(ATTACHMENT_TAG);
+  }
+
+  return tags;
+}
+
+/**
+ * Το **πλήρες, μη redacted** κείμενο — αυτό είναι το αντίθετο από ό,τι πάει
+ * στο LLM και είναι σκόπιμο: ο agent υποστήριξης πρέπει να δει τα πάντα.
+ *
+ * Όταν λείπει (απέτυχε το fetch), πέφτουμε στην περίληψη του LLM — που,
+ * επειδή είναι output μοντέλου, περνά υποχρεωτικά από τον sanitizer.
+ */
+function buildDescription(
+  ctx: PipelineContext,
+  classification?: ClassificationResult,
+): string {
+  const body = ctx.bodyText;
+
+  if (typeof body === 'string' && body.trim() !== '') {
+    return body;
+  }
+
+  const summary =
+    classification === undefined
+      ? ''
+      : sanitizeSummary(classification.summary).trim();
+
+  return summary !== '' ? summary : DESCRIPTION_FALLBACK;
+}
+
+/**
+ * Το Desk απαιτεί επώνυμο. Το `fromName` έρχεται από header, άρα untrusted:
+ * περνά από τον sanitizer πριν φύγει προς άλλο API. Όταν λείπει, χρησιμοποιείται
+ * το local part του email — ποτέ κενό όνομα.
+ */
+function buildContactInput(summary: MailMessageSummary): CreateContactInput {
+  const name = sanitizeSingleLine(
+    summary.fromName ?? '',
+    CONTACT_NAME_MAX_LENGTH,
+  );
+  const parts = name.split(' ').filter((part) => part !== '');
+
+  if (parts.length === 0) {
+    return {
+      email: summary.fromAddress,
+      lastName: localPart(summary.fromAddress),
+    };
+  }
+
+  if (parts.length === 1) {
+    return { email: summary.fromAddress, lastName: parts[0] };
+  }
+
+  return {
+    email: summary.fromAddress,
+    firstName: parts[0],
+    lastName: parts.slice(1).join(' '),
+  };
+}
+
+function localPart(email: string): string {
+  const at = email.indexOf('@');
+  const local = at > 0 ? email.slice(0, at) : email;
+  return local !== '' ? local : email;
+}
+
+/** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά δεδομένα του μηνύματος. */
+function describe(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+
+  if (typeof status === 'number') {
+    return `HTTP ${status}`;
+  }
+
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : 'unknown_error';
+}
+
+/** Εξαντλητικός έλεγχος: νέο `kind` στο `Decision` → σφάλμα μεταγλώττισης. */
+function assertNever(decision: never): never {
+  throw new Error(
+    `Άγνωστος τύπος απόφασης: ${JSON.stringify((decision as Decision).kind)}`,
+  );
+}

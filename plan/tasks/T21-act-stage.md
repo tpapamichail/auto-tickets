@@ -1,6 +1,6 @@
 # T21 — Act stage + shadow guard
 
-    Status: todo
+    Status: done
     Phase: 6
     depends_on: T06, T09, T10
     blocks: T22
