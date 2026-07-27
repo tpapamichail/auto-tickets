@@ -1,0 +1,161 @@
+# Πλάνο υλοποίησης — Zoho Mail → Zoho Desk AI Triage
+
+## Πώς χρησιμοποιείται
+
+- `DECISIONS.md` — οι κλειδωμένες αποφάσεις. **Διάβασέ το πριν από κάθε task.**
+- `ARCHITECTURE.md` — δέντρο αρχείων και service interfaces.
+- `tasks/T##-*.md` — ένα αρχείο ανά task, αυτοτελές. Κάθε αρχείο έχει
+  `depends_on`, αρχεία που αγγίζει, acceptance criteria, και ρητό «μην κάνεις».
+
+Κάθε task file είναι γραμμένο ώστε να δοθεί αυτούσιο σε subagent μαζί με τα
+`DECISIONS.md` + `ARCHITECTURE.md`, χωρίς το ιστορικό της συνομιλίας.
+
+### Κατάσταση
+
+Ενημέρωσε το `Status:` στην κορυφή κάθε task file: `todo` → `in-progress` →
+`done`. Ο πίνακας παρακάτω είναι ο κατάλογος· τα αρχεία είναι η αλήθεια.
+
+## Γράφημα εξαρτήσεων
+
+```mermaid
+graph TD
+  T01[T01 skeleton] --> T02[T02 config]
+  T01 --> T03[T03 text utils]
+  T01 --> T04[T04 redactor]
+  T01 --> T05[T05 schemas]
+
+  T05 --> T06[T06 repositories]
+  T02 --> T07[T07 token cipher]
+  T02 --> T11[T11 queue]
+  T02 --> T18[T18 openrouter client]
+  T03 --> T19[T19 prompt + schema]
+
+  T02 --> T08[T08 zoho auth]
+  T06 --> T08
+  T07 --> T08
+
+  T08 --> T09[T09 mail client]
+  T08 --> T10[T10 desk client]
+
+  T11 --> T12[T12 watermark+lock]
+  T11 --> T14[T14 claim reaper]
+  T06 --> T14
+  T11 --> T15[T15 worker skeleton]
+
+  T03 --> T16[T16 rule engine]
+  T04 --> T16
+  T06 --> T16
+  T16 --> T17[T17 fixtures + tests]
+
+  T18 --> T20[T20 classifier]
+  T19 --> T20
+  T06 --> T20
+
+  T09 --> T13[T13 poller]
+  T12 --> T13
+  T06 --> T13
+
+  T09 --> T21[T21 act stage]
+  T10 --> T21
+  T06 --> T21
+
+  T15 --> T22[T22 pipeline wiring]
+  T16 --> T22
+  T20 --> T22
+  T21 --> T22
+
+  T06 --> T23[T23 shadow report]
+  T02 --> T24[T24 health/metrics/shutdown]
+  T11 --> T24
+  T22 --> T25[T25 README + runbook]
+```
+
+## Waves — τι τρέχει παράλληλα
+
+Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
+τα tasks είναι ανεξάρτητα και μπορούν να πάνε σε ταυτόχρονους subagents.
+
+| Wave | Tasks | Σχόλιο |
+|---|---|---|
+| **1** | T01 | Μόνο του — όλα τα υπόλοιπα εξαρτώνται από το skeleton |
+| **2** | T02, T03, T04, T05 | 4 παράλληλα. Χωρίς επικάλυψη αρχείων |
+| **3** | T06, T07, T11, T18, T19 | 5 παράλληλα |
+| **4** | T08, T12, T14, T15, T16, T20, T23, T24 | 8 παράλληλα — το πλατύτερο wave |
+| **5** | T09, T10, T17 | 3 παράλληλα |
+| **6** | T13, T21 | 2 παράλληλα |
+| **7** | T22 | Ενοποίηση pipeline |
+| **8** | T25 | Τεκμηρίωση, μετά το πράσινο E2E |
+
+> Το T16 (rule engine) εξαρτάται από T02/T03/T04/T06 — όλα έτοιμα στο τέλος
+> του wave 3, γι' αυτό μπαίνει στο wave 4 παρότι ανήκει στη «Φάση 4».
+> Τα waves είναι εξαρτησιακά, όχι φασικά.
+
+## Κατάλογος tasks
+
+| # | Task | Φάση | depends_on |
+|---|---|---|---|
+| T01 | Project skeleton & dependencies | 1 | — |
+| T02 | Env schema (zod) & config module | 1 | T01 |
+| T03 | Text normalization utils | 4 | T01 |
+| T04 | Redactor | 4 | T01 |
+| T05 | Mongo schemas & indexes | 1 | T01 |
+| T06 | Repositories | 1 | T05 |
+| T07 | Token cipher (AES-256-GCM) | 2 | T02 |
+| T08 | Zoho auth service | 2 | T02, T06, T07 |
+| T09 | Zoho Mail client | 2 | T08 |
+| T10 | Zoho Desk client | 2 | T08 |
+| T11 | Queue module (BullMQ) | 3 | T02 |
+| T12 | Watermark store & distributed lock | 3 | T11 |
+| T13 | Poller service | 3 | T06, T09, T12 |
+| T14 | Claim reaper | 3 | T06, T11 |
+| T15 | Worker skeleton (no-op) | 3 | T11 |
+| T16 | Rule engine | 4 | T02, T03, T04, T06 |
+| T17 | Email fixtures & tests (≥15) | 4 | T03, T04, T16 |
+| T18 | OpenRouter client + boot verification | 5 | T02 |
+| T19 | Prompt, zod schema, injection defenses | 5 | T03 |
+| T20 | Classifier service + audit | 5 | T06, T18, T19 |
+| T21 | Act stage + shadow guard | 6 | T06, T09, T10 |
+| T22 | Pipeline wiring & finalize | 6 | T15, T16, T20, T21 |
+| T23 | Admin shadow-report endpoint | 6 | T02, T06 |
+| T24 | Health, metrics, graceful shutdown | 7 | T02, T11 |
+| T25 | README & runbook | 7 | T22 |
+
+## Ανοιχτά blockers
+
+| Blocker | Επηρεάζει | Κατάσταση |
+|---|---|---|
+| Λίστα κατηγοριών για το `category` enum | T19 | **Εκκρεμεί** |
+| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_PROCESSED_FOLDER_ID` | smoke test | Θέλει scope `ZohoMail.folders.CREATE` και `--create-folders` (D15) |
+| `OPENROUTER_MODEL` slug | T18 boot check | Εκκρεμεί — δες `DECISIONS.md` D10 |
+
+Μόνο το πρώτο μπλοκάρει συγγραφή κώδικα (T19). Τα υπόλοιπα αφορούν το
+χειροκίνητο smoke test.
+
+## Discovery script
+
+`scripts/zoho-discover.mjs` (`pnpm zoho:discover`) — μηδέν dependencies,
+τρέχει και πριν το T01. Μαζεύει account/folder/org/department IDs, τυπώνει
+έτοιμες γραμμές `.env`, και γράφει snapshot στο `.zoho-discovery/`.
+
+```
+pnpm zoho:discover                          # discovery + snapshot
+pnpm zoho:discover --exchange-code <code> --service MAIL   # code → refresh token
+pnpm zoho:discover --create-folders         # φτιάχνει Review/Processed (D15)
+pnpm zoho:discover --folder support         # ψάχνει στους 227 φακέλους
+pnpm zoho:discover --org 660405058          # συγκεκριμένο Desk org
+pnpm zoho:discover --env-file .env.production
+node scripts/zoho-discover.mjs --diff demo.json production.json
+```
+
+Το `--diff` είναι ο μηχανισμός μετάβασης demo → production (D14): δείχνει
+ποια IDs, departments και ticket fields άλλαξαν.
+
+## Κανόνες για κάθε subagent
+
+1. Διάβασε `plan/DECISIONS.md` και `plan/ARCHITECTURE.md` πριν γράψεις κώδικα.
+2. Μην αγγίξεις αρχεία εκτός της λίστας `files` του task σου.
+3. Το task τελειώνει με **πράσινα tests**, όχι με «γράφτηκε ο κώδικας».
+4. Μην υλοποιήσεις τίποτα από τα non-goals (ενότητα 9 του meta-prompt):
+   web UI, multi-tenancy, απαντήσεις σε πελάτες, attachments, Docker/K8s,
+   CI, επιπλέον caching.
+5. Σε κάθε αμφιβολία για συμπεριφορά: **`NEEDS_REVIEW`, ποτέ σιωπηλή απόρριψη.**

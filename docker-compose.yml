@@ -1,0 +1,30 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: auto-sales-redis
+    restart: unless-stopped
+    # Το 6379 στο host το κρατάει ήδη άλλο container → mapping σε 6380.
+    ports:
+      - '127.0.0.1:6380:6379'
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD missing in .env}
+      # BullMQ: ποτέ eviction, αλλιώς χάνονται jobs/locks σιωπηλά.
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - 'yes'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+volumes:
+  redis-data:
