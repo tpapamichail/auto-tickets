@@ -105,13 +105,24 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
       await repository.markStatus('msg-1', {
         status: 'CLASSIFIED',
         decisionPath: 'LLM',
-        decision: { category: 'test' },
+        decision: {
+          isSupportRequest: true,
+          confidence: 0.9,
+          reasoning: 'δοκιμαστικό',
+          category: 'hosting',
+          priority: 'Normal',
+          suggestedSubject: 'δοκιμαστικό θέμα',
+          summary: 'δοκιμαστική περίληψη',
+          containsCredentials: false,
+        },
       });
 
       const stored = await model.findOne({ zohoMessageId: 'msg-1' });
       expect(stored?.status).toBe('CLASSIFIED');
       expect(stored?.decisionPath).toBe('LLM');
-      expect(stored?.decision).toEqual({ category: 'test' });
+      expect(stored?.decision).toEqual(
+        expect.objectContaining({ category: 'hosting', confidence: 0.9 }),
+      );
     });
   });
 

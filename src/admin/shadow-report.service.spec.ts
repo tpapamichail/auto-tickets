@@ -31,7 +31,16 @@ function buildMessage(
 }
 
 function withConfidence(confidence: number): ClassificationResult {
-  return { confidence };
+  return {
+    isSupportRequest: true,
+    confidence,
+    reasoning: 'δοκιμαστικό',
+    category: 'hosting',
+    priority: 'Normal',
+    suggestedSubject: 'δοκιμαστικό θέμα',
+    summary: 'δοκιμαστική περίληψη',
+    containsCredentials: false,
+  };
 }
 
 describe('ShadowReportService', () => {
@@ -122,7 +131,12 @@ describe('ShadowReportService', () => {
   it('εξαιρεί από την κατανομή confidence μηνύματα χωρίς confidence (π.χ. rule SKIP, thread match)', async () => {
     const messages = [
       buildMessage({ zohoMessageId: '1', decision: null }),
-      buildMessage({ zohoMessageId: '2', decision: {} }),
+      // Το πεδίο είναι `Mixed` στη Mongo: μια παλιά ή μερική εγγραφή μπορεί
+      // να μη σέβεται τον τύπο. Ο report δεν πρέπει να σκάει.
+      buildMessage({
+        zohoMessageId: '2',
+        decision: {} as unknown as ClassificationResult,
+      }),
       buildMessage({ zohoMessageId: '3', decision: withConfidence(0.5) }),
     ];
     findForReport.mockResolvedValue(messages);
