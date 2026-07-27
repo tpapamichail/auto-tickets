@@ -1,0 +1,16 @@
+{
+  "name": "07 — newsletter από blocked domain (subdomain) → SKIP BLOCKED_DOMAIN",
+  "headers": "From: Newsletter <campaigns@bounce.mailchimp.example>\r\nTo: support@example.com\r\nSubject: 5 τρόποι να αυξήσετε τις πωλήσεις σας\r\nMessage-ID: <fixture-07@bounce.mailchimp.example>\r\n\r\nσώμα",
+  "from": "campaigns@bounce.mailchimp.example",
+  "subject": "5 τρόποι να αυξήσετε τις πωλήσεις σας",
+  "bodyHtml": "<html><body><h1>5 τρόποι να αυξήσετε τις πωλήσεις σας</h1><p>Διαβάστε τον οδηγό μας και ανεβάστε το conversion rate.</p><p>Με εκτίμηση,<br>Η ομάδα marketing</p></body></html>",
+  "expected": {
+    "outcome": {
+      "kind": "SKIP",
+      "reason": "BLOCKED_DOMAIN",
+      "detail": "mailchimp.example"
+    },
+    "normalized": { "notContains": ["<p>", "<h1>"] },
+    "redaction": { "hitTypes": [] }
+  }
+}

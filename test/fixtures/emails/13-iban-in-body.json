@@ -1,0 +1,15 @@
+{
+  "name": "13 — email με IBAN → null + redaction hit iban",
+  "headers": "From: Λογιστήριο Πελάτη <logistirio@pelatis.example>\r\nTo: support@example.com\r\nSubject: Κατάθεση για το τιμολόγιο 2026-114\r\nMessage-ID: <fixture-13@pelatis.example>\r\n\r\nσώμα",
+  "from": "logistirio@pelatis.example",
+  "subject": "Κατάθεση για το τιμολόγιο 2026-114",
+  "bodyText": "Καλησπέρα,\n\nέκανα την κατάθεση για το τιμολόγιο 2026-114.\nΤο IBAN που χρησιμοποίησα είναι GR96 0810 0010 0000 0123 4567 890.\n\nΜπορείτε να επιβεβαιώσετε την είσπραξη;",
+  "expected": {
+    "outcome": null,
+    "redaction": {
+      "hitTypes": ["iban"],
+      "textNotContains": ["GR96 0810", "4567 890"],
+      "textContains": ["τιμολόγιο 2026-114", "[REDACTED]"]
+    }
+  }
+}

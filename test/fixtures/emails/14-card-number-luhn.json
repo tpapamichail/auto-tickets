@@ -1,0 +1,15 @@
+{
+  "name": "14 — email με έγκυρο κατά Luhn αριθμό κάρτας και CVV → null + hits card, cvv",
+  "headers": "From: Κώστας Αλεξίου <kostas@pelatis.example>\r\nTo: support@example.com\r\nSubject: Απορρίφθηκε η πληρωμή της συνδρομής\r\nMessage-ID: <fixture-14@pelatis.example>\r\n\r\nσώμα",
+  "from": "kostas@pelatis.example",
+  "subject": "Απορρίφθηκε η πληρωμή της συνδρομής",
+  "bodyText": "Γεια σας,\n\nη πληρωμή της ετήσιας συνδρομής απορρίφθηκε τρεις φορές.\nΔοκίμασα με την κάρτα 4111 1111 1111 1111 και CVV: 123 χωρίς αποτέλεσμα.\n\nΥπάρχει κάποιο πρόβλημα με τον πάροχο πληρωμών;",
+  "expected": {
+    "outcome": null,
+    "redaction": {
+      "hitTypes": ["card", "cvv"],
+      "textNotContains": ["4111", "CVV: 123"],
+      "textContains": ["την κάρτα [REDACTED]", "CVV: [REDACTED]"]
+    }
+  }
+}

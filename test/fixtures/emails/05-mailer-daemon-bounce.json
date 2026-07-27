@@ -1,0 +1,15 @@
+{
+  "name": "05 — bounce από mailer-daemon@ → SKIP DROP_SENDER",
+  "headers": "From: Mail Delivery System <MAILER-DAEMON@mx.example.com>\r\nTo: support@example.com\r\nSubject: Undelivered Mail Returned to Sender\r\nMessage-ID: <fixture-05@mx.example.com>\r\n\r\nσώμα",
+  "from": "MAILER-DAEMON@mx.example.com",
+  "subject": "Undelivered Mail Returned to Sender",
+  "bodyText": "This is the mail system at host mx.example.com.\n\nI'm sorry to have to inform you that your message could not\nbe delivered to one or more recipients.\n\n<palios@pelatis.example>: host mail.pelatis.example said:\n    550 5.1.1 User unknown",
+  "expected": {
+    "outcome": {
+      "kind": "SKIP",
+      "reason": "DROP_SENDER",
+      "detail": "mailer-daemon@"
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

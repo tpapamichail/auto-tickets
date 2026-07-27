@@ -1,0 +1,22 @@
+{
+  "name": "16 — μακρύ HTML με quoted chain 5 επιπέδων → κόβεται στο πρώτο επίπεδο",
+  "headers": "From: Δημήτρης Βλάχος <dimitris@pelatis.example>\r\nTo: support@example.com\r\nSubject: Re: Re: Re: Αργά queries στη βάση\r\nMessage-ID: <fixture-16@pelatis.example>\r\n\r\nσώμα",
+  "from": "dimitris@pelatis.example",
+  "subject": "Re: Re: Re: Αργά queries στη βάση",
+  "bodyHtml": "<html><head><style>.q{color:#666}</style><script>trackOpen();</script></head><body><div>Καλημέρα σας,</div><div><br></div><div>το πρόβλημα με τα αργά queries στη βάση συνεχίζεται και μετά την αναβάθμιση της Παρασκευής.</div><div>Έχω μαζέψει τα logs των τελευταίων 48 ωρών: κάθε αργό query χτυπάει το ίδιο index στον πίνακα orders.</div><div>Το μέσο response time ανέβηκε από 120ms σε 2.400ms στις ώρες αιχμής.</div><div><br></div><div>Σας στέλνω τα logs συνημμένα &mdash; πείτε μου αν χρειάζεστε κάτι άλλο.</div><div><br></div><div>Στις Δευ, 27 Ιουλ 2026 στις 9:15, Support &lt;support@example.com&gt; έγραψε:</div><blockquote>&gt; Επίπεδο 1: δοκιμάστε να ξαναχτίσετε το index.<br>&gt;&gt; Επίπεδο 2: στείλαμε οδηγίες την Τετάρτη.<br>&gt;&gt;&gt; Επίπεδο 3: το ticket άνοιξε τη Δευτέρα.<br>&gt;&gt;&gt;&gt; Επίπεδο 4: αρχική αναφορά.<br>&gt;&gt;&gt;&gt;&gt; Επίπεδο 5: πρώτο μήνυμα.</blockquote></body></html>",
+  "expected": {
+    "outcome": null,
+    "normalized": {
+      "contains": ["Καλημέρα σας", "2.400ms", "τα logs συνημμένα"],
+      "notContains": [
+        "έγραψε:",
+        "Επίπεδο 1",
+        "Επίπεδο 5",
+        "trackOpen",
+        "color:#666"
+      ],
+      "wasTruncated": false
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

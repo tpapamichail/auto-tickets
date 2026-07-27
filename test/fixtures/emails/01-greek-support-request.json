@@ -1,0 +1,15 @@
+{
+  "name": "01 — ελληνικό αίτημα υποστήριξης, καθαρό κείμενο",
+  "headers": "From: Μαρία Ιωάννου <maria@pelatis.example>\r\nTo: support@example.com\r\nSubject: =?UTF-8?B?zpTOtc69IM6xzr3Ov86vzrPOtc65IM+Ezr8gcGFuZWw=?=\r\nMessage-ID: <fixture-01@pelatis.example>\r\nDate: Mon, 27 Jul 2026 10:00:00 +0300\r\n\r\nσώμα",
+  "from": "maria@pelatis.example",
+  "subject": "Δεν ανοίγει το panel",
+  "bodyText": "Καλησπέρα σας,\n\nαπό χθες το βράδυ δεν μπορώ να μπω στο control panel του site μας.\nΜου βγάζει σφάλμα 500 σε κάθε προσπάθεια σύνδεσης.\n\nΤο site είναι το pelatis.example και το πρόβλημα το βλέπουν και οι συνάδελφοι.\n\nΕυχαριστώ,\nΜαρία",
+  "expected": {
+    "outcome": null,
+    "normalized": {
+      "contains": ["σφάλμα 500", "control panel"],
+      "wasTruncated": false
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

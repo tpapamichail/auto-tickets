@@ -1,0 +1,391 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { Logger } from '@nestjs/common';
+import nock from 'nock';
+
+import { ZohoApiError } from '../../common/errors/domain-errors';
+import { AppConfigService } from '../../config/app-config.service';
+import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
+import {
+  ZohoMailApiEnvelope,
+  ZohoMailFolderWire,
+  ZohoMailMessageWire,
+} from './dto/zoho-mail-wire.dto';
+import { ZohoMailClient } from './zoho-mail.client';
+
+const MAIL_HOST = 'https://mail.zoho.test';
+const ACCOUNT_ID = 'A1';
+
+const FIXTURES_DIR = join(__dirname, '../../../test/fixtures/zoho-mail');
+
+/**
+ * Τα fixtures ζουν σε JSON και φορτώνονται με `readFileSync` (όχι
+ * `import`) γιατί το `tsconfig.json` δεν έχει `resolveJsonModule` — ίδια
+ * σύμβαση με το `test/fixtures/emails`.
+ */
+function loadFixture<T>(name: string): T {
+  return JSON.parse(readFileSync(join(FIXTURES_DIR, name), 'utf8')) as T;
+}
+
+interface AuthStub {
+  getAccessToken: jest.Mock<Promise<string>, [service: string]>;
+  invalidate: jest.Mock<Promise<void>, [service: string]>;
+}
+
+function authStub(): AuthStub {
+  const stub: AuthStub = {
+    getAccessToken: jest.fn(() => Promise.resolve('TOKEN-1')),
+    invalidate: jest.fn(() => Promise.resolve()),
+  } as unknown as AuthStub;
+
+  return stub;
+}
+
+/**
+ * Ίδια συνταγή με αυτή που δίνει το task file: μηδέν πραγματική αναμονή
+ * (`sleep`/`random` stubs) ώστε τα 5 retries να μη στοιχίζουν
+ * δευτερόλεπτα πραγματικού χρόνου.
+ */
+function createClient(auth: AuthStub = authStub()): {
+  client: ZohoMailClient;
+  auth: AuthStub;
+  delays: number[];
+} {
+  const delays: number[] = [];
+  const factory = {
+    create: (options: Parameters<ZohoHttpClientFactory['create']>[0]) =>
+      new ZohoHttpClient(auth, {
+        ...options,
+        timeoutMs: 500,
+        random: () => 0,
+        sleep: (ms: number) => {
+          delays.push(ms);
+          return Promise.resolve();
+        },
+      }),
+  } as unknown as ZohoHttpClientFactory;
+
+  const config = {
+    zohoMailBaseUrl: MAIL_HOST,
+    zohoMailAccountId: ACCOUNT_ID,
+  } as unknown as AppConfigService;
+
+  return { client: new ZohoMailClient(factory, config), auth, delays };
+}
+
+beforeAll(() => {
+  nock.disableNetConnect();
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+});
+
+afterAll(() => {
+  nock.enableNetConnect();
+  jest.restoreAllMocks();
+});
+
+afterEach(() => {
+  nock.cleanAll();
+});
+
+describe('ZohoMailClient — listMessages', () => {
+  it('χαρτογραφεί τα μηνύματα του messages/view σε MailMessageSummary', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+        'messages-view.json',
+      );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+
+    const result = await client.listMessages({
+      folderId: '4694303000000008014',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(result).toHaveLength(3);
+    expect(result[0]).toMatchObject({
+      messageId: '4694303000000123456',
+      threadId: '4694303000000123450',
+      folderId: '4694303000000008014',
+      subject: 'Πρόβλημα με την παραγγελία μου',
+    });
+  });
+
+  it('σέβεται τα start/limit στα query params του αιτήματος', async () => {
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+      'messages-view-empty.json',
+    );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query({ folderId: 'F1', start: '10', limit: '25' })
+      .reply(200, fixture);
+
+    const { client } = createClient();
+
+    await expect(
+      client.listMessages({ folderId: 'F1', start: 10, limit: 25 }),
+    ).resolves.toEqual([]);
+  });
+
+  it('μετατρέπει το receivedTime (epoch millis ως string) σε Date', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+        'messages-view.json',
+      );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+    const [first] = await client.listMessages({
+      folderId: 'F1',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(first.receivedTime).toBeInstanceOf(Date);
+    expect(first.receivedTime.getTime()).toBe(1737984000000);
+  });
+
+  it('κανονικοποιεί fromAddress με ελληνικό display name σε εισαγωγικά και πεζά email', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+        'messages-view.json',
+      );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+    const [first] = await client.listMessages({
+      folderId: 'F1',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(first.fromAddress).toBe('giorgos.p@example.gr');
+    expect(first.fromName).toBe('Γιώργος Παπαδόπουλος');
+  });
+
+  it('κανονικοποιεί fromAddress με display name χωρίς εισαγωγικά', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+        'messages-view.json',
+      );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+    const [, second] = await client.listMessages({
+      folderId: 'F1',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(second.fromAddress).toBe('maria@pelatis.example');
+    expect(second.fromName).toBe('Maria Ioannou');
+  });
+
+  it('κρατά μόνο τη διεύθυνση όταν δεν υπάρχει display name', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+        'messages-view.json',
+      );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+    const [, , third] = await client.listMessages({
+      folderId: 'F1',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(third.fromAddress).toBe('no-reply@example.com');
+    expect(third.fromName).toBeUndefined();
+  });
+
+  it('γυρίζει hasAttachment true/false και το παραλείπει όταν λείπει', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+        'messages-view.json',
+      );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+    const [first, second, third] = await client.listMessages({
+      folderId: 'F1',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(first.hasAttachment).toBe(true);
+    expect(second.hasAttachment).toBe(false);
+    expect(third.hasAttachment).toBeUndefined();
+  });
+
+  it('επιστρέφει άδειο πίνακα όταν ο φάκελος δεν έχει μηνύματα', async () => {
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+      'messages-view-empty.json',
+    );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+
+    await expect(
+      client.listMessages({ folderId: 'F1', start: 0, limit: 50 }),
+    ).resolves.toEqual([]);
+  });
+});
+
+describe('ZohoMailClient — getContent', () => {
+  it('επιστρέφει το data του content endpoint', async () => {
+    const fixture = loadFixture<ZohoMailApiEnvelope<string>>(
+      'message-content.json',
+    );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/content`)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+
+    await expect(client.getContent('M1')).resolves.toBe(fixture.data);
+  });
+});
+
+describe('ZohoMailClient — getOriginalMessage', () => {
+  it('επιστρέφει το raw RFC822 σώμα αυτούσιο, χωρίς parsing', async () => {
+    const rawMessage = loadFixture<string>('original-message.json');
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/originalmessage`)
+      .reply(200, rawMessage, { 'content-type': 'message/rfc822' });
+
+    const { client } = createClient();
+
+    await expect(client.getOriginalMessage('M1')).resolves.toBe(rawMessage);
+  });
+});
+
+describe('ZohoMailClient — moveToFolder', () => {
+  it('στέλνει PUT /updatemessage σε mode moveMessage με messageId array και destfolderId', async () => {
+    nock(MAIL_HOST)
+      .put(`/api/accounts/${ACCOUNT_ID}/updatemessage`, {
+        mode: 'moveMessage',
+        messageId: ['M1'],
+        destfolderId: 'F2',
+      })
+      .reply(200, '');
+
+    const { client } = createClient();
+
+    await expect(client.moveToFolder('M1', 'F2')).resolves.toBeUndefined();
+  });
+});
+
+describe('ZohoMailClient — listFolders', () => {
+  it('χαρτογραφεί folderName/folderType σε name/type', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailFolderWire[]>>('folders.json');
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, fixture);
+
+    const { client } = createClient();
+
+    const folders = await client.listFolders();
+
+    expect(folders).toContainEqual({
+      folderId: '4694303000000008014',
+      name: 'Inbox',
+      path: '/Inbox',
+      type: 'Inbox',
+    });
+    expect(folders).toHaveLength(4);
+  });
+});
+
+describe('ZohoMailClient — κληρονομεί τη συμπεριφορά retry/backoff/401 του ZohoHttpClient', () => {
+  it('429 → backoff → επιτυχία στην τρίτη προσπάθεια', async () => {
+    let calls = 0;
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+      'messages-view-empty.json',
+    );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .times(3)
+      .reply(() => {
+        calls += 1;
+        return calls < 3 ? [429, {}] : [200, fixture];
+      });
+
+    const { client, delays } = createClient();
+
+    await expect(
+      client.listMessages({ folderId: 'F1', start: 0, limit: 50 }),
+    ).resolves.toEqual([]);
+    expect(calls).toBe(3);
+    expect(delays).toEqual([100, 200]);
+  });
+
+  it('401 → invalidate → ένα retry → επιτυχία', async () => {
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+      'messages-view-empty.json',
+    );
+    nock(MAIL_HOST, {
+      reqheaders: { authorization: 'Zoho-oauthtoken TOKEN-1' },
+    })
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(401, {});
+    nock(MAIL_HOST, {
+      reqheaders: { authorization: 'Zoho-oauthtoken TOKEN-1' },
+    })
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(200, fixture);
+
+    const { client, auth } = createClient();
+
+    await expect(
+      client.listMessages({ folderId: 'F1', start: 0, limit: 50 }),
+    ).resolves.toEqual([]);
+    expect(auth.invalidate).toHaveBeenCalledTimes(1);
+    expect(auth.invalidate).toHaveBeenCalledWith('MAIL');
+  });
+
+  it('μετά από 5 × 429 πετά ZohoApiError', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .times(5)
+      .reply(429, {});
+
+    const { client } = createClient();
+
+    const error = await client
+      .listMessages({ folderId: 'F1', start: 0, limit: 50 })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ZohoApiError);
+    expect(error).toMatchObject({ status: 429, attempts: 5 });
+  });
+});

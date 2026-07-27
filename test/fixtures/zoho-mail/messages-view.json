@@ -1,0 +1,40 @@
+{
+  "status": { "code": 200, "description": "success" },
+  "data": [
+    {
+      "messageId": "4694303000000123456",
+      "threadId": "4694303000000123450",
+      "folderId": "4694303000000008014",
+      "fromAddress": "\"Γιώργος Παπαδόπουλος\" <Giorgos.P@Example.GR>",
+      "subject": "Πρόβλημα με την παραγγελία μου",
+      "receivedTime": "1737984000000",
+      "toAddress": "support@pointer.gr",
+      "hasAttachment": "true",
+      "size": "5432",
+      "status": "0"
+    },
+    {
+      "messageId": "4694303000000123457",
+      "threadId": "4694303000000123457",
+      "folderId": "4694303000000008014",
+      "fromAddress": "Maria Ioannou <maria@pelatis.example>",
+      "subject": "Δεν ανοίγει το control panel",
+      "receivedTime": "1737984100000",
+      "toAddress": "support@pointer.gr",
+      "hasAttachment": "false",
+      "size": "2048",
+      "status": "0"
+    },
+    {
+      "messageId": "4694303000000123458",
+      "threadId": "4694303000000123458",
+      "folderId": "4694303000000008014",
+      "fromAddress": "no-reply@example.com",
+      "subject": "Automatic notification",
+      "receivedTime": "1737984200000",
+      "toAddress": "support@pointer.gr",
+      "size": "512",
+      "status": "0"
+    }
+  ]
+}
