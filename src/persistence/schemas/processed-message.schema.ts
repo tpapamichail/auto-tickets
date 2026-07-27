@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, SchemaTypes } from 'mongoose';
+import { Classification } from '../../classification/llm/classification.schema';
 
 export type ProcessedMessageStatus =
   | 'CLAIMED'
@@ -13,13 +14,11 @@ export type ProcessedMessageStatus =
 export type DecisionPath = 'RULE' | 'LLM' | 'THREAD_MATCH' | 'FALLBACK' | null;
 
 /**
- * TODO(T20): `ClassificationResult` δεν υπάρχει ακόμη ως τύπος — θα οριστεί
- * στο T19/T20 (classification/llm/classification.schema.ts, zod-derived).
- * Μέχρι τότε το `decision` μένει χαλαρά τυπωμένο και αποθηκεύεται ως
- * `SchemaTypes.Mixed` στη Mongo. Αντικατέστησε το `ClassificationResult`
- * παρακάτω με το πραγματικό τύπο όταν οριστεί, χωρίς να αλλάξει το schema.
+ * Alias του zod-derived τύπου του T19 — μία πηγή αλήθειας. Στη Mongo το πεδίο
+ * παραμένει `SchemaTypes.Mixed`, ώστε αλλαγή του taxonomy να μη χρειάζεται
+ * migration. Η εξάρτηση δείχνει προς το `classification/`, που είναι pure.
  */
-export type ClassificationResult = Record<string, unknown>;
+export type ClassificationResult = Classification;
 
 export type ProcessedMessageDocument = ProcessedMessage & Document;
 

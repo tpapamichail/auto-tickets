@@ -18,14 +18,22 @@ export class ClassificationAudit {
   @Prop({ type: String, required: true })
   redactedInput!: string;
 
-  @Prop({ type: String, required: true })
+  /**
+   * T20: `required: false` επίτηδες. Όταν η κλήση δεν έγινε ποτέ (circuit
+   * breaker ανοιχτό) ή απέτυχε πριν φτάσει απάντηση, το ειλικρινές
+   * περιεχόμενο είναι το κενό string — και το `required` της Mongoose
+   * απορρίπτει το κενό string, οπότε θα χανόταν ολόκληρο το audit record
+   * ακριβώς στις περιπτώσεις που μας ενδιαφέρουν περισσότερο.
+   */
+  @Prop({ type: String, required: false, default: '' })
   rawResponse!: string;
 
-  // TODO(T20): θα γίνει τυπωμένο όταν οριστεί το ClassificationSchema (zod).
-  @Prop({ type: SchemaTypes.Mixed, required: true })
-  parsedResult!: Record<string, unknown>;
+  /** `null` σε schema-miss ή όταν δεν ήρθε ποτέ απάντηση (T20). */
+  @Prop({ type: SchemaTypes.Mixed, required: false, default: null })
+  parsedResult!: Record<string, unknown> | null;
 
-  @Prop({ type: String, required: true })
+  /** Κενό όταν δεν έγινε κλήση — δες `rawResponse`. */
+  @Prop({ type: String, required: false, default: '' })
   model!: string;
 
   @Prop({ type: Number, required: true })

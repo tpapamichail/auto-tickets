@@ -1,6 +1,6 @@
 # T16 — Rule engine
 
-    Status: todo
+    Status: done
     Phase: 4
     depends_on: T02, T03, T04, T06
     blocks: T17, T22
