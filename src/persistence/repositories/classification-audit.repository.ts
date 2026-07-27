@@ -7,8 +7,11 @@ import { ClassificationAudit } from '../schemas/classification-audit.schema';
 export interface AuditRecord {
   zohoMessageId: string;
   redactedInput: string;
+  /** Κενό όταν δεν υπήρξε ποτέ απάντηση (breaker ανοιχτό, timeout, σφάλμα). */
   rawResponse: string;
-  parsedResult: Record<string, unknown>;
+  /** `null` όταν η απάντηση δεν πέρασε το `ClassificationSchema` ή δεν ήρθε ποτέ. */
+  parsedResult: Record<string, unknown> | null;
+  /** Κενό όταν δεν έγινε κλήση — δεν υπάρχει μοντέλο να αναφερθεί. */
   model: string;
   inputTokens: number;
   outputTokens: number;

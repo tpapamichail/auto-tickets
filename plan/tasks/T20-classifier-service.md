@@ -1,6 +1,6 @@
 # T20 — Classifier service + audit
 
-    Status: todo
+    Status: done
     Phase: 5
     depends_on: T06, T18, T19
     blocks: T22
