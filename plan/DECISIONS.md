@@ -214,4 +214,5 @@ OpenAI-compatible → χρησιμοποιούμε το `openai` SDK με custom
 
 ## D12 — Node 22.17.1 / pnpm 10.16.0
 
-Από το υπάρχον περιβάλλον. Redis τοπικά στο `localhost:6379`.
+Από το υπάρχον περιβάλλον. Redis τοπικά στο `localhost:6380` — το 6379 στο host το κρατά ήδη άλλο
+container (δες `docker-compose.yml`).

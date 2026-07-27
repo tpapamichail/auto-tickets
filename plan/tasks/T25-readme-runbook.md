@@ -1,6 +1,6 @@
 # T25 — README & runbook
 
-    Status: todo
+    Status: done
     Phase: 7
     depends_on: T22
     blocks: —

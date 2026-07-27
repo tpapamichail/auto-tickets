@@ -1,0 +1,962 @@
+# Runbook — Zoho Mail → Zoho Desk AI Triage
+
+Ένα section ανά σενάριο: **συμπτώματα → διάγνωση → ενέργεια**. Κάθε βήμα είναι
+εκτελέσιμη εντολή ή συγκεκριμένο query — ποτέ «ελέγξτε τα logs».
+
+Για setup και τον πίνακα μεταβλητών: [`../README.md`](../README.md).
+
+---
+
+## Προετοιμασία του τερματικού
+
+Όλες οι εντολές παρακάτω υποθέτουν αυτά:
+
+```bash
+cd /path/to/auto-sales
+
+export BASE_URL=http://localhost:3000
+export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' .env | cut -d= -f2-)"
+export REDIS_PW="$(grep '^REDIS_PASSWORD=' .env | cut -d= -f2-)"
+
+# mongosh μέσα στο container (δεν χρειάζεται τοπική εγκατάσταση)
+m() { docker compose exec -T mongo mongosh --quiet \
+        "mongodb://localhost:27017/zoho-triage" --eval "$1"; }
+
+# redis-cli μέσα στο container
+r() { docker compose exec -T redis redis-cli -a "$REDIS_PW" --no-auth-warning "$@"; }
+
+# μία μετρική από το scrape
+metric() { curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/metrics" | grep -E "^$1"; }
+```
+
+> Αν το `MONGO_URI` δείχνει αλλού από `localhost:27017/zoho-triage`, άλλαξε
+> ανάλογα το URI στη συνάρτηση `m`.
+
+Γρήγορος έλεγχος ότι όλα δουλεύουν:
+
+```bash
+m 'db.getCollectionNames()'
+# → [ 'processed_messages', 'oauth_tokens', 'classification_audit', 'thread_ticket_map' ]
+
+r PING          # → PONG
+metric triage_  # → 16 γραμμές
+```
+
+---
+
+## 1. Το `/health` επιστρέφει 503
+
+### Συμπτώματα
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' "$BASE_URL/health"   # → 503
+```
+
+### Διάγνωση
+
+**Το σώμα της απάντησης ονομάζει το component που έπεσε** — δεν χρειάζεται
+μαντεψιά:
+
+```bash
+curl -s "$BASE_URL/health" | jq '.error'
+```
+
+Πιθανά κλειδιά: `mongodb`, `redis` (στο `/health`), και επιπλέον
+`triage_worker` (μόνο στο `/health/ready`).
+
+Η διάκριση είναι σκόπιμη: το `/health` είναι **liveness** (μη κάνεις restart
+loop σε στιγμιαίο shutdown), το `/health/ready` είναι **readiness** (βγάλε το
+instance από το load balancing όταν δεν μπορεί να δουλέψει μηνύματα):
+
+```bash
+curl -s "$BASE_URL/health/ready" | jq '.error'
+```
+
+### Ενέργεια ανά component
+
+**`mongodb` down** — ο έλεγχος είναι `ping` με όριο 1500 ms:
+
+```bash
+docker compose ps mongo
+m 'db.adminCommand({ping:1})'          # → { ok: 1 }
+docker compose logs --tail=50 mongo
+docker compose restart mongo
+```
+
+**`redis` down** — ο έλεγχος κάνει `PING` πάνω στο **ίδιο** connection του
+BullMQ (ένα ξεχωριστό connection θα μπορούσε να λέει ψέματα), με όριο 1500 ms:
+
+```bash
+docker compose ps redis
+r PING                                  # → PONG
+r CONFIG GET maxmemory-policy           # → πρέπει να είναι noeviction
+docker compose logs --tail=50 redis
+docker compose restart redis
+```
+
+> Το `maxmemory-policy` **πρέπει** να είναι `noeviction`. Με eviction, το
+> BullMQ χάνει jobs και locks **σιωπηλά** — ακριβώς το είδος απώλειας που όλη
+> η σχεδίαση αποφεύγει.
+
+**`triage_worker` down** (μόνο στο `/health/ready`) — ο BullMQ worker δεν
+υπάρχει ή έχει σταματήσει. Το Mongo και το Redis μπορεί να απαντούν κανονικά
+ενώ η ουρά γεμίζει σιωπηλά:
+
+```bash
+metric triage_queue_depth              # ανεβαίνει χωρίς να πέφτει;
+```
+
+Ο worker δεν ξαναξεκινά μόνος του μετά από shutdown — **restart του process**.
+Αν πέφτει επανειλημμένα, το `triage_failures_total{stage="…"}` δείχνει πού:
+
+```bash
+metric 'triage_failures_total'
+```
+
+---
+
+## 2. Η ουρά μεγαλώνει
+
+### Συμπτώματα
+
+```bash
+metric triage_queue_depth              # ανεβαίνει σταθερά, δεν επιστρέφει στο 0
+```
+
+Το `triage_queue_depth` = `wait + active + delayed`, διαβασμένο **live** από
+το Redis τη στιγμή του scrape.
+
+### Διάγνωση — βήμα προς βήμα
+
+**α) Ανάλυση του βάθους ανά κατάσταση.** Άλλο πράγμα «πολλά σε αναμονή» και
+άλλο «πολλά σε delayed λόγω backoff»:
+
+```bash
+r EVAL "return {
+  redis.call('LLEN','bull:triage:wait'),
+  redis.call('LLEN','bull:triage:active'),
+  redis.call('ZCARD','bull:triage:delayed'),
+  redis.call('ZCARD','bull:triage:failed')
+}" 0
+# σειρά: wait, active, delayed, failed
+```
+
+- **`delayed` μεγάλο** → τα jobs κάνουν retry με exponential backoff. Αιτία
+  ανάντη: 429 από Zoho (σενάριο 6) ή αποτυχίες LLM (σενάριο 4).
+- **`wait` μεγάλο, `active` = `QUEUE_CONCURRENCY`** → ο worker δουλεύει στο
+  φουλ αλλά δεν προλαβαίνει. Πρόβλημα throughput.
+- **`wait` μεγάλο, `active` = 0** → ο worker δεν δουλεύει. Σενάριο 1.
+- **`failed` μεγάλο** → σενάριο 4 ή 6. Τα failed jobs **δεν διαγράφονται ποτέ**
+  (`removeOnFail: false`), οπότε ο αριθμός είναι σωρευτικός από την αρχή.
+
+**β) Πού χάνεται ο χρόνος.** Το κυρίαρχο κόστος ανά μήνυμα είναι το LLM:
+
+```bash
+metric 'triage_llm_latency_ms_bucket' | tail -12
+metric 'triage_llm_latency_ms_sum'
+metric 'triage_llm_latency_ms_count'
+# μέση διάρκεια σε ms = sum / count
+```
+
+Αν η μέση διάρκεια πλησιάζει το `OPENROUTER_TIMEOUT_MS` (default 30000), το
+μοντέλο είναι ο περιοριστικός παράγοντας.
+
+**γ) Προλαβαίνει ο poller;** Ένας κύκλος που ξεπερνά το
+`POLL_INTERVAL_SECONDS` σημαίνει ότι δεν προλαβαίνει τον ρυθμό των εισερχομένων:
+
+```bash
+metric 'triage_poll_cycle_ms_bucket' | tail -12
+r GET poller:watermark                 # πόσο πίσω είναι;
+```
+
+### Ενέργεια
+
+**Αν το bottleneck είναι ο worker** — ανέβασε το `QUEUE_CONCURRENCY` (default
+`3`) και κάνε restart. Ανέβαινε **σταδιακά** (3 → 5 → 8) και παρακολούθησε το
+`triage_failures_total` και τα 429: το concurrency είναι ταυτόχρονα ο βασικός
+μοχλός throughput **και** ο βασικός τρόπος να φας rate limit από Zoho και
+OpenRouter (κάθε μήνυμα κάνει τουλάχιστον 2 κλήσεις Mail + 1 κλήση LLM + 1–2
+κλήσεις Desk).
+
+**Αν το bottleneck είναι το LLM** — δοκίμασε γρηγορότερο μοντέλο (σενάριο 9) ή
+κατέβασε το `MAX_CONTENT_CHARS` (default `6000`): λιγότερο κείμενο, λιγότερα
+input tokens, μικρότερη latency. Πρόσεχε ότι κόβοντας κείμενο ρίχνεις και την
+ποιότητα της ταξινόμησης — παρακολούθησε το `confidenceDistribution` του
+shadow report.
+
+**Αν το bottleneck είναι ο poller** — ανέβασε το `POLL_PAGE_SIZE` (default
+`50`) και το `POLL_MAX_PAGES` (default `20`), ή κατέβασε το
+`POLL_INTERVAL_SECONDS`. Το `POLL_PAGE_SIZE` είναι page size, **όχι hard cap**
+(D8) — ο poller κάνει paging μέχρι το watermark.
+
+**Επείγουσα ανακούφιση** — σταμάτα την είσοδο χωρίς να σταματήσεις την
+επεξεργασία:
+
+```bash
+POLLER_ENABLED=false   # στο .env, μετά restart
+```
+
+Ο worker συνεχίζει να αδειάζει την ουρά, ο reaper δουλεύει, τα endpoints
+απαντούν. Κανένα email δεν χάνεται: το watermark μένει εκεί που ήταν και ο
+poller συνεχίζει από εκεί όταν ξαναανάψει.
+
+---
+
+## 3. Το circuit breaker είναι ανοιχτό
+
+### Συμπτώματα
+
+```bash
+metric triage_circuit_breaker_open     # → triage_circuit_breaker_open 1
+```
+
+Παράλληλα, στο shadow report ανεβαίνει το `byDecisionPath.FALLBACK` και το
+`totals.NEEDS_REVIEW`.
+
+### Τι σημαίνει
+
+Το breaker προστατεύει το OpenRouter από καταιγισμό όταν είναι ήδη γνωστά
+πεσμένο. Κατάσταση: **κλειστό → (N συνεχόμενες αποτυχίες) → ανοιχτό →
+(cooldown) → half-open**.
+
+- `N` = `LLM_CIRCUIT_BREAKER_FAILURES` (default `5`).
+- cooldown = `LLM_CIRCUIT_BREAKER_COOLDOWN_MS` (default `600000` = **10 λεπτά**).
+- Στο half-open επιτρέπεται **μία** δοκιμαστική κλήση. Ο μετρητής αποτυχιών
+  **δεν μηδενίζεται από τον χρόνο**, μόνο από επιτυχία: μία αποτυχία μετά το
+  cooldown ξανανοίγει αμέσως το κύκλωμα.
+
+**Όσο είναι ανοιχτό, κανένα email δεν χάνεται.** Κάθε μήνυμα που θα πήγαινε
+στο LLM παίρνει `NEEDS_REVIEW` με λόγο `LLM_UNAVAILABLE`, γράφεται στη Mongo
+και μετακινείται στον φάκελο **Review**. Είναι όλα εκεί, περιμένουν άνθρωπο.
+
+### Κλείνει μόνο του;
+
+**Ναι.** Μετά το cooldown, η πρώτη επιτυχημένη κλήση το κλείνει και μηδενίζει
+τον μετρητή. Δεν χρειάζεται καμία χειροκίνητη ενέργεια — και δεν υπάρχει
+endpoint reset (η κατάσταση ζει στη μνήμη του `LlmClassifierService`).
+Restart του process το μηδενίζει επίσης.
+
+### Ενέργεια — βρες *γιατί* άνοιξε
+
+```bash
+# 1. Ζει το OpenRouter και ισχύει το key;
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $(grep '^OPENROUTER_API_KEY=' .env | cut -d= -f2-)" \
+  https://openrouter.ai/api/v1/models          # → 200
+
+# 2. Υπάρχει ακόμη το μοντέλο;
+MODEL="$(grep '^OPENROUTER_MODEL=' .env | cut -d= -f2-)"
+curl -s https://openrouter.ai/api/v1/models \
+  | jq --arg m "$MODEL" '.data[] | select(.id==$m) | {id, supported_parameters}'
+
+# 3. Πόσες κλήσεις κατέγραψαν αποτυχία στο στάδιο llm;
+metric 'triage_failures_total'
+
+# 4. Τι λέει το audit για τις τελευταίες κλήσεις;
+m 'db.classification_audit.find({}, {zohoMessageId:1, model:1, latencyMs:1, rawResponse:1, parsedResult:1, createdAt:1}).sort({createdAt:-1}).limit(5).toArray()'
+```
+
+- **`rawResponse` κενό και `latencyMs` ≈ `OPENROUTER_TIMEOUT_MS`** → timeouts.
+  Ανέβασε το `OPENROUTER_TIMEOUT_MS` ή άλλαξε μοντέλο (σενάριο 9).
+- **Το μοντέλο δεν βρίσκεται πια στη λίστα** → αποσύρθηκε. Σενάριο 9.
+- **`parsedResult: null` με γεμάτο `rawResponse`** → δεν είναι πρόβλημα
+  διαθεσιμότητας, είναι schema-miss. **Σενάριο 4.**
+
+Μετά τη διόρθωση, το πρώτο μήνυμα που θα φτάσει μετά το cooldown θα κλείσει το
+κύκλωμα. Επιβεβαίωση:
+
+```bash
+metric triage_circuit_breaker_open     # → 0
+```
+
+Τα μηνύματα που πήγαν σε `NEEDS_REVIEW` **δεν ξαναμπαίνουν αυτόματα** στην
+pipeline — είναι στον φάκελο Review και τα αναλαμβάνει άνθρωπος. Αυτό είναι
+σκόπιμο: επανεπεξεργασία θα σήμαινε ότι ένα μήνυμα μπορεί να γίνει ticket αφού
+ο agent το έχει ήδη δει.
+
+---
+
+## 4. Όλα πάνε σε `NEEDS_REVIEW`
+
+### Συμπτώματα
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/admin/shadow-report" \
+  | jq '{totals, byDecisionPath}'
+```
+
+`totals.NEEDS_REVIEW` κοντά στο σύνολο, `byDecisionPath.FALLBACK` υψηλό.
+
+### Πρώτος ύποπτος: το μοντέλο δεν υποστηρίζει `structured_outputs`
+
+Ζητάμε `response_format: {type:'json_schema', strict:true}`. Μοντέλα που δεν
+το υποστηρίζουν **το αγνοούν σιωπηλά** — επιστρέφουν ελεύθερο κείμενο, το zod
+validation αποτυγχάνει, και κάθε email καταλήγει σε `NEEDS_REVIEW` (D10).
+Τίποτα δεν χάνεται, αλλά τίποτα δεν αυτοματοποιείται κιόλας.
+
+### Επιβεβαίωση από το audit collection
+
+Η υπογραφή είναι μοναδική: **γεμάτο `rawResponse`, `parsedResult: null`.**
+Το μοντέλο απάντησε — απλώς όχι στο σχήμα που ζητήσαμε.
+
+```bash
+# Πόσα schema-misses συνολικά;
+m 'db.classification_audit.countDocuments({ parsedResult: null, rawResponse: { $ne: "" } })'
+
+# Πόσα από όλα; (αν το ποσοστό είναι ~100%, είναι αυτό)
+m 'db.classification_audit.countDocuments({})'
+
+# Δες τι πραγματικά γύρισε το μοντέλο
+m 'db.classification_audit.find({ parsedResult: null, rawResponse: { $ne: "" } }, { model: 1, rawResponse: 1, promptVersion: 1, createdAt: 1 }).sort({ createdAt: -1 }).limit(3).toArray()'
+```
+
+Αν το `rawResponse` είναι πρόζα ή JSON μέσα σε ```` ```json ```` fences αντί
+για σκέτο αντικείμενο → **επιβεβαιωμένο**.
+
+### Διασταύρωση με το OpenRouter
+
+```bash
+MODEL="$(grep '^OPENROUTER_MODEL=' .env | cut -d= -f2-)"
+curl -s https://openrouter.ai/api/v1/models \
+  | jq --arg m "$MODEL" '.data[] | select(.id==$m) | .supported_parameters'
+```
+
+Αν το `structured_outputs` **δεν** είναι στη λίστα → αυτό είναι.
+
+> Πώς έφτασε ποτέ σε αυτή την κατάσταση, αφού υπάρχει boot check; Δύο τρόποι:
+> (α) το `OPENROUTER_VERIFY_MODEL_ON_BOOT` είναι `false`, (β) ο boot check
+> έτρεξε αλλά η κλήση προς το `/models` απέτυχε δικτυακά — τότε **προειδοποιεί
+> και συνεχίζει**, σκόπιμα, ώστε μια στιγμιαία διακοπή να μη μπλοκάρει deploy.
+> Ψάξε στα logs του boot τη γραμμή «Ο έλεγχος μοντέλου στο boot απέτυχε».
+
+### Ενέργεια
+
+Άλλαξε μοντέλο — **σενάριο 9**.
+
+### Αν δεν είναι αυτό
+
+Άλλες αιτίες, με τη δική τους υπογραφή στο audit και στο report:
+
+| Υπογραφή | Λόγος | Ενέργεια |
+|---|---|---|
+| `rawResponse: ""`, `model: ""` | Η κλήση δεν έγινε ποτέ — ανοιχτό circuit breaker | Σενάριο 3 |
+| `rawResponse: ""`, `latencyMs` ≈ timeout | Timeout του OpenRouter | Ανέβασε `OPENROUTER_TIMEOUT_MS`, ή σενάριο 9 |
+| `byDecisionPath.LLM` **υψηλό** (όχι `FALLBACK`), χαμηλά confidence | Το μοντέλο δουλεύει και **διστάζει** | Δες παρακάτω |
+
+Το `LOW_CONFIDENCE` μετράει ως `LLM`, **όχι** ως `FALLBACK`, ακριβώς για να
+ξεχωρίζει το «το LLM δεν δούλεψε» από το «το LLM δούλεψε και δίστασε» — δύο
+καταστάσεις με εντελώς διαφορετική ενέργεια.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/admin/shadow-report" \
+  | jq '.confidenceDistribution, .lowestConfidence[0:10]'
+```
+
+Αν η κατανομή είναι συγκεντρωμένη λίγο κάτω από τα thresholds **και** οι
+αποφάσεις στο `lowestConfidence` φαίνονται σωστές με το μάτι, κατέβασε
+προσεκτικά το `LLM_SUPPORT_CONFIDENCE_THRESHOLD` (default `0.75`). Το
+`LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD` (default `0.85`) είναι ψηλότερο
+**επίτηδες** — η απόρριψη είναι το ακριβό λάθος. Μην το κατεβάσεις κάτω από το
+πρώτο.
+
+---
+
+## 5. Zoho 401 σε βρόχο
+
+### Συμπτώματα
+
+Επαναλαμβανόμενα `ZohoApiError` με `status: 401` στα logs, για το ίδιο service
+(`MAIL` ή `DESK`). Το `triage_failures_total{stage="fetchContent"}` ή
+`{stage="act"}` ανεβαίνει.
+
+### Πώς λειτουργεί κανονικά
+
+Στο πρώτο 401 ο HTTP client **ακυρώνει** το access token, ζητά φρέσκο και
+ξαναδοκιμάζει **μία φορά** (`MAX_AUTH_RETRIES = 1`). Δεύτερο συνεχόμενο 401 με
+φρέσκο token **δεν είναι πρόβλημα token** — είναι λάθος scope, λάθος `orgId`,
+ή ανακληθείς λογαριασμός — και η επανάληψη θα ήταν ατέρμονος βρόχος.
+
+### Διάγνωση
+
+```bash
+# α) Δουλεύει ακόμη το refresh token; (η ίδια κλήση που κάνει το app)
+pnpm zoho:discover
+```
+
+- Σφάλμα `invalid_code` → στο `.env` έχει μπει **authorization code** αντί για
+  refresh token. Ίδια μορφή (`1000.xxx.yyy`), αλλά το code είναι μιας χρήσης
+  και λήγει σε λεπτά. Πήγαινε στο «Έκδοση νέου» παρακάτω.
+- Σφάλμα `invalid_client` → λάθος `ZOHO_CLIENT_ID` / `ZOHO_CLIENT_SECRET`.
+- Το refresh περνά αλλά οι κλήσεις σκάνε με 403 → **λείπει scope** ή το token
+  δεν έχει πρόσβαση στο συγκεκριμένο org (D14: το production org `660405058`
+  απαντά 403 με το τρέχον token· χτίζουμε στο demo `919565358`).
+
+```bash
+# β) Ποια είναι η κατάσταση των αποθηκευμένων access tokens;
+m 'db.oauth_tokens.find({}, { service: 1, expiresAt: 1, updatedAt: 1 }).toArray()'
+```
+
+Δύο εγγραφές, μία ανά service (D2). Το `accessToken` είναι κρυπτογραφημένο
+(AES-256-GCM) και δεν διαβάζεται από εδώ — σκόπιμα.
+
+Αν το `TOKEN_ENCRYPTION_KEY` άλλαξε μετά την αποθήκευση, η αποκρυπτογράφηση
+αποτυγχάνει. Λύση: σβήσε τις εγγραφές και άφησε το app να τις ξαναφτιάξει.
+
+```bash
+# γ) Εξαναγκασμός φρέσκου refresh (ακίνδυνο — μόνο τα access tokens σβήνουν)
+m 'db.oauth_tokens.deleteMany({})'
+```
+
+Τα **refresh** tokens ζουν στο `.env`, όχι στη Mongo — δεν χάνεται τίποτα.
+
+### Έκδοση νέου refresh token
+
+Ανακαλείται μόνο το service που έχει πρόβλημα· το άλλο μένει ανέπαφο (αυτός
+είναι όλος ο λόγος που έχουμε δύο, D2):
+
+1. [Zoho API Console](https://api-console.zoho.com/) → ο **ίδιος** Self Client.
+2. **Generate Code** με τα scopes του service που έσπασε:
+
+   **MAIL**
+   ```
+   ZohoMail.accounts.READ,ZohoMail.folders.READ,ZohoMail.folders.CREATE,ZohoMail.messages.READ,ZohoMail.messages.UPDATE
+   ```
+
+   **DESK**
+   ```
+   Desk.basic.READ,Desk.search.READ,Desk.tickets.READ,Desk.tickets.CREATE,Desk.tickets.UPDATE,Desk.contacts.READ,Desk.contacts.CREATE
+   ```
+
+3. **Αμέσως** (το code λήγει σε λίγα λεπτά):
+
+   ```bash
+   pnpm zoho:discover --exchange-code <code> --service MAIL   # ή DESK
+   ```
+
+4. Βάλε το refresh token που τυπώθηκε στο `ZOHO_MAIL_REFRESH_TOKEN` ή
+   `ZOHO_DESK_REFRESH_TOKEN`, σβήσε τα cached access tokens και κάνε restart:
+
+   ```bash
+   m 'db.oauth_tokens.deleteMany({})'
+   # restart του process
+   curl -s "$BASE_URL/health" | jq '.status'
+   pnpm zoho:discover                    # τελική επιβεβαίωση: περνά και για τα δύο services
+   ```
+
+---
+
+## 6. Zoho 429
+
+### Συμπτώματα
+
+`ZohoApiError` με `status: 429`. Το `bull:triage:delayed` μεγαλώνει, το βάθος
+της ουράς ανεβαίνει προσωρινά.
+
+### Τι είναι φυσιολογικό
+
+Το 429 **αντιμετωπίζεται, δεν είναι σφάλμα**. Ο HTTP client των Zoho clients:
+
+- Θεωρεί παροδικά **μόνο** τα `429` και `5xx`. Κάθε άλλο 4xx δεν
+  ξαναδοκιμάζεται ποτέ.
+- Κάνει έως **5 συνολικές** HTTP κλήσεις ανά λογικό αίτημα
+  (`DEFAULT_RETRY_POLICY.maxAttempts`) — το όριο είναι συνολικό, ώστε ένα
+  μπέρδεμα 401/429/503 να μην μπορεί να το ξεπεράσει.
+- Exponential backoff **με jitter**: βάση `200 ms`, πλαφόν `30 s`. Το jitter
+  υπάρχει ώστε workers που έφαγαν 429 την ίδια στιγμή να μην ξαναχτυπήσουν
+  όλοι μαζί.
+- Τιμά το header `Retry-After` όταν το Zoho το στέλνει, **περιορισμένο στο
+  πλαφόν** — ένα `Retry-After: 3600` δεν παγώνει τον worker για μία ώρα.
+- Επαναλαμβάνει μόνο idempotent μεθόδους αυτόματα (`GET`, `PUT`, `DELETE`).
+
+**Φυσιολογικό:** σποραδικά 429 σε ώρες αιχμής, που απορροφώνται από το backoff
+χωρίς αύξηση στο `triage_failures_total`. Το κόστος είναι λίγα δευτερόλεπτα
+καθυστέρηση ανά μήνυμα.
+
+**Δεν είναι φυσιολογικό:** συνεχής ροή 429 που εξαντλεί και τις 5 προσπάθειες.
+Τότε το job αποτυγχάνει και ξαναμπαίνει με το backoff του BullMQ (5
+προσπάθειες, βάση `5 s`, jitter 20%).
+
+### Διάγνωση
+
+```bash
+# Πόσα jobs κάθονται σε delayed (backoff) σε σχέση με τα ενεργά;
+r EVAL "return { redis.call('ZCARD','bull:triage:delayed'), redis.call('LLEN','bull:triage:active'), redis.call('ZCARD','bull:triage:failed') }" 0
+
+# Ανεβαίνει το failures ανά στάδιο;
+metric 'triage_failures_total'
+```
+
+Αν το `delayed` είναι σταθερά μεγάλο και το `failed` ανεβαίνει, ο ρυθμός μας
+ξεπερνά το rate limit του Zoho.
+
+### Ενέργεια
+
+**Κατέβασε το `QUEUE_CONCURRENCY`** (default `3`). Είναι ο άμεσος μοχλός: κάθε
+μήνυμα κάνει τουλάχιστον δύο κλήσεις Mail (`/content` + `/originalmessage`,
+D7) και μία έως δύο Desk. Με concurrency 8 τρέχουν ταυτόχρονα ~24 κλήσεις.
+
+**Κατέβασε τη συχνότητα του poller** — ανέβασε το `POLL_INTERVAL_SECONDS`
+(default `90`). Λιγότεροι κύκλοι, λιγότερες κλήσεις `messages/view`.
+
+**Μην** ανεβάσεις το `maxAttempts` — θα πολλαπλασιάσει τις κλήσεις προς ένα
+API που ήδη μας λέει «σταμάτα».
+
+Τα jobs στο `delayed` **θα εκτελεστούν**· δεν χάνεται τίποτα, απλώς αργεί.
+
+---
+
+## 7. Μηνύματα κολλημένα σε `CLAIMED`
+
+### Συμπτώματα
+
+Στο shadow report το `totals.OTHER` είναι μη μηδενικό (το `OTHER` καλύπτει
+`CLAIMED` και `CLASSIFIED` — ενδιάμεσες καταστάσεις, όχι τελική απόφαση):
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/admin/shadow-report" | jq '.totals.OTHER'
+```
+
+### Τι είναι το `CLAIMED` και γιατί υπάρχει ο reaper
+
+Ο poller κάνει **claim πριν το enqueue** (D9): γράφει `insertOne` με status
+`CLAIMED` και μετά βάζει το job στην ουρά. Το unique index στο `zohoMessageId`
+κάνει το claim idempotent. Αν το process πέσει **ανάμεσα** στα δύο, το μήνυμα
+θα έμενε `CLAIMED` για πάντα → σιωπηλά χαμένο αίτημα.
+
+Ο **claim reaper** κλείνει αυτό το κενό: τρέχει **κάθε 5 λεπτά** και ξανα-ενθέτει
+ό,τι είναι `CLAIMED` πάνω από `CLAIM_REAPER_STALE_MINUTES` (default `15`), σε
+παρτίδες των 100. Πάνω από `CLAIM_REAPER_MAX_ATTEMPTS` ανακτήσεις (default `5`)
+το μήνυμα γίνεται `FAILED` αντί για ατέρμονο retry.
+
+### Πότε **δεν** ανησυχείς
+
+Μηνύματα `CLAIMED` **νεότερα** από 15 λεπτά είναι απλώς υπό επεξεργασία:
+
+```bash
+m 'db.processed_messages.countDocuments({ status: "CLAIMED", updatedAt: { $gte: new Date(Date.now() - 15*60*1000) } })'
+```
+
+### Πότε ανησυχείς
+
+```bash
+# Stale claims — θα έπρεπε να είναι 0 ή να μειώνονται σε κάθε τρέξιμο του reaper
+m 'db.processed_messages.find({ status: "CLAIMED", updatedAt: { $lt: new Date(Date.now() - 15*60*1000) } }, { zohoMessageId: 1, attempts: 1, updatedAt: 1, lastError: 1 }).limit(20).toArray()'
+
+# Πλήθος τους
+m 'db.processed_messages.countDocuments({ status: "CLAIMED", updatedAt: { $lt: new Date(Date.now() - 15*60*1000) } })'
+
+# Μηνύματα που εξάντλησαν τις ανακτήσεις
+m 'db.processed_messages.find({ status: "FAILED" }, { zohoMessageId: 1, attempts: 1, lastError: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(20).toArray()'
+```
+
+**Το ίδιο σύνολο stale claims παραμένει μετά από 5+ λεπτά** → ο reaper δεν
+τρέχει ή σκάει. Ο reaper είναι `@Cron` μέσα στο `IngestionModule` και τρέχει
+**ανεξάρτητα από το `POLLER_ENABLED`** — σκόπιμα, ώστε να μη σταματά ποτέ το
+δίχτυ ασφαλείας. Έλεγξε ότι το process ζει και ότι το Redis απαντά (σενάριο 1):
+
+```bash
+curl -s "$BASE_URL/health/ready" | jq
+```
+
+**Το πλήθος μεγαλώνει συνεχώς** → ο worker δεν προλαβαίνει ή έχει πέσει. Το
+`attempts` ανεβαίνει σε κάθε ανάκτηση:
+
+```bash
+m 'db.processed_messages.aggregate([{ $match: { status: "CLAIMED" } }, { $group: { _id: "$attempts", n: { $sum: 1 } } }, { $sort: { _id: 1 } }]).toArray()'
+```
+
+Πολλά μηνύματα με `attempts` ≥ 3 σημαίνει ότι κάτι τα σκοτώνει επανειλημμένα.
+Σενάρια 2, 5 ή 6.
+
+### Χειροκίνητη ανάκτηση ενός μηνύματος
+
+Δεν χρειάζεται σχεδόν ποτέ — ο reaper το κάνει μόνος. Αν πρέπει (π.χ. μήνυμα
+που έγινε `FAILED` και θέλεις να ξαναδοκιμάσεις μετά τη διόρθωση), γύρνα το σε
+`CLAIMED` με μηδενισμένο μετρητή και άφησε τον reaper να το πιάσει στον
+επόμενο κύκλο:
+
+```bash
+m 'db.processed_messages.updateOne({ zohoMessageId: "<ID>" }, { $set: { status: "CLAIMED", attempts: 0, lastError: null, updatedAt: new Date(Date.now() - 20*60*1000) } })'
+```
+
+Το `updatedAt` στο παρελθόν είναι που το κάνει αμέσως «stale» για τον reaper.
+
+---
+
+## 8. Πώς κλείνεις το shadow mode
+
+### Τι ελέγχεις στο report **πρώτα**
+
+Μη βγεις από shadow mode πριν περάσει αρκετός όγκος (τουλάχιστον μερικές
+εκατοντάδες μηνύματα, ιδανικά μία πλήρης εβδομάδα με τους κύκλους αιχμής).
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$BASE_URL/admin/shadow-report?from=2026-07-20T00:00:00Z&to=2026-07-27T00:00:00Z" \
+  | jq '{totals, byDecisionPath, confidenceDistribution}'
+```
+
+Λίστα ελέγχου, με σειρά σοβαρότητας:
+
+1. **`byDecisionPath.FALLBACK` ≈ 0.** Οτιδήποτε άλλο σημαίνει ότι το LLM δεν
+   δουλεύει αξιόπιστα. Σενάρια 3 και 4. **Blocker.**
+2. **`totals.OTHER` = 0.** Κολλημένα `CLAIMED`. Σενάριο 7. **Blocker.**
+3. **`totals.FAILED` = 0.** Μηνύματα που εξάντλησαν τα retries. **Blocker.**
+4. **`lowestConfidence`: διάβασε και τα 20 με το μάτι.** Είναι οι χειρότερες
+   αποφάσεις του συστήματος. Αν αυτές είναι αποδεκτές, οι υπόλοιπες είναι
+   καλύτερες:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/admin/shadow-report" \
+     | jq -r '.lowestConfidence[] | "\(.confidence)  \(.decision)  \(.subject)"'
+   ```
+
+5. **Δειγματοληπτικός έλεγχος των `SKIP`** — εδώ κρύβεται το ακριβό λάθος.
+   Κάθε `SKIP` που ήταν πραγματικό αίτημα πελάτη είναι χαμένος πελάτης:
+
+   ```bash
+   m 'db.processed_messages.find({ status: "SKIPPED" }, { zohoMessageId: 1, fromAddress: 1, subject: 1, decisionPath: 1 }).sort({ receivedTime: -1 }).limit(30).toArray()'
+   ```
+
+   Τα `decisionPath: "RULE"` είναι deterministic (auto-reply, drop sender,
+   blocked domain) — χαμηλό ρίσκο. Τα `decisionPath: "LLM"` είναι κρίση του
+   μοντέλου — **αυτά διαβάζεις προσεκτικά**.
+
+6. **Οι φάκελοι υπάρχουν.** Χωρίς `Review`/`Processed` τα emails δεν
+   μετακινούνται και ο άνθρωπος δεν βλέπει τίποτα:
+
+   ```bash
+   pnpm zoho:discover --folder review
+   pnpm zoho:discover --folder processed
+   ```
+
+7. **Το Desk org είναι το σωστό.** Σήμερα χτίζουμε στο **demo** (D14). Πριν
+   πας σε production, κάνε `--diff` των δύο snapshots:
+
+   ```bash
+   node scripts/zoho-discover.mjs --diff .zoho-discovery/<demo>.json .zoho-discovery/<prod>.json
+   ```
+
+### Το κλείσιμο
+
+```bash
+# 1. Κράτα ένα snapshot της τελευταίας εβδομάδας shadow (για σύγκριση μετά)
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$BASE_URL/admin/shadow-report?from=<ISO>&to=<ISO>" > /tmp/shadow-baseline.json
+
+# 2. SHADOW_MODE=false στο .env
+
+# 3. Restart
+
+# 4. Επιβεβαίωση ότι το πρώτο μήνυμα γράφτηκε με shadowMode: false
+m 'db.processed_messages.find({ shadowMode: false }, { zohoMessageId: 1, status: 1, deskTicketId: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(5).toArray()'
+```
+
+**Πρόταση:** βγες από shadow mode με `QUEUE_CONCURRENCY=1` και
+`POLL_INTERVAL_SECONDS` ψηλό για την πρώτη ώρα. Λιγότερα ticket ανά λεπτό =
+περισσότερος χρόνος να το πάρεις πίσω αν κάτι πάει στραβά.
+
+Παρακολούθηση της πρώτης ώρας:
+
+```bash
+watch -n 30 "curl -s -H 'Authorization: Bearer $ADMIN_TOKEN' $BASE_URL/metrics | grep -E '^triage_(messages_total|failures_total|circuit_breaker_open)'"
+```
+
+### Rollback
+
+Το shadow mode ελέγχεται σε **ένα** σημείο (το `act` stage) και δεν έχει καμία
+persistent κατάσταση. Το rollback είναι μία μεταβλητή:
+
+```bash
+# 1. SHADOW_MODE=true στο .env
+# 2. Restart
+# 3. Επιβεβαίωση
+m 'db.processed_messages.find({}, { shadowMode: 1, status: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(3).toArray()'
+```
+
+**Τι ΔΕΝ γυρίζει πίσω:** τα ticket που δημιουργήθηκαν στο Desk, τα σχόλια, οι
+εγγραφές στο `thread_ticket_map`, και οι μετακινήσεις email. Ό,τι έγινε, έγινε.
+
+Αν χρειάζεται καθάρισμα ενός λάθος thread mapping (ώστε το επόμενο email του
+thread να ξαναπεράσει από ταξινόμηση αντί να προσαρτηθεί):
+
+```bash
+m 'db.thread_ticket_map.find({}, { zohoThreadId: 1, deskTicketId: 1, createdAt: 1 }).sort({ createdAt: -1 }).limit(20).toArray()'
+m 'db.thread_ticket_map.deleteOne({ zohoThreadId: "<THREAD_ID>" })'
+```
+
+Τα ίδια τα ticket στο Desk πρέπει να κλείσουν/διαγραφούν **χειροκίνητα** από
+το Desk UI — το service δεν διαγράφει ποτέ ticket.
+
+---
+
+## 9. Πώς αλλάζεις μοντέλο LLM
+
+### Η μεταβλητή
+
+Μία και μόνη: **`OPENROUTER_MODEL`**. Ακριβές slug από το OpenRouter, όπως
+`google/gemma-4-26b-a4b-it:free`. Χρησιμοποιούμε το `openai` SDK με custom
+`baseURL` (D10) ακριβώς για να είναι η αλλαγή μοντέλου env var και όχι κώδικας.
+
+### Πριν την αλλαγή: το μοντέλο **πρέπει** να έχει `structured_outputs`
+
+Αυτό δεν είναι σύσταση. Χωρίς αυτό, το `response_format` αγνοείται σιωπηλά και
+**κάθε** email καταλήγει σε `NEEDS_REVIEW` (σενάριο 4).
+
+```bash
+# Όλα τα μοντέλα με structured_outputs
+curl -s https://openrouter.ai/api/v1/models \
+  | jq -r '.data[] | select(.supported_parameters // [] | index("structured_outputs")) | .id'
+
+# Μόνο τα δωρεάν
+curl -s https://openrouter.ai/api/v1/models \
+  | jq -r '.data[] | select(.id | endswith(":free"))
+           | select(.supported_parameters // [] | index("structured_outputs")) | .id'
+```
+
+Δωρεάν μοντέλα που το υποστήριζαν στις **2026-07-28** (επαληθευμένο με την
+παραπάνω εντολή):
+
+```
+google/gemma-4-26b-a4b-it:free
+nvidia/nemotron-3-super-120b-a12b:free
+nvidia/nemotron-nano-9b-v2:free
+openai/gpt-oss-20b:free
+```
+
+> Ιστορικό: το αρχικό `inclusionai/ling-3.0-flash:free` **δεν** υποστηρίζει
+> `structured_outputs` και η εφαρμογή δεν σηκωνόταν καθόλου — ο boot check την
+> έριχνε, σωστά.
+
+### Ο boot check
+
+Με `OPENROUTER_VERIFY_MODEL_ON_BOOT=true` (default), στο boot γίνεται
+`GET /api/v1/models` και ελέγχεται ότι το slug υπάρχει **και** δηλώνει
+`structured_outputs`:
+
+| Αποτέλεσμα | Συμπεριφορά |
+|---|---|
+| Το slug δεν βρέθηκε στη λίστα | **Crash** — «δεν βρέθηκε στη λίστα μοντέλων» |
+| Βρέθηκε, χωρίς `structured_outputs` | **Crash** — «δεν υποστηρίζει structured_outputs» |
+| Βρέθηκε, με `structured_outputs` | Log: «επιβεβαιώθηκε ότι υποστηρίζει structured outputs» |
+| Η κλήση `/models` απέτυχε δικτυακά | **Warning και συνέχεια** — μια στιγμιαία διακοπή δεν μπλοκάρει deploy. Το circuit breaker καλύπτει το runtime. |
+
+Η τελευταία γραμμή είναι σημαντική: αν δεις warning αντί για επιβεβαίωση,
+**δεν έχεις εγγύηση** — ξανατρέξε τον έλεγχο με το `curl` παραπάνω.
+
+### Η αλλαγή
+
+```bash
+# 1. Άλλαξε το OPENROUTER_MODEL στο .env
+# 2. Restart
+# 3. Ψάξε στα logs του boot τη γραμμή επιβεβαίωσης:
+#    «Το μοντέλο "…" επιβεβαιώθηκε ότι υποστηρίζει structured outputs.»
+```
+
+### Τι παρακολουθείς μετά
+
+Τις πρώτες 30–60 λεπτά:
+
+```bash
+# α) Πηγαίνει δουλειά στο νέο μοντέλο; (το label `model` αλλάζει)
+metric 'triage_llm_tokens_total'
+metric 'triage_llm_latency_ms_count'
+
+# β) Πόσο αργεί; (sum / count = μέσος όρος ms)
+metric 'triage_llm_latency_ms_sum'
+
+# γ) Ανοίγει το κύκλωμα;
+metric triage_circuit_breaker_open       # πρέπει να μένει 0
+
+# δ) Υπάρχουν schema-misses με το νέο μοντέλο;
+m 'db.classification_audit.countDocuments({ model: "<ΝΕΟ_SLUG>", parsedResult: null, rawResponse: { $ne: "" } })'
+
+# ε) Άλλαξε η ποιότητα των αποφάσεων;
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/admin/shadow-report" \
+  | jq '{byDecisionPath, confidenceDistribution}'
+```
+
+Τα δύο σήματα που σημαίνουν «γύρνα πίσω αμέσως»:
+
+- **(δ) μη μηδενικό** → το μοντέλο δεν τηρεί το schema παρά τη δήλωσή του.
+- **`byDecisionPath.FALLBACK` ανεβαίνει** → οι κλήσεις αποτυγχάνουν.
+
+Το `classification_audit` κρατά το `model` ανά κλήση, οπότε η σύγκριση παλιού
+και νέου γίνεται από τα ίδια δεδομένα:
+
+```bash
+m 'db.classification_audit.aggregate([{ $group: { _id: "$model", n: { $sum: 1 }, avgLatency: { $avg: "$latencyMs" }, avgIn: { $avg: "$inputTokens" }, avgOut: { $avg: "$outputTokens" }, misses: { $sum: { $cond: [{ $eq: ["$parsedResult", null] }, 1, 0] } } } }]).toArray()'
+```
+
+Rollback: βάλε πίσω το προηγούμενο slug και restart. Καμία άλλη ενέργεια —
+κανένα schema, καμία εγγραφή δεν εξαρτάται από το μοντέλο.
+
+---
+
+## 10. Πώς προσθέτεις κατηγορία ή department
+
+### Κατηγορία (`category`)
+
+Το `category` **δεν είναι πεδίο ticket του Desk** — είναι **tag** (D4). Το
+picklist του Desk έχει τα εργοστασιακά `General | Defects`, που δεν λένε
+τίποτα για hosting, και δεν εμφανίζεται καν στη φόρμα δημιουργίας. Άρα το
+taxonomy είναι **δικό μας** και η αλλαγή του δεν απαιτεί **καμία**
+παραμετροποίηση στο Zoho Desk.
+
+Οι 8 τρέχουσες τιμές:
+
+```
+hosting | domains | email | ssl | website | billing | technical | other
+```
+
+**Τα αρχεία που αγγίζεις — δύο:**
+
+| Αρχείο | Τι αλλάζεις |
+|---|---|
+| `src/classification/llm/classification.schema.ts` | Το `CLASSIFICATION_CATEGORIES` (το enum) **και** το `CATEGORY_DESCRIPTIONS` (η περιγραφή που εξηγεί στο μοντέλο τι σημαίνει το slug) |
+| `src/classification/llm/prompt.ts` | Ανέβασε το `PROMPT_VERSION` (`'v1'` → `'v2'`) |
+
+Τα υπόλοιπα ακολουθούν αυτόματα: το JSON Schema του `response_format`
+παράγεται **από** το zod object (μία πηγή αλήθειας), και η λίστα κατηγοριών
+μπαίνει στο system prompt από τα ίδια constants. Δεν υπάρχει τρίτο σημείο να
+ξεχάσεις.
+
+Το `PROMPT_VERSION` δεν είναι διακοσμητικό: γράφεται σε **κάθε** εγγραφή του
+`classification_audit`, οπότε είναι ο μόνος τρόπος να συγκρίνεις αποδόσεις
+πριν και μετά:
+
+```bash
+m 'db.classification_audit.aggregate([{ $group: { _id: "$promptVersion", n: { $sum: 1 } } }]).toArray()'
+```
+
+**Ροή εργασίας (TDD, υποχρεωτικό):**
+
+```bash
+# 1. RED — τα υπάρχοντα tests κλειδώνουν τη λίστα· άλλαξέ τα πρώτα και δες τα κόκκινα
+pnpm test -- src/classification/llm/prompt.spec.ts
+pnpm test -- src/classification/llm/classification.schema.spec.ts
+
+# 2. GREEN — άλλαξε τα δύο αρχεία
+# 3. Όλα πράσινα
+pnpm test && pnpm test:e2e && pnpm lint && pnpm build
+```
+
+**Καμία migration στη Mongo.** Το `decision` του `processed_messages` είναι
+`SchemaTypes.Mixed` ακριβώς γι' αυτό. Οι παλιές εγγραφές κρατούν την παλιά
+κατηγορία και δεν σκάει τίποτα.
+
+**Προσοχή στη διαγραφή κατηγορίας:** τα ήδη δημιουργημένα ticket κρατούν το
+παλιό tag στο Desk. Το service δεν πειράζει υπάρχοντα ticket.
+
+### Department
+
+Σήμερα υπάρχει **ένα** department και το `department` **δεν** υπάρχει στο
+`ClassificationSchema` (D3): ένα enum μιας τιμής δεν είναι απόφαση, είναι
+θόρυβος που το μοντέλο μπορεί να αστοχήσει. Κάθε ticket παίρνει το
+`ZOHO_DESK_DEFAULT_DEPARTMENT_ID` από config.
+
+**Αν προστεθεί δεύτερο department**, η αλλαγή είναι μεγαλύτερη — αγγίζει το
+συμβόλαιο με το LLM:
+
+| Αρχείο | Τι αλλάζεις |
+|---|---|
+| `src/classification/llm/classification.schema.ts` | Πρόσθεσε `department` στο `ClassificationSchema` ως enum με τα slugs, με `describe()` ανά τιμή |
+| `src/classification/llm/prompt.ts` | Οδηγίες για το πότε επιλέγεται ποιο department· **ανέβασε το `PROMPT_VERSION`** |
+| `src/config/env.schema.ts` | Νέα μεταβλητή για την αντιστοίχιση slug → Desk department ID (τα IDs **δεν** γίνονται ποτέ hardcoded) |
+| `src/config/app-config.service.ts` | Typed getter για τη νέα μεταβλητή |
+| `src/processing/stages/act.stage.ts` | Στο `createTicket`, αντικατάστησε το σταθερό `departmentId: this.config.zohoDeskDefaultDepartmentId` με ανάλυση από την ταξινόμηση, **με fallback στο default** όταν το slug δεν αντιστοιχίζεται |
+| `.env.example` | Η νέα μεταβλητή, με σχόλιο |
+| `README.md` | Νέα γραμμή στον πίνακα μεταβλητών |
+
+**Πρώτα βρες τα πραγματικά IDs** — μην τα μαντέψεις:
+
+```bash
+pnpm zoho:discover
+```
+
+Το script τυπώνει τα departments του org με τα IDs τους. Υπενθύμιση από το D14:
+το department ID που είχε δοθεί αρχικά ως «Sales» στην προδιαγραφή **δεν
+υπάρχει** — τα πραγματικά (`Support`, `Sales`) είναι στο
+[`plan/DECISIONS.md`](../plan/DECISIONS.md) και τα επιβεβαιώνει το script.
+
+**Ο κανόνας ασφαλείας:** άγνωστο ή μη αντιστοιχισμένο slug **δεν** ρίχνει το
+ticket — πάει στο default department. Ένα ticket σε λάθος department το
+μετακινεί ο agent σε δύο κλικ· ένα ticket που δεν δημιουργήθηκε ποτέ είναι
+χαμένος πελάτης.
+
+### Priority — γιατί **δεν** το αλλάζεις ελεύθερα
+
+Σε αντίθεση με το `category`, το `priority` **είναι** πραγματικό picklist του
+Desk και δέχεται **μόνο** `High | Medium | Normal` (D13). Το αρχικό spec είχε
+`Low` και `Urgent` — δύο τιμές που το Desk **απορρίπτει**, και το πρώτο ticket
+με `Urgent` θα έσκαγε. Δεν υπάρχει μεταφραστικό στρώμα: ό,τι παράγει το LLM
+πάει αυτούσιο στο Desk.
+
+Αν χρειαστεί αλλαγή, πρώτα άλλαξε το picklist **στο Zoho Desk**, επιβεβαίωσε
+με `pnpm zoho:discover`, και μόνο μετά άλλαξε το `CLASSIFICATION_PRIORITIES`
+στο `classification.schema.ts`.
+
+---
+
+## Τι **δεν** κάνει το service
+
+Ρητά non-goals. Δεν είναι «δεν προλάβαμε» — είναι σχεδιαστικές αποφάσεις, και
+το να χτιστεί κάτι πάνω στην αντίθετη υπόθεση θα κοστίσει.
+
+| Non-goal | Τι σημαίνει στην πράξη |
+|---|---|
+| **Web UI** | Δεν υπάρχει dashboard. Η μόνη διεπαφή είναι τα `/health`, `/metrics` και `/admin/shadow-report` (JSON). Η ανθρώπινη δουλειά γίνεται στο **Zoho Desk** και στον φάκελο **Review** του Zoho Mail — εκεί που ήδη δουλεύουν οι agents. |
+| **Multi-tenancy** | Ένας λογαριασμός Mail, ένα Desk organization, ένα σύνολο credentials ανά instance. Κανένα `tenantId` πουθενά στα schemas. Δεύτερος πελάτης = δεύτερο deployment με δικό του `.env`. |
+| **Απαντήσεις σε πελάτες** | Το service **δεν στέλνει ποτέ email**. Δημιουργεί ticket, προσθέτει σχόλιο, μετακινεί μηνύματα σε φακέλους. Η επικοινωνία με τον πελάτη είναι πάντα ανθρώπινη. Τα Mail scopes είναι `READ` + `UPDATE` (μετακίνηση), ποτέ `SEND`. |
+| **Επεξεργασία attachments** | Τα συνημμένα **δεν** κατεβαίνουν, δεν αναλύονται και δεν ανεβαίνουν στο Desk. Το ticket παίρνει tag `has-attachment` ώστε ο agent να ξέρει ότι υπάρχουν και να τα ζητήσει — αλλιώς η πληροφορία θα χανόταν σιωπηλά. |
+| **Docker / K8s deployment** | Το `docker-compose.yml` σηκώνει **μόνο** Mongo και Redis για τοπική ανάπτυξη. Δεν υπάρχει `Dockerfile`, δεν υπάρχουν manifests. Το service τρέχει ως `node dist/main` με `.env`. |
+| **CI** | Κανένα pipeline, κανένα workflow. Τα `pnpm test`, `pnpm test:e2e`, `pnpm lint`, `pnpm build` τρέχουν τοπικά και είναι η προϋπόθεση για κάθε merge. |
+| **Επιπλέον caching** | Καμία cache πέρα από τα access tokens (in-memory ανά service, με προληπτικό refresh στα 55'). Καμία cache απαντήσεων LLM, καμία cache επαφών Desk. Το prompt caching του OpenRouter είναι πίσω από flag (`OPENROUTER_ENABLE_PROMPT_CACHE`) και **default off**. |
+
+Δύο ακόμη όρια που δεν είναι στη λίστα των non-goals αλλά προκαλούν την ίδια
+παρανόηση:
+
+- **Δεν γίνεται επανεπεξεργασία.** Ένα μήνυμα που πήγε σε `NEEDS_REVIEW` δεν
+  ξαναμπαίνει ποτέ αυτόματα στην pipeline. Είναι στον φάκελο Review και το
+  αναλαμβάνει άνθρωπος. Αυτό είναι σκόπιμο: αυτόματο retry θα σήμαινε ότι ένα
+  μήνυμα μπορεί να γίνει ticket **αφού** ο agent το έχει ήδη δει και χειριστεί.
+- **Δεν δημιουργούνται φάκελοι.** Τους `Review`/`Processed` τους φτιάχνει
+  **μόνο** το `scripts/zoho-discover.mjs --create-folders` (D15). Το app
+  διαβάζει IDs από το env και τίποτα άλλο.
+
+---
+
+## Παράρτημα: γρήγορα queries
+
+```bash
+# Κατανομή status × decisionPath
+m 'db.processed_messages.aggregate([{ $group: { _id: { status: "$status", path: "$decisionPath" }, n: { $sum: 1 } } }, { $sort: { n: -1 } }]).toArray()'
+
+# Τα τελευταία 20 μηνύματα
+m 'db.processed_messages.find({}, { zohoMessageId: 1, status: 1, decisionPath: 1, deskTicketId: 1, shadowMode: 1, receivedTime: 1 }).sort({ receivedTime: -1 }).limit(20).toArray()'
+
+# Ένα συγκεκριμένο μήνυμα, πλήρες
+m 'db.processed_messages.findOne({ zohoMessageId: "<ID>" })'
+
+# Το audit trail του ίδιου μηνύματος
+m 'db.classification_audit.find({ zohoMessageId: "<ID>" }).sort({ createdAt: 1 }).toArray()'
+
+# Κόστος tokens ανά μοντέλο
+m 'db.classification_audit.aggregate([{ $group: { _id: "$model", calls: { $sum: 1 }, inTokens: { $sum: "$inputTokens" }, outTokens: { $sum: "$outputTokens" } } }]).toArray()'
+
+# Πόσα threads έχουν ήδη ticket
+m 'db.thread_ticket_map.countDocuments({})'
+
+# Κατάσταση της ουράς με μια ματιά
+r EVAL "return { redis.call('LLEN','bull:triage:wait'), redis.call('LLEN','bull:triage:active'), redis.call('ZCARD','bull:triage:delayed'), redis.call('ZCARD','bull:triage:failed') }" 0
+
+# Πού βρίσκεται το watermark του poller
+r GET poller:watermark
+
+# Κρατάει κάποιο instance το lock του poller;
+r GET poller:lock
+r TTL poller:lock
+
+# Όλες οι μετρικές μαζί
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/metrics" | grep '^triage_'
+```
