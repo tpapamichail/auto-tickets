@@ -85,6 +85,9 @@ export const envSchema = z.object({
   ZOHO_ACCOUNTS_BASE_URL: urlWithDefault('https://accounts.zoho.com'),
   ZOHO_MAIL_BASE_URL: urlWithDefault('https://mail.zoho.com'),
   ZOHO_DESK_BASE_URL: urlWithDefault('https://desk.zoho.com'),
+  // Χωρίς όριο, ένα κρεμασμένο refresh κρατά κλειδωμένο το mutex του service
+  // στο ZohoAuthService (T08) επ' αόριστον.
+  ZOHO_HTTP_TIMEOUT_MS: positiveInt(15000),
 
   // ── Zoho OAuth (secrets — καμία default τιμή) ─────────────
   ZOHO_CLIENT_ID: nonEmptyString(),
@@ -135,6 +138,9 @@ export const envSchema = z.object({
   POLL_MAX_PAGES: positiveInt(20),
   POLL_OVERLAP_MINUTES: nonNegativeInt(10),
   CLAIM_REAPER_STALE_MINUTES: positiveInt(15),
+  // Πάνω από τόσες ανακτήσεις, το μήνυμα γίνεται FAILED αντί να ξανα-μπαίνει
+  // στην ουρά επ' άπειρον (T14).
+  CLAIM_REAPER_MAX_ATTEMPTS: positiveInt(5),
   QUEUE_CONCURRENCY: positiveInt(3),
   MAX_CONTENT_CHARS: positiveInt(6000),
 

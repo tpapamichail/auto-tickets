@@ -97,6 +97,24 @@ describe('validateEnv', () => {
     expect(config.TOKEN_ENCRYPTION_KEY).toBe('a'.repeat(64));
   });
 
+  it('δίνει default 5 στο CLAIM_REAPER_MAX_ATTEMPTS και απορρίπτει μη θετικό', () => {
+    expect(validateEnv(validEnv()).CLAIM_REAPER_MAX_ATTEMPTS).toBe(5);
+    expect(
+      validateEnv({ ...validEnv(), CLAIM_REAPER_MAX_ATTEMPTS: '3' })
+        .CLAIM_REAPER_MAX_ATTEMPTS,
+    ).toBe(3);
+    expect(() =>
+      validateEnv({ ...validEnv(), CLAIM_REAPER_MAX_ATTEMPTS: '0' }),
+    ).toThrow(/CLAIM_REAPER_MAX_ATTEMPTS/);
+  });
+
+  it('δίνει default στο ZOHO_HTTP_TIMEOUT_MS και απορρίπτει μη αριθμό', () => {
+    expect(validateEnv(validEnv()).ZOHO_HTTP_TIMEOUT_MS).toBe(15000);
+    expect(() =>
+      validateEnv({ ...validEnv(), ZOHO_HTTP_TIMEOUT_MS: 'αργά' }),
+    ).toThrow(/ZOHO_HTTP_TIMEOUT_MS/);
+  });
+
   it('απορρίπτει LOG_LEVEL που δεν είναι έγκυρο pino level', () => {
     expect(() => validateEnv({ ...validEnv(), LOG_LEVEL: 'verbose' })).toThrow(
       /LOG_LEVEL/,

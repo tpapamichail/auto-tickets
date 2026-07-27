@@ -1,6 +1,6 @@
 # T08 — Zoho auth service
 
-    Status: todo
+    Status: done
     Phase: 2
     depends_on: T02, T06, T07
     blocks: T09, T10

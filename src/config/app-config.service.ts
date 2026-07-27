@@ -54,6 +54,10 @@ export class AppConfigService {
   }
 
   // ── Zoho base URLs ─────────────────────────────────────────
+  get zohoHttpTimeoutMs(): number {
+    return this.get('ZOHO_HTTP_TIMEOUT_MS');
+  }
+
   get zohoAccountsBaseUrl(): string {
     return this.get('ZOHO_ACCOUNTS_BASE_URL');
   }
@@ -191,6 +195,10 @@ export class AppConfigService {
 
   get claimReaperStaleMinutes(): number {
     return this.get('CLAIM_REAPER_STALE_MINUTES');
+  }
+
+  get claimReaperMaxAttempts(): number {
+    return this.get('CLAIM_REAPER_MAX_ATTEMPTS');
   }
 
   get queueConcurrency(): number {

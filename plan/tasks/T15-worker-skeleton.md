@@ -1,6 +1,6 @@
 # T15 — Worker skeleton (no-op)
 
-    Status: todo
+    Status: done
     Phase: 3
     depends_on: T11
     blocks: T22

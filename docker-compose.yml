@@ -26,5 +26,24 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
 
+  mongo:
+    image: mongo:8
+    container_name: auto-sales-mongo
+    restart: unless-stopped
+    # Χωρίς auth — το MONGO_URI του .env.example δεν έχει credentials.
+    # Δεσμεύεται μόνο στο loopback, δεν εκτίθεται στο δίκτυο.
+    ports:
+      - '127.0.0.1:27017:27017'
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'mongosh --quiet --eval "db.adminCommand({ping:1}).ok"']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   redis-data:
+  mongo-data:
