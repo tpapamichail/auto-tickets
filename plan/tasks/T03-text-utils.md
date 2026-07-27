@@ -1,6 +1,6 @@
 # T03 — Text normalization utils
 
-    Status: todo
+    Status: done
     Phase: 4
     depends_on: T01
     blocks: T16, T17, T19

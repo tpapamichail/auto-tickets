@@ -1,6 +1,6 @@
 # T05 — Mongo schemas & indexes
 
-    Status: todo
+    Status: done
     Phase: 1
     depends_on: T01
     blocks: T06
