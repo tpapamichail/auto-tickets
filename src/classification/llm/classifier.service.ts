@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { MetricsService } from '../../metrics/metrics.service';
 import {
   AuditRecord,
   ClassificationAuditRepository,
@@ -58,6 +59,7 @@ export class LlmClassifierService {
     private readonly config: AppConfigService,
     private readonly client: OpenRouterClient,
     private readonly auditRepository: ClassificationAuditRepository,
+    private readonly metrics: MetricsService,
   ) {
     this.breaker = new CircuitBreaker({
       failureThreshold: () => this.config.llmCircuitBreakerFailures,
@@ -234,6 +236,17 @@ export class LlmClassifierService {
       latencyMs: outcome.latencyMs,
       promptVersion: PROMPT_VERSION,
     };
+
+    // Μόνο όταν υπήρξε πραγματική κλήση: με τον breaker ανοιχτό το `model`
+    // είναι κενό και μια εγγραφή με μηδενικά θα αλλοίωνε το histogram.
+    if (outcome.model !== '') {
+      this.metrics.recordLlm(
+        outcome.model,
+        outcome.latencyMs,
+        outcome.inputTokens,
+        outcome.outputTokens,
+      );
+    }
 
     try {
       await this.auditRepository.append(record);

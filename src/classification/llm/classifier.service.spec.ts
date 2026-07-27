@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { MetricsService } from '../../metrics/metrics.service';
 import {
   AuditRecord,
   ClassificationAuditRepository,
@@ -90,6 +91,7 @@ interface Harness {
   service: LlmClassifierService;
   complete: jest.Mock<Promise<CompletionResult>, [unknown]>;
   append: jest.Mock<Promise<void>, [AuditRecord]>;
+  recordLlm: jest.Mock<void, [string, number, number, number]>;
 }
 
 /**
@@ -103,16 +105,24 @@ async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
     .fn<Promise<void>, [AuditRecord]>()
     .mockResolvedValue(undefined);
 
+  const recordLlm = jest.fn<void, [string, number, number, number]>();
+
   const moduleRef = await Test.createTestingModule({
     providers: [
       LlmClassifierService,
       { provide: AppConfigService, useValue: configStub(config) },
       { provide: OpenRouterClient, useValue: { complete } },
       { provide: ClassificationAuditRepository, useValue: { append } },
+      { provide: MetricsService, useValue: { recordLlm } },
     ],
   }).compile();
 
-  return { service: moduleRef.get(LlmClassifierService), complete, append };
+  return {
+    service: moduleRef.get(LlmClassifierService),
+    complete,
+    append,
+    recordLlm,
+  };
 }
 
 beforeEach(() => {
@@ -337,6 +347,37 @@ describe('LlmClassifierService — άκυρες απαντήσεις', () => {
       kind: 'NEEDS_REVIEW',
       reason: 'LLM_UNAVAILABLE',
     });
+  });
+
+  it('καταγράφει latency και tokens στις μετρικές μετά από επιτυχή κλήση', async () => {
+    const { service, complete, recordLlm } = await createHarness();
+    complete.mockResolvedValue(
+      completion(classificationJson({ isSupportRequest: true, confidence: 0.9 })),
+    );
+
+    await service.classify(context());
+
+    expect(recordLlm).toHaveBeenCalledTimes(1);
+    const [model, latencyMs, inputTokens, outputTokens] =
+      recordLlm.mock.calls[0];
+    expect(typeof model).toBe('string');
+    expect(model.length).toBeGreaterThan(0);
+    expect(latencyMs).toBeGreaterThanOrEqual(0);
+    expect(inputTokens).toBeGreaterThan(0);
+    expect(outputTokens).toBeGreaterThan(0);
+  });
+
+  it('δεν καταγράφει μετρικές LLM όταν δεν έγινε καν κλήση (breaker ανοιχτός)', async () => {
+    const { service, complete, recordLlm } = await createHarness({
+      llmCircuitBreakerFailures: 1,
+    });
+    complete.mockRejectedValue(new Error('boom'));
+
+    await service.classify(context()); // ανοίγει τον breaker
+    recordLlm.mockClear();
+    await service.classify(context()); // δεν φτάνει στο HTTP layer
+
+    expect(recordLlm).not.toHaveBeenCalled();
   });
 
   it('γράφει audit με κενή απάντηση και μηδενικά tokens όταν η κλήση απέτυχε', async () => {
