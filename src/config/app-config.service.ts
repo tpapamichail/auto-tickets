@@ -100,6 +100,10 @@ export class AppConfigService {
     return this.get('ZOHO_MAIL_REVIEW_FOLDER_ID');
   }
 
+  get zohoVerifyFoldersOnBoot(): boolean {
+    return this.get('ZOHO_VERIFY_FOLDERS_ON_BOOT');
+  }
+
   get zohoMailProcessedFolderId(): string {
     return this.get('ZOHO_MAIL_PROCESSED_FOLDER_ID');
   }

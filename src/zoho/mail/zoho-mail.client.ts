@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
 import { AppConfigService } from '../../config/app-config.service';
 import { MailMessageSummary } from '../../processing/pipeline.types';
@@ -27,16 +27,76 @@ const MOVE_MESSAGE_MODE = 'moveMessage';
  * (T08) — αυτή η κλάση δεν ξαναϋλοποιεί τίποτα από αυτά.
  */
 @Injectable()
-export class ZohoMailClient {
+export class ZohoMailClient implements OnModuleInit {
+  private readonly logger = new Logger(ZohoMailClient.name);
   private readonly http: ZohoHttpClient;
   private readonly accountId: string;
 
-  constructor(factory: ZohoHttpClientFactory, config: AppConfigService) {
+  constructor(
+    factory: ZohoHttpClientFactory,
+    private readonly config: AppConfigService,
+  ) {
     this.http = factory.create({
       service: 'MAIL',
       baseUrl: config.zohoMailBaseUrl,
     });
     this.accountId = config.zohoMailAccountId;
+  }
+
+  /**
+   * Boot check των folder IDs (D15). Το app **δεν δημιουργεί ποτέ φακέλους** —
+   * τους φτιάχνει το `pnpm zoho:discover --create-folders`. Εδώ μόνο
+   * επιβεβαιώνουμε ότι τα IDs του config αντιστοιχούν σε υπαρκτούς φακέλους.
+   *
+   * Λάθος ID → **crash**: αλλιώς θα φαινόταν μόνο σε runtime, ως αποτυχία
+   * μετακίνησης ενός μηνύματος τη φορά, με τα emails να συσσωρεύονται σιωπηλά
+   * στο inbox.
+   *
+   * Το Zoho δεν απαντά → **warn και συνέχεια**, όπως και ο boot check του
+   * OpenRouter (D10): ένα προσωρινό πρόβλημα δικτύου δεν πρέπει να μπλοκάρει
+   * το deploy.
+   */
+  async onModuleInit(): Promise<void> {
+    if (!this.config.zohoVerifyFoldersOnBoot) {
+      this.logger.warn(
+        'Ο έλεγχος φακέλων στο boot είναι απενεργοποιημένος (ZOHO_VERIFY_FOLDERS_ON_BOOT=false).',
+      );
+      return;
+    }
+
+    const expected: readonly (readonly [string, string])[] = [
+      ['ZOHO_MAIL_INBOX_FOLDER_ID', this.config.zohoMailInboxFolderId],
+      ['ZOHO_MAIL_REVIEW_FOLDER_ID', this.config.zohoMailReviewFolderId],
+      ['ZOHO_MAIL_PROCESSED_FOLDER_ID', this.config.zohoMailProcessedFolderId],
+    ];
+
+    let folders: MailFolder[];
+    try {
+      folders = await this.listFolders();
+    } catch {
+      // Σκόπιμα δεν προωθείται το σφάλμα: μπορεί να περιέχει URL/σώμα.
+      this.logger.warn(
+        'Ο έλεγχος φακέλων στο boot απέτυχε (το Zoho Mail δεν απάντησε) — η εκκίνηση συνεχίζει. ' +
+          'Αν τα folder IDs είναι λάθος, θα φανεί ως αποτυχία μετακίνησης.',
+      );
+      return;
+    }
+
+    const known = new Set(folders.map((folder) => folder.folderId));
+    const missing = expected.filter(([, id]) => !known.has(id));
+
+    if (missing.length > 0) {
+      const detail = missing.map(([name, id]) => `${name}="${id}"`).join(', ');
+      throw new Error(
+        `Τα παρακάτω folder IDs δεν υπάρχουν στον λογαριασμό Zoho Mail: ${detail}. ` +
+          'Τρέξε `pnpm zoho:discover --folder <όνομα>` για να βρεις το σωστό ID, ή ' +
+          '`pnpm zoho:discover --create-folders` για να δημιουργηθούν οι φάκελοι (D15).',
+      );
+    }
+
+    this.logger.log(
+      `Επιβεβαιώθηκαν ${expected.length} folder IDs στον λογαριασμό Zoho Mail.`,
+    );
   }
 
   /** `GET /messages/view` — μία σελίδα, ό,τι `start`/`limit` δοθούν. */
