@@ -1,0 +1,217 @@
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+
+import { MetricsService } from '../metrics/metrics.service';
+import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
+import { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
+import { MailMessageSummary, PipelineContext } from './pipeline.types';
+import { ActStage } from './stages/act.stage';
+import { DecisionOutcome } from './stages/decide.stage';
+import { FetchContentStage } from './stages/fetch-content.stage';
+import { FinalizeStage } from './stages/finalize.stage';
+import { LlmStage } from './stages/llm.stage';
+import { NormalizeStage } from './stages/normalize.stage';
+import { RuleStage } from './stages/rule.stage';
+import { TriageProcessor } from './triage.processor';
+
+/**
+ * Τα ονόματα των σταδίων, όπως εμφανίζονται στη μετρική `triage_failures_total`
+ * και στο `lastError`. Closed list: ένα λάθος πληκτρολόγησης θα διχοτομούσε
+ * μια μετρική σε δύο σειρές που δεν αθροίζονται ποτέ.
+ */
+export const PIPELINE_STAGES = [
+  'fetchContent',
+  'normalize',
+  'rules',
+  'llm',
+  'act',
+  'finalize',
+] as const;
+
+export type PipelineStage = (typeof PIPELINE_STAGES)[number];
+
+/** Σφάλμα σταδίου — κρατά **ποιο** στάδιο έσπασε, χωρίς να χάσει την αιτία. */
+class StageError extends Error {
+  constructor(
+    readonly stage: PipelineStage,
+    readonly cause: unknown,
+  ) {
+    super(`stage ${stage} απέτυχε`);
+    this.name = 'StageError';
+  }
+}
+
+/**
+ * Η pipeline: `fetchContent → normalize → redact → ruleEngine →
+ * [llmClassifier] → decide → act → finalize`.
+ *
+ * **Πού ζει η ορχήστρωση και γιατί όχι στον worker.** Ο `TriageProcessor`
+ * (T15) είναι ο BullMQ consumer — κύκλος ζωής, connection, retries. Αν έκανε
+ * inject τα stages, το `ProcessingModule` θα έπρεπε να φορτώνει Mongo, Zoho και
+ * LLM για να στηθεί ένας consumer, και κάθε test του worker θα ζητούσε
+ * ολόκληρη την υποδομή. Εδώ η εξάρτηση είναι αντίστροφη: η pipeline ξέρει τον
+ * worker και δηλώνεται σε αυτόν.
+ *
+ * **Διαχείριση σφαλμάτων.** Ό,τι σκάσει σε οποιοδήποτε στάδιο γίνεται
+ * `NEEDS_REVIEW` στη Mongo — όχι `FAILED`, γιατί `FAILED` σημαίνει «το
+ * σύστημα τα παράτησε» και μπαίνει μόνο μετά την εξάντληση των retries (T14).
+ * Το σφάλμα **ξαναπετιέται**: το BullMQ πρέπει να μετρήσει την προσπάθεια και
+ * να ξαναδοκιμάσει· μια επιτυχημένη επανάληψη θα ξαναγράψει το σωστό τελικό
+ * status πάνω από το `NEEDS_REVIEW`. Καμία περίπτωση δεν καταλήγει σε `SKIP`:
+ * σιωπηλή απόρριψη δεν υπάρχει σε αυτό το σύστημα.
+ */
+@Injectable()
+export class TriagePipeline implements OnModuleInit {
+  private readonly logger = new Logger(TriagePipeline.name);
+
+  constructor(
+    private readonly processor: TriageProcessor,
+    private readonly processedMessages: ProcessedMessageRepository,
+    private readonly fetchContent: FetchContentStage,
+    private readonly normalize: NormalizeStage,
+    private readonly rules: RuleStage,
+    private readonly llm: LlmStage,
+    private readonly act: ActStage,
+    private readonly finalize: FinalizeStage,
+    private readonly metrics: MetricsService,
+  ) {}
+
+  onModuleInit(): void {
+    this.processor.setPipeline((job) => this.run(job.data.zohoMessageId));
+  }
+
+  async run(zohoMessageId: string): Promise<void> {
+    // Το job κουβαλά **μόνο** το id (T11): τα μεταδεδομένα του μηνύματος
+    // έρχονται από την εγγραφή του claim, όχι από δεύτερη κλήση στο Zoho.
+    const record = await this.processedMessages.findByMessageId(zohoMessageId);
+
+    if (record === null) {
+      // Δεν υπάρχει εγγραφή, άρα δεν υπάρχει πού να γραφτεί status. Το
+      // σφάλμα ανεβαίνει ώστε το job να μείνει ορατό ως failed.
+      throw new Error(
+        `Δεν βρέθηκε εγγραφή claim για το μήνυμα ${zohoMessageId} — ` +
+          'το job δεν μπορεί να επεξεργαστεί.',
+      );
+    }
+
+    const ctx: PipelineContext = {
+      zohoMessageId,
+      summary: toSummary(record),
+    };
+
+    try {
+      await this.execute(ctx);
+    } catch (error) {
+      await this.markNeedsReview(ctx, error);
+      throw error instanceof StageError ? error.cause : error;
+    }
+  }
+
+  private async execute(ctx: PipelineContext): Promise<void> {
+    const content = await stage('fetchContent', () =>
+      this.fetchContent.execute(ctx),
+    );
+
+    await stage('normalize', () =>
+      Promise.resolve(this.normalize.execute(ctx, content)),
+    );
+
+    // Πρώτο match κερδίζει: αν ο κανόνας αποφάσισε, **καμία** κλήση στο LLM.
+    const ruled = await stage('rules', () => this.rules.execute(ctx));
+    const outcome: DecisionOutcome =
+      ruled ?? (await stage('llm', () => this.llm.execute(ctx)));
+
+    ctx.decision = outcome.decision;
+    ctx.decisionPath = outcome.decisionPath;
+
+    const actResult = await stage('act', () =>
+      this.act.execute(ctx, outcome.decision),
+    );
+
+    await stage('finalize', () =>
+      this.finalize.execute(ctx, outcome, actResult),
+    );
+
+    this.logger.log(
+      `[${ctx.zohoMessageId}] pipeline ολοκληρώθηκε: ` +
+        `${outcome.decision.kind} path=${outcome.decisionPath}`,
+    );
+  }
+
+  /**
+   * Το δίχτυ: κάθε ανεπανόρθωτο σφάλμα αφήνει το μήνυμα σε `NEEDS_REVIEW`,
+   * ώστε να το δει άνθρωπος αντί να εξαφανιστεί. Η αποτυχία **αυτής** της
+   * εγγραφής δεν σκεπάζει το αρχικό σφάλμα — λογάρεται και μόνο.
+   */
+  private async markNeedsReview(
+    ctx: PipelineContext,
+    error: unknown,
+  ): Promise<void> {
+    const failed = error instanceof StageError ? error.stage : 'fetchContent';
+    const cause = error instanceof StageError ? error.cause : error;
+
+    this.metrics.recordFailure(failed);
+
+    this.logger.error(
+      `[${ctx.zohoMessageId}] Το στάδιο ${failed} απέτυχε (${describe(cause)}) — ` +
+        'το μήνυμα πάει σε NEEDS_REVIEW και το job θα ξαναδοκιμαστεί.',
+    );
+
+    try {
+      await this.processedMessages.markStatus(ctx.zohoMessageId, {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'FALLBACK',
+        // Κωδικοί μόνο: το μήνυμα ενός σφάλματος μπορεί να κουβαλά
+        // περιεχόμενο του email και το `lastError` διαβάζεται από αναφορές.
+        lastError: `${failed}:${describe(cause)}`,
+      });
+    } catch (writeError) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Η εγγραφή NEEDS_REVIEW απέτυχε ` +
+          `(${describe(writeError)}) — το job θα ξαναδοκιμαστεί.`,
+      );
+    }
+  }
+}
+
+/** Τυλίγει ένα στάδιο ώστε το σφάλμα να ξέρει από πού ήρθε. */
+async function stage<T>(
+  name: PipelineStage,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    throw new StageError(name, error);
+  }
+}
+
+/**
+ * Η εγγραφή του `processed_messages` → `MailMessageSummary`.
+ *
+ * Τα `fromName` / `hasAttachment` λείπουν σκόπιμα: δεν αποθηκεύονται στο
+ * claim, και μια δεύτερη κλήση στο Zoho μόνο γι' αυτά θα διπλασίαζε το κόστος
+ * ανά μήνυμα. Συνέπεια: η επαφή στο Desk φτιάχνεται με το local part του
+ * email (δες `act.stage.ts`) και δεν μπαίνει tag συνημμένων.
+ */
+function toSummary(record: ProcessedMessage): MailMessageSummary {
+  return {
+    messageId: record.zohoMessageId,
+    threadId: record.zohoThreadId,
+    folderId: record.folderId,
+    fromAddress: record.fromAddress,
+    subject: record.subject,
+    receivedTime: record.receivedTime,
+  };
+}
+
+/** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά περιεχόμενο του email. */
+function describe(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+
+  if (typeof status === 'number') {
+    return `HTTP ${status}`;
+  }
+
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : 'unknown_error';
+}

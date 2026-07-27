@@ -3,10 +3,17 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { LoggerModule, Params } from 'nestjs-pino';
 import { LoggerOptions } from 'pino';
 
+import { AdminModule } from './admin/admin.module';
+import { ClassificationModule } from './classification/classification.module';
 import { AppConfigService } from './config/app-config.service';
 import { ConfigModule } from './config/config.module';
 import { HealthModule } from './health/health.module';
+import { IngestionModule } from './ingestion/ingestion.module';
 import { MetricsModule } from './metrics/metrics.module';
+import { PersistenceModule } from './persistence/persistence.module';
+import { PipelineModule } from './processing/pipeline.module';
+import { QueueModule } from './queue/queue.module';
+import { ZohoModule } from './zoho/zoho.module';
 
 /** Η τιμή που αντικαθιστά κάθε redacted πεδίο στα logs. */
 export const PINO_REDACT_CENSOR = '[Redacted]';
@@ -102,23 +109,31 @@ export function buildPinoParams(config: LoggerConfig): Params {
 }
 
 /**
- * Το root module.
+ * Το root module — από το T22 και μετά, ολόκληρη η εφαρμογή.
  *
- * **Τι υπάρχει εδώ και γιατί:** μόνο ό,τι απαιτείται για να λειτουργούν τα
- * health checks, οι μετρικές και το structured logging.
  * - `ConfigModule` — global, επικυρώνει το env στο boot.
  * - `LoggerModule` — pino με redaction (δες `PINO_REDACT_PATHS`).
- * - `MongooseModule.forRootAsync` — η **σύνδεση** στη Mongo, την οποία
- *   χρειάζεται ο `MongooseHealthIndicator` του `/health`. Το
- *   `MongooseCoreModule` είναι global, οπότε το `HealthModule` τη βλέπει
- *   χωρίς δικό του import.
- * - `HealthModule` / `MetricsModule` — τα endpoints του T24. Μέσω αυτών
- *   μπαίνουν και τα `QueueModule` (Redis + βάθος ουράς) και `ProcessingModule`
- *   (ο worker που ελέγχει το `/health/ready`).
+ * - `MongooseModule.forRootAsync` — η **σύνδεση** στη Mongo. Το
+ *   `MongooseCoreModule` είναι global, οπότε το `PersistenceModule` και ο
+ *   `MongooseHealthIndicator` τη βλέπουν χωρίς δικό τους import.
+ * - `PersistenceModule`, `QueueModule`, `ZohoModule`, `ClassificationModule` —
+ *   δηλώνονται **ρητά** παρότι τα φέρνουν ούτως ή άλλως τα modules από κάτω.
+ *   Τα modules του Nest είναι singletons, οπότε το κόστος είναι μηδέν, και η
+ *   σύνθεση της εφαρμογής διαβάζεται σε ένα σημείο αντί να ανακατασκευάζεται
+ *   από το γράφημα εξαρτήσεων.
+ * - `IngestionModule` — poller, watermark, claim reaper. **Προσοχή:** από τη
+ *   στιγμή που μπαίνει εδώ, κάθε boot ξεκινά κύκλο polling προς το πραγματικό
+ *   Zoho· ο διακόπτης είναι το `POLLER_ENABLED` (δες `env.schema.ts`).
+ * - `PipelineModule` — τα stages και η σύνδεσή τους με τον BullMQ worker.
+ *   Φέρνει μαζί του το `ProcessingModule`.
+ * - `HealthModule` / `MetricsModule` / `AdminModule` — τα endpoints.
  *
- * **Τι λείπει σκόπιμα:** `PersistenceModule` (repositories), `ZohoModule`,
- * `AdminModule` και η σύνδεση των stages. Ανήκουν στο T22 (pipeline wiring) —
- * η προσθήκη τους εδώ θα σήκωνε ολόκληρη την pipeline πριν αυτή υπάρχει.
+ * **Το `ScheduleModule.forRoot()` μένει στο `IngestionModule`.** Καλείται μία
+ * φορά ανά εφαρμογή και το ingestion παραμένει το μοναδικό module με
+ * χρονισμένη δουλειά (interval του poller, `@Cron` του reaper) — η pipeline
+ * του T22 δεν προσθέτει καμία. Η προϋπόθεση που έθετε το T13 για μετακόμιση
+ * («αν κι άλλο module αποκτήσει scheduled jobs») δεν έχει συμβεί, και η
+ * μετακίνηση θα ήταν αλλαγή χωρίς αιτία σε δύο αρχεία και ένα test.
  */
 @Module({
   imports: [
@@ -133,8 +148,15 @@ export function buildPinoParams(config: LoggerConfig): Params {
       inject: [AppConfigService],
       useFactory: (config: AppConfigService) => ({ uri: config.mongoUri }),
     }),
+    PersistenceModule,
+    QueueModule,
+    ZohoModule,
+    ClassificationModule,
+    IngestionModule,
+    PipelineModule,
     HealthModule,
     MetricsModule,
+    AdminModule,
   ],
 })
 export class AppModule {}

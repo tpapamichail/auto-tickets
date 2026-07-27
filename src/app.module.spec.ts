@@ -1,11 +1,21 @@
 import pino from 'pino';
 
+import { AdminModule } from './admin/admin.module';
 import {
+  AppModule,
   PINO_REDACT_CENSOR,
   PINO_REDACT_PATHS,
   buildPinoOptions,
   buildPinoParams,
 } from './app.module';
+import { ClassificationModule } from './classification/classification.module';
+import { HealthModule } from './health/health.module';
+import { IngestionModule } from './ingestion/ingestion.module';
+import { MetricsModule } from './metrics/metrics.module';
+import { PersistenceModule } from './persistence/persistence.module';
+import { PipelineModule } from './processing/pipeline.module';
+import { QueueModule } from './queue/queue.module';
+import { ZohoModule } from './zoho/zoho.module';
 
 /** Λογάρει ένα αντικείμενο και επιστρέφει την παρσαρισμένη γραμμή JSON. */
 function logAndParse<T extends Record<string, unknown>>(
@@ -132,5 +142,29 @@ describe('pino config — παράμετροι', () => {
 
     expect(pinoHttp.redact?.paths).toEqual(PINO_REDACT_PATHS);
     expect(pinoHttp.redact?.censor).toBe(PINO_REDACT_CENSOR);
+  });
+});
+
+/**
+ * Έλεγχος **σύνθεσης**, όχι εκκίνησης: διαβάζει τα metadata του `@Module`
+ * χωρίς να σηκώσει τίποτα. Ένα module που ξεχάστηκε δεν φαίνεται σε κανένα
+ * unit test — φαίνεται στην παραγωγή, ως pipeline που δεν τρέχει ποτέ.
+ */
+describe('AppModule — σύνθεση', () => {
+  const imports = (Reflect.getMetadata('imports', AppModule) ??
+    []) as unknown[];
+
+  it.each([
+    ['PersistenceModule', PersistenceModule],
+    ['QueueModule', QueueModule],
+    ['ZohoModule', ZohoModule],
+    ['ClassificationModule', ClassificationModule],
+    ['IngestionModule', IngestionModule],
+    ['PipelineModule', PipelineModule],
+    ['HealthModule', HealthModule],
+    ['MetricsModule', MetricsModule],
+    ['AdminModule', AdminModule],
+  ])('φορτώνει το %s', (_name, module) => {
+    expect(imports).toContain(module);
   });
 });

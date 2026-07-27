@@ -70,17 +70,29 @@ export type ActWarning = (typeof ACT_WARNINGS)[number];
  *   αυτούσια, ώστε η αναφορά shadow (T23) να μη χρειάζεται δεύτερη πηγή.
  * - `deskTicketId` γεμίζει και στο `CREATE_TICKET` (νέο ticket) και στο
  *   `APPEND_TO_TICKET` (υπάρχον), ώστε το finalize να γράφει ένα πεδίο.
- * - `movedToFolderId` λέει πού πήγε το email· απών όταν δεν έγινε (ή
- *   απέτυχε) μετακίνηση.
  * - `warnings` = ό,τι πήγε στραβά **χωρίς** να ακυρώσει την ενέργεια.
+ *
+ * Η **μετακίνηση** δεν εκπροσωπείται εδώ: από το T22 είναι ξεχωριστό βήμα που
+ * τρέχει μετά την εγγραφή στο Mongo και επιστρέφει `MoveResult`.
  */
 export interface ActResult {
   readonly executed: boolean;
   readonly wouldBe?: Decision;
   readonly deskTicketId?: string;
   readonly contactId?: string;
-  readonly movedToFolderId?: string;
   readonly warnings?: readonly ActWarning[];
+}
+
+/**
+ * Το αποτέλεσμα της **μετακίνησης**, που είναι ξεχωριστό βήμα από την
+ * εκτέλεση της απόφασης (δες `moveForDecision`). `moved: false` χωρίς
+ * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — shadow mode, ή
+ * απόφαση που άνοιξε ticket.
+ */
+export interface MoveResult {
+  readonly moved: boolean;
+  readonly folderId?: string;
+  readonly warning?: ActWarning;
 }
 
 /**
@@ -130,10 +142,52 @@ export class ActStage {
         return this.createTicket(ctx, decision.classification);
       case 'APPEND_TO_TICKET':
         return this.appendToTicket(ctx, decision.deskTicketId);
+      // Καμία ενέργεια προς τα έξω: το μόνο που χρειάζονται είναι μετακίνηση,
+      // και αυτή γίνεται στο finalize — **μετά** την εγγραφή του Mongo.
+      case 'NEEDS_REVIEW':
+      case 'SKIP':
+        return Promise.resolve({ executed: true });
+      default:
+        return assertNever(decision);
+    }
+  }
+
+  /**
+   * Η μετακίνηση του email, ως **ξεχωριστό βήμα** που καλεί το finalize stage
+   * αφού έχει γράψει το `processed_messages`.
+   *
+   * Γιατί δεν γίνεται μέσα στο `execute()`, όπου θα ήταν φυσικότερη: η σειρά
+   * «Mongo πρώτα, φάκελος μετά» είναι ρητή απαίτηση της αρχιτεκτονικής, και ο
+   * λόγος φαίνεται στο σενάριο κατάρρευσης — email που έφυγε από το inbox με
+   * τη Mongo να λέει ακόμη `CLAIMED` είναι αόρατο και στον άνθρωπο και στην
+   * αναφορά. Το αντίστροφο (status γραμμένο, email στο inbox) δεν χάνει
+   * τίποτα. Ο μόνος τρόπος να τηρηθεί η σειρά είναι η μετακίνηση να μην
+   * ανήκει στο ίδιο βήμα με την εκτέλεση της απόφασης.
+   *
+   * Ο shadow guard επαναλαμβάνεται εδώ **επίτηδες**: αυτή η μέθοδος είναι
+   * δεύτερη δημόσια είσοδος προς το Zoho Mail, και ο κανόνας «το act stage
+   * είναι το μοναδικό σημείο ελέγχου του SHADOW_MODE» αφορά το stage, όχι μια
+   * συγκεκριμένη γραμμή. Και οι δύο είσοδοι περνούν από το ίδιο `isShadowMode()`.
+   */
+  async moveForDecision(
+    ctx: PipelineContext,
+    decision: Decision,
+  ): Promise<MoveResult> {
+    if (this.isShadowMode()) {
+      this.log(ctx, `shadow mode — καμία μετακίνηση για ${decision.kind}`);
+      return { moved: false };
+    }
+
+    switch (decision.kind) {
       case 'NEEDS_REVIEW':
         return this.move(ctx, 'review');
       case 'SKIP':
         return this.move(ctx, 'processed');
+      // Ό,τι έγινε ticket μένει εκεί που είναι: το email έχει ήδη αντίγραφο
+      // στο Desk και ο φάκελος δεν προσθέτει τίποτα.
+      case 'CREATE_TICKET':
+      case 'APPEND_TO_TICKET':
+        return { moved: false };
       default:
         return assertNever(decision);
     }
@@ -243,7 +297,7 @@ export class ActStage {
   private async move(
     ctx: PipelineContext,
     target: 'review' | 'processed',
-  ): Promise<ActResult> {
+  ): Promise<MoveResult> {
     const folderId = this.folderId(target);
 
     if (folderId === null) {
@@ -251,7 +305,7 @@ export class ActStage {
         `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένος φάκελος ${target} — ` +
           'το μήνυμα παραμένει στο inbox, ορατό σε άνθρωπο.',
       );
-      return { executed: true, warnings: ['FOLDER_NOT_CONFIGURED'] };
+      return { moved: false, warning: 'FOLDER_NOT_CONFIGURED' };
     }
 
     try {
@@ -261,12 +315,12 @@ export class ActStage {
         `[${ctx.zohoMessageId}] Η μετακίνηση στον φάκελο ${target} απέτυχε ` +
           `(${describe(error)}) — το status δεν αλλάζει.`,
       );
-      return { executed: true, warnings: ['MOVE_FAILED'] };
+      return { moved: false, warning: 'MOVE_FAILED' };
     }
 
     this.log(ctx, `το μήνυμα μετακινήθηκε σε ${target} (${folderId})`);
 
-    return { executed: true, movedToFolderId: folderId };
+    return { moved: true, folderId };
   }
 
   /** `null` όταν το id λείπει, είναι κενό ή ο getter πετάει. */

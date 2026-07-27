@@ -133,6 +133,17 @@ export const envSchema = z.object({
 
   // ── Pipeline ───────────────────────────────────────────────
   SHADOW_MODE: booleanFromString('true'),
+  /**
+   * Διακόπτης του κύκλου polling. Default `true`: η παραγωγή δεν χρειάζεται
+   * να θυμηθεί να τον ανάψει.
+   *
+   * Υπάρχει επειδή από το T22 το `AppModule` φορτώνει το `IngestionModule`,
+   * οπότε **κάθε** boot —και ένα e2e test ή ένα τοπικό τρέξιμο χωρίς έγκυρα
+   * credentials— ξεκινά να χτυπά το πραγματικό Zoho Mail. Ο διακόπτης αφορά
+   * μόνο τον poller· ο claim reaper (Mongo/Redis, καμία κλήση Zoho) μένει
+   * ενεργός ώστε να μη σταματά ποτέ το δίχτυ ασφαλείας του D9.
+   */
+  POLLER_ENABLED: booleanFromString('true'),
   POLL_INTERVAL_SECONDS: positiveInt(90),
   POLL_PAGE_SIZE: positiveInt(50),
   POLL_MAX_PAGES: positiveInt(20),

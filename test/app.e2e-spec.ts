@@ -5,6 +5,8 @@ import { App } from 'supertest/types';
 import { Server } from 'http';
 
 import { AppModule } from './../src/app.module';
+import { OpenRouterClient } from './../src/classification/llm/openrouter.client';
+import { TriageProcessor } from './../src/processing/triage.processor';
 import { AppConfigService } from './../src/config/app-config.service';
 
 /** Το σχήμα της απάντησης του Terminus, όσο χρειάζεται εδώ. */
@@ -31,10 +33,38 @@ describe('AppModule (e2e)', () => {
   const httpServer = (): Server => app.getHttpServer() as Server;
   let config: AppConfigService;
 
+  /**
+   * Είχε ξεκινήσει ο BullMQ worker τη στιγμή που δηλώθηκε η pipeline;
+   * `null` = όχι, δηλαδή η σειρά είναι η σωστή (δες `TriageProcessor`).
+   */
+  let workerWhenPipelineRegistered: unknown = 'δεν δηλώθηκε ποτέ pipeline';
+
   beforeAll(async () => {
+    // Καμία παράκαμψη: η γνήσια μέθοδος εκτελείται κανονικά — απλώς
+    // σημειώνουμε αν ο worker είχε ήδη ξεκινήσει τη στιγμή της δήλωσης.
+    // Η αναφορά δεν μένει ποτέ αδέσμευτη: καλείται με ρητό `.call(this, …)`.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const register = TriageProcessor.prototype.setPipeline;
+    jest
+      .spyOn(TriageProcessor.prototype, 'setPipeline')
+      .mockImplementation(function (this: TriageProcessor, handler) {
+        workerWhenPipelineRegistered = this.getWorker();
+        register.call(this, handler);
+      });
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      // Από το T22 το `AppModule` φορτώνει και το `ClassificationModule`, του
+      // οποίου ο `OpenRouterClient` κάνει **live κλήση** στο OpenRouter στο
+      // `onModuleInit` (boot check του D10). Δύο λόγοι που δεν την θέλουμε
+      // εδώ: το test θα εξαρτιόταν από δίκτυο και από τρίτο API για να
+      // ελέγξει health endpoints, και θα έσκαγε ολόκληρο για λόγο άσχετο με
+      // ό,τι μετράει. Ο ίδιος ο έλεγχος καλύπτεται από το
+      // `openrouter.client.spec.ts` και παραμένει ενεργός στην παραγωγή.
+      .overrideProvider(OpenRouterClient)
+      .useValue({})
+      .compile();
 
     app = moduleFixture.createNestApplication();
     await app.init();
@@ -56,6 +86,19 @@ describe('AppModule (e2e)', () => {
 
   it('σηκώνεται χωρίς σφάλμα', () => {
     expect(app).toBeDefined();
+  });
+
+  describe('wiring της pipeline (T22)', () => {
+    it('δηλώνει την pipeline στον worker πριν αυτός αρχίσει να καταναλώνει', () => {
+      // `null` = ο worker δεν είχε δημιουργηθεί ακόμη όταν δηλώθηκε η
+      // pipeline. Οτιδήποτε άλλο σημαίνει ότι υπήρξε παράθυρο στο οποίο ένα
+      // job θα καταναλωνόταν χωρίς να εκτελεστεί κανένα stage.
+      expect(workerWhenPipelineRegistered).toBeNull();
+    });
+
+    it('έχει ενεργό worker μετά το boot', () => {
+      expect(app.get(TriageProcessor).getWorker()).not.toBeNull();
+    });
   });
 
   describe('GET /health', () => {

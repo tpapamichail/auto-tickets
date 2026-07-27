@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { ConfigModule } from '../config/config.module';
 import { PersistenceModule } from '../persistence/persistence.module';
+import { MetricsModule } from '../metrics/metrics.module';
 import { RuleEngineService } from './rules/rule-engine.service';
 import { LlmClassifierService } from './llm/classifier.service';
 import { OpenRouterClient } from './llm/openrouter.client';
@@ -18,7 +19,7 @@ import { OpenRouterClient } from './llm/openrouter.client';
  * #3) και το `ClassificationAuditRepository` (audit του T20).
  */
 @Module({
-  imports: [ConfigModule, PersistenceModule],
+  imports: [ConfigModule, PersistenceModule, MetricsModule],
   providers: [RuleEngineService, OpenRouterClient, LlmClassifierService],
   exports: [RuleEngineService, LlmClassifierService],
 })

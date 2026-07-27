@@ -105,6 +105,46 @@ describe('TriageProcessor — logging', () => {
   });
 });
 
+describe('TriageProcessor — παράδοση στην pipeline', () => {
+  let processor: TriageProcessor;
+
+  beforeEach(() => {
+    processor = new TriageProcessor(stubConfig, {});
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('παραδίδει το job στην pipeline όταν έχει δηλωθεί', async () => {
+    const handler = jest.fn<Promise<void>, [Job<TriageJobData>]>(() =>
+      Promise.resolve(),
+    );
+    processor.setPipeline(handler);
+
+    const job = buildJob('9876543210');
+    await processor.process(job);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0]).toBe(job);
+  });
+
+  it('αφήνει το σφάλμα της pipeline να ανέβει στο BullMQ', async () => {
+    processor.setPipeline(() => Promise.reject(new Error('η pipeline έσπασε')));
+
+    await expect(processor.process(buildJob('9876543210'))).rejects.toThrow(
+      'η pipeline έσπασε',
+    );
+  });
+
+  it('χωρίς δηλωμένη pipeline δεν κάνει τίποτα πέρα από το log', async () => {
+    await expect(
+      processor.process(buildJob('9876543210')),
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe('TriageProcessor (integration — πραγματικό Redis)', () => {
   let moduleRef: TestingModule;
   let processor: TriageProcessor;

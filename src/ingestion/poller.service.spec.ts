@@ -75,6 +75,7 @@ describe('PollerService', () => {
     pollOverlapMinutes: number;
     zohoMailInboxFolderId: string;
     shadowMode: boolean;
+    pollerEnabled: boolean;
   };
 
   /** Ο mock του Mail API σερβίρει σελίδες πάνω από έναν πίνακα. */
@@ -97,6 +98,7 @@ describe('PollerService', () => {
       pollOverlapMinutes: POLL_OVERLAP_MINUTES,
       zohoMailInboxFolderId: INBOX_FOLDER_ID,
       shadowMode: false,
+      pollerEnabled: true,
     };
 
     listMessages = jest.fn().mockResolvedValue([]);
@@ -136,6 +138,34 @@ describe('PollerService', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  describe('POLLER_ENABLED', () => {
+    it('δηλώνει τον κύκλο στον scheduler όταν ο poller είναι ενεργός', () => {
+      service.onModuleInit();
+
+      expect(addInterval).toHaveBeenCalledWith(
+        POLL_INTERVAL_NAME,
+        expect.anything(),
+      );
+    });
+
+    it('δεν δηλώνει κανέναν κύκλο όταν ο poller είναι απενεργοποιημένος', () => {
+      config.pollerEnabled = false;
+
+      service.onModuleInit();
+
+      expect(addInterval).not.toHaveBeenCalled();
+    });
+
+    it('δεν χτυπά το Zoho όταν ο poller είναι απενεργοποιημένος', () => {
+      config.pollerEnabled = false;
+
+      service.onModuleInit();
+      jest.advanceTimersByTime(POLL_INTERVAL_SECONDS * 1000 * 3);
+
+      expect(listMessages).not.toHaveBeenCalled();
+    });
   });
 
   describe('paging', () => {
