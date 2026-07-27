@@ -352,7 +352,9 @@ describe('LlmClassifierService — άκυρες απαντήσεις', () => {
   it('καταγράφει latency και tokens στις μετρικές μετά από επιτυχή κλήση', async () => {
     const { service, complete, recordLlm } = await createHarness();
     complete.mockResolvedValue(
-      completion(classificationJson({ isSupportRequest: true, confidence: 0.9 })),
+      completion(
+        classificationJson({ isSupportRequest: true, confidence: 0.9 }),
+      ),
     );
 
     await service.classify(context());

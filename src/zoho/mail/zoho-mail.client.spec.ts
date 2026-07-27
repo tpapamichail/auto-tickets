@@ -389,3 +389,98 @@ describe('ZohoMailClient — κληρονομεί τη συμπεριφορά re
     expect(error).toMatchObject({ status: 429, attempts: 5 });
   });
 });
+
+/**
+ * Boot check των folder IDs (D15). Το app δεν δημιουργεί ποτέ φακέλους —
+ * μόνο επιβεβαιώνει ότι τα IDs του config υπάρχουν. Χωρίς αυτόν τον έλεγχο
+ * ένα λάθος ID φαίνεται μόνο σε runtime, ως αποτυχία μετακίνησης ανά μήνυμα.
+ */
+describe('ZohoMailClient — boot check φακέλων', () => {
+  const FOLDERS = loadFixture<unknown>('folders.json');
+
+  function bootConfig(overrides: Record<string, unknown> = {}) {
+    return {
+      zohoMailBaseUrl: MAIL_HOST,
+      zohoMailAccountId: ACCOUNT_ID,
+      zohoMailInboxFolderId: '4694303000000008014',
+      zohoMailReviewFolderId: '4694303000010059001',
+      zohoMailProcessedFolderId: '4694303000010059002',
+      zohoVerifyFoldersOnBoot: true,
+      ...overrides,
+    } as unknown as AppConfigService;
+  }
+
+  function bootClient(config: AppConfigService): ZohoMailClient {
+    const factory = {
+      create: (options: Parameters<ZohoHttpClientFactory['create']>[0]) =>
+        new ZohoHttpClient(authStub(), {
+          ...options,
+          timeoutMs: 500,
+          random: () => 0,
+          sleep: () => Promise.resolve(),
+        }),
+    } as unknown as ZohoHttpClientFactory;
+
+    return new ZohoMailClient(factory, config);
+  }
+
+  it('περνά όταν και τα τρία folder IDs υπάρχουν στον λογαριασμό', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    await expect(
+      bootClient(bootConfig()).onModuleInit(),
+    ).resolves.toBeUndefined();
+  });
+
+  it('σκάει με το άγνωστο folder id στο μήνυμα όταν λείπει φάκελος', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    const client = bootClient(
+      bootConfig({ zohoMailReviewFolderId: '9999999999999999999' }),
+    );
+
+    await expect(client.onModuleInit()).rejects.toThrow(/9999999999999999999/);
+  });
+
+  it('ονομάζει τη μεταβλητή που φταίει, ώστε να ξέρεις τι να διορθώσεις', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    const client = bootClient(
+      bootConfig({ zohoMailProcessedFolderId: 'λάθος-id' }),
+    );
+
+    await expect(client.onModuleInit()).rejects.toThrow(
+      /ZOHO_MAIL_PROCESSED_FOLDER_ID/,
+    );
+  });
+
+  it('προειδοποιεί χωρίς να σκάει όταν το Zoho δεν απαντά — το δίκτυο δεν μπλοκάρει το deploy', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .times(5)
+      .reply(503);
+
+    await expect(
+      bootClient(bootConfig()).onModuleInit(),
+    ).resolves.toBeUndefined();
+  });
+
+  it('δεν κάνει καμία κλήση όταν ο έλεγχος είναι απενεργοποιημένος', async () => {
+    const scope = nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    await bootClient(
+      bootConfig({ zohoVerifyFoldersOnBoot: false }),
+    ).onModuleInit();
+
+    expect(scope.isDone()).toBe(false);
+    nock.cleanAll();
+  });
+});
