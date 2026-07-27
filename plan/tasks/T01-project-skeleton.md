@@ -1,6 +1,6 @@
 # T01 — Project skeleton & dependencies
 
-    Status: todo
+    Status: done
     Phase: 1
     depends_on: —
     blocks: T02, T03, T04, T05
