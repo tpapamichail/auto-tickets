@@ -143,9 +143,14 @@ pnpm zoho:discover --exchange-code <code> --service MAIL   # code → refresh to
 pnpm zoho:discover --create-folders         # φτιάχνει Review/Processed (D15)
 pnpm zoho:discover --folder support         # ψάχνει στους 227 φακέλους
 pnpm zoho:discover --org 660405058          # συγκεκριμένο Desk org
+pnpm zoho:discover --all-orgs               # σάρωση όλων των orgs
 pnpm zoho:discover --env-file .env.production
 node scripts/zoho-discover.mjs --diff demo.json production.json
 ```
+
+Το Desk περιορίζεται μόνο του στο `ZOHO_DESK_ORG_ID` του env — το token
+καλύπτει συνήθως ένα org, οπότε η σάρωση όλων παράγει `OAUTH_ORG_MISMATCH`
+στα υπόλοιπα. Τα pure helpers έχουν tests: `pnpm test:scripts`.
 
 Το `--diff` είναι ο μηχανισμός μετάβασης demo → production (D14): δείχνει
 ποια IDs, departments και ticket fields άλλαξαν.

@@ -129,6 +129,7 @@ pnpm test:watch           # watch mode — προτίμησέ το κατά το
 pnpm test -- path/to/x.spec.ts   # ένα αρχείο
 pnpm test:cov             # coverage
 pnpm test:e2e             # e2e (test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:scripts         # helpers του scripts/ (node:test — εκτός jest rootDir)
 pnpm lint                 # eslint --fix
 pnpm build                # nest build
 ```

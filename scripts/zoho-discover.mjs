@@ -4,7 +4,12 @@
  *
  *   node scripts/zoho-discover.mjs                    # discovery + snapshot
  *   node scripts/zoho-discover.mjs --env-file .env.production
+ *   node scripts/zoho-discover.mjs --all-orgs         # σάρωση όλων των Desk orgs
  *   node scripts/zoho-discover.mjs --diff a.json b.json
+ *
+ * Το Desk περιορίζεται από μόνο του στο ZOHO_DESK_ORG_ID του env — δες
+ * resolveOrgTargets(). Χωρίς αυτό (ή με --all-orgs) σαρώνει όλα τα orgs,
+ * οπότε είναι αναμενόμενο να δεις 403 σε όσα δεν καλύπτει το token.
  *
  * Μηδέν dependencies — native fetch (Node 18+).
  * Δεν τυπώνει και δεν αποθηκεύει ΠΟΤΕ tokens.
@@ -12,12 +17,14 @@
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const OUT_DIR = '.zoho-discovery';
 
 /** Ρυθμίζονται από τα CLI flags στο main(). */
 let folderFilter = null; // --folder <κείμενο>
 let orgSelect = null; // --org <id>
+let allOrgs = false; // --all-orgs
 let createFolders = false; // --create-folders
 
 /** Οι φάκελοι εργασίας του service. */
@@ -164,17 +171,31 @@ async function get(url, token, extraHeaders = {}) {
   return { status: res.status, ok: res.ok, json };
 }
 
+/**
+ * Εξηγεί μια αποτυχημένη κλήση. Το Zoho στέλνει `errorCode` στο σώμα — όταν
+ * υπάρχει, λέει τον πραγματικό λόγο και δεν χρειάζεται εικασία περί scope.
+ */
+export function describeAuthError(status, json) {
+  const code = json?.errorCode;
+
+  if (code === 'OAUTH_ORG_MISMATCH') {
+    return `${status} ${code} — το token δεν ισχύει για αυτό το organization ` +
+      '(ο λογαριασμός που έδωσε consent δεν είναι μέλος του).';
+  }
+  if (code) return `${status} ${code}${json.message ? ` — ${json.message}` : ''}`;
+
+  if (status === 401 || status === 403) return `${status} — λείπει scope.`;
+  if (status === 404) return '404 — δεν υπάρχει σε αυτόν τον λογαριασμό/plan.';
+  return `HTTP ${status} — ${JSON.stringify(json).slice(0, 200)}`;
+}
+
 /** Ανεκτική κλήση: επιστρέφει null και εξηγεί, αντί να ρίξει το script. */
 async function tryGet(label, url, token, extraHeaders, hint) {
   const { status, ok: success, json } = await get(url, token, extraHeaders);
   if (success) return json;
-  if (status === 401 || status === 403) {
-    warn(`${label}: ${status} — λείπει scope.${hint ? ` ${hint}` : ''}`);
-  } else if (status === 404) {
-    warn(`${label}: 404 — δεν υπάρχει σε αυτόν τον λογαριασμό/plan.`);
-  } else {
-    warn(`${label}: HTTP ${status} — ${JSON.stringify(json).slice(0, 200)}`);
-  }
+  // Το hint είναι εικασία — μην το κολλάς πάνω σε ρητό errorCode του Zoho.
+  const guess = hint && !json?.errorCode ? ` ${hint}` : '';
+  warn(`${label}: ${describeAuthError(status, json)}${guess}`);
   return null;
 }
 
@@ -255,6 +276,43 @@ async function discoverMail(env) {
   return { account, accounts: list, folders };
 }
 
+/**
+ * Ποια Desk orgs θα ρωτηθούν.
+ *
+ * Το token συνήθως καλύπτει ένα μόνο org, οπότε η σάρωση όλων παράγει 403 σε
+ * όσα δεν καλύπτει. Προτεραιότητα: --org → --all-orgs → ZOHO_DESK_ORG_ID του
+ * env → όλα. Το τελευταίο έχει νόημα μόνο για πρώτη ανακάλυψη ή demo↔prod diff.
+ */
+export function resolveOrgTargets({ orgList, orgSelect = null, envOrgId = null, allOrgs = false }) {
+  const none = { reason: null, warning: null };
+
+  if (orgSelect) {
+    const targets = orgList.filter((o) => o.orgId === orgSelect);
+    if (!targets.length) {
+      throw new Error(
+        `Το --org ${orgSelect} δεν υπάρχει. Διαθέσιμα: ${orgList.map((o) => o.orgId).join(', ')}`,
+      );
+    }
+    return { ...none, targets, reason: `--org ${orgSelect}` };
+  }
+
+  if (allOrgs) return { ...none, targets: orgList, reason: '--all-orgs — σάρωση όλων' };
+
+  if (envOrgId) {
+    const targets = orgList.filter((o) => o.orgId === envOrgId);
+    if (targets.length) {
+      return { ...none, targets, reason: `ZOHO_DESK_ORG_ID=${envOrgId} από το env · --all-orgs για όλα` };
+    }
+    return {
+      ...none,
+      targets: orgList,
+      warning: `Το ZOHO_DESK_ORG_ID=${envOrgId} του env δεν αντιστοιχεί σε κανένα org — σαρώνω όλα.`,
+    };
+  }
+
+  return { ...none, targets: orgList };
+}
+
 async function discoverDesk(env) {
   head('Zoho Desk');
   const token = await getAccessToken(env, 'DESK');
@@ -275,11 +333,14 @@ async function discoverDesk(env) {
   say(`\n  ${C.b}Organizations${C.r}`);
   for (const o of orgList) say(`    ${o.orgId.padEnd(20)} ${o.name} ${C.dim}${o.portal}${C.r}`);
 
-  // Πολλαπλά orgs (demo + production) → τράβα departments για ΚΑΘΕ ένα,
-  // ώστε να φανεί σε ποιο ανήκει κάθε departmentId.
-  const targets = orgSelect ? orgList.filter((o) => o.orgId === orgSelect) : orgList;
-  if (orgSelect && !targets.length) {
-    fail(`Το --org ${orgSelect} δεν υπάρχει. Διαθέσιμα: ${orgList.map((o) => o.orgId).join(', ')}`);
+  let targets;
+  try {
+    const picked = resolveOrgTargets({ orgList, orgSelect, envOrgId: env.ZOHO_DESK_ORG_ID, allOrgs });
+    targets = picked.targets;
+    if (picked.warning) warn(picked.warning);
+    if (picked.reason) say(`  ${C.dim}org: ${picked.reason}${C.r}`);
+  } catch (e) {
+    fail(e.message);
     process.exit(1);
   }
 
@@ -484,6 +545,7 @@ async function main() {
   const orgIdx = args.indexOf('--org');
   if (orgIdx !== -1) orgSelect = args[orgIdx + 1] ?? null;
 
+  allOrgs = args.includes('--all-orgs');
   createFolders = args.includes('--create-folders');
 
   // --exchange-code: τρέχει μόνο του, πριν υπάρχουν refresh tokens
@@ -536,7 +598,10 @@ async function main() {
   say(`  ${C.dim}node scripts/zoho-discover.mjs --diff ${file} <production-snapshot.json>${C.r}\n`);
 }
 
-main().catch((e) => {
-  fail(e.stack ?? String(e));
-  process.exit(1);
-});
+// Τρέχει μόνο ως εντολή — το import από τα tests δεν κάνει δικτυακές κλήσεις.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    fail(e.stack ?? String(e));
+    process.exit(1);
+  });
+}

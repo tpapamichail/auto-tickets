@@ -179,11 +179,16 @@ pnpm zoho:discover
 `ZOHO_DESK_DEFAULT_DEPARTMENT_ID`, και γράφει snapshot στο `.zoho-discovery/`.
 Δεν τυπώνει και δεν αποθηκεύει ποτέ tokens.
 
+Αν το `.env` έχει ήδη `ZOHO_DESK_ORG_ID`, το Desk ρωτά **μόνο** αυτό το org.
+Χωρίς αυτό (ή με `--all-orgs`) σαρώνει όλα τα orgs του λογαριασμού, οπότε είναι
+αναμενόμενο να δεις `403 OAUTH_ORG_MISMATCH` σε όσα δεν καλύπτει το token.
+
 Χρήσιμα flags:
 
 ```bash
 pnpm zoho:discover --folder support        # ψάχνει μέσα στους ~227 φακέλους
 pnpm zoho:discover --org <orgId>           # συγκεκριμένο Desk organization
+pnpm zoho:discover --all-orgs              # σάρωση όλων, αγνοεί το env
 pnpm zoho:discover --env-file .env.production
 node scripts/zoho-discover.mjs --diff <παλιό.json> <νέο.json>
 ```
