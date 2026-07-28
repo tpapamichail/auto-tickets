@@ -4,6 +4,7 @@ import {
   DecisionPath as PersistedDecisionPath,
 } from '../persistence/schemas/processed-message.schema';
 import { RedactionHit } from '../common/text/redactor';
+import type { SettingsSnapshot } from '../config/settings.types';
 import {
   DECISION_PATHS,
   DecisionPath,
@@ -150,11 +151,17 @@ describe('Decision', () => {
   });
 });
 
+/** Ελάχιστο, έγκυρο snapshot — μόνο ό,τι χρειάζεται αυτό το test file. */
+function buildSettings(): SettingsSnapshot {
+  return { version: 1 } as unknown as SettingsSnapshot;
+}
+
 describe('PipelineContext', () => {
-  it('ξεκινά με μόνο το id και το summary — όλα τα υπόλοιπα προαιρετικά', () => {
+  it('ξεκινά με μόνο το id, το summary και το settings (D17, T30) — όλα τα υπόλοιπα προαιρετικά', () => {
     const context: PipelineContext = {
       zohoMessageId: '1234567890',
       summary: buildSummary(),
+      settings: buildSettings(),
     };
 
     expect(context.bodyText).toBeUndefined();
@@ -168,6 +175,7 @@ describe('PipelineContext', () => {
     const context: PipelineContext = {
       zohoMessageId: '1234567890',
       summary: buildSummary(),
+      settings: buildSettings(),
       rawHeaders: { 'auto-submitted': 'auto-replied' },
       bodyText: 'πλήρες κείμενο με κωδικό: hunter22',
       redactedText: 'πλήρες κείμενο με [REDACTED]',

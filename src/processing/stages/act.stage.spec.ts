@@ -72,6 +72,11 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
       fromName: 'Μαρία Παπαδοπούλου',
     },
+    // Placeholder — το harness.execute/moveForDecision αντικαθιστά αυτή την
+    // τιμή με το settingsStub() του συγκεκριμένου test πριν καλέσει το stage
+    // (D17, T30). Υπάρχει εδώ μόνο ώστε το context() να παράγει πάντα valid
+    // `PipelineContext`.
+    settings: settingsStub(),
     threadId: 'thr-1',
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
@@ -130,9 +135,11 @@ interface Harness {
   stage: ActStage;
   settings: SettingsSnapshot;
   /**
-   * Το snapshot ταξιδεύει πλέον ως **παράμετρος** των δύο δημόσιων μεθόδων
-   * (D17 — ένα snapshot ανά job, το παίρνει η pipeline). Τα wrappers το
-   * περνούν, ώστε τα tests να μιλούν για συμπεριφορά και όχι για υπογραφές.
+   * Το snapshot ταξιδεύει πλέον **μέσα** στο context, στο `ctx.settings`
+   * (D17, T30 — ένα snapshot ανά job, το παίρνει η pipeline μία φορά και το
+   * κουβαλά το context). Το wrapper κάνει merge το settingsStub() του test
+   * πάνω στο context πριν καλέσει το stage, ώστε τα tests να μιλούν για
+   * συμπεριφορά και όχι για το πού ζει το snapshot.
    */
   execute: (ctx: PipelineContext, decision: Decision) => Promise<ActResult>;
   moveForDecision: (
@@ -195,9 +202,9 @@ async function createHarness(
   return {
     stage,
     settings,
-    execute: (ctx, decision) => stage.execute(ctx, decision, settings),
+    execute: (ctx, decision) => stage.execute({ ...ctx, settings }, decision),
     moveForDecision: (ctx, decision) =>
-      stage.moveForDecision(ctx, decision, settings),
+      stage.moveForDecision({ ...ctx, settings }, decision),
     desk,
     mail,
     threadTicketMap,
@@ -231,6 +238,7 @@ function contextWithoutBody(): PipelineContext {
   return {
     zohoMessageId: ctx.zohoMessageId,
     summary: ctx.summary,
+    settings: ctx.settings,
     redactedText: ctx.redactedText,
   };
 }

@@ -28,6 +28,9 @@ const CREATE_TICKET: Decision = {
   classification: CLASSIFICATION,
 };
 
+/** Το snapshot που η pipeline κουβαλά μέσα στο context (D17, T30). */
+const SETTINGS = { shadowMode: false } as unknown as SettingsSnapshot;
+
 function context(): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
@@ -38,27 +41,22 @@ function context(): PipelineContext {
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    settings: SETTINGS,
     threadId: 'thr-1',
     bodyText: 'Το μυστικό περιεχόμενο του πελάτη',
   };
 }
 
-/** Το snapshot που η pipeline περνά στο stage (D17) — απλώς προωθείται. */
-const SETTINGS = { shadowMode: false } as unknown as SettingsSnapshot;
-
 interface Harness {
   stage: FinalizeStage;
-  /** Wrapper που περνά το snapshot, ώστε τα tests να μένουν στη συμπεριφορά. */
+  /** Wrapper — υπάρχει για συμμετρία με τα άλλα stages· δεν αλλάζει το ctx. */
   execute: (
     ctx: PipelineContext,
     outcome: DecisionOutcome,
     actResult: ActResult,
   ) => Promise<void>;
   markStatus: jest.Mock<Promise<boolean>, [string, StatusPatch]>;
-  moveForDecision: jest.Mock<
-    Promise<MoveResult>,
-    [PipelineContext, Decision, SettingsSnapshot]
-  >;
+  moveForDecision: jest.Mock<Promise<MoveResult>, [PipelineContext, Decision]>;
   recordMessage: jest.Mock<void, [string, string, boolean]>;
   order: string[];
 }
@@ -73,7 +71,7 @@ function createHarness(move: MoveResult = { moved: false }): Harness {
 
   const moveForDecision = jest.fn<
     Promise<MoveResult>,
-    [PipelineContext, Decision, SettingsSnapshot]
+    [PipelineContext, Decision]
   >(() => {
     order.push('moveForDecision');
     return Promise.resolve(move);
@@ -90,7 +88,7 @@ function createHarness(move: MoveResult = { moved: false }): Harness {
   return {
     stage,
     execute: (ctx, decisionOutcome, actResult) =>
-      stage.execute(ctx, decisionOutcome, actResult, SETTINGS),
+      stage.execute(ctx, decisionOutcome, actResult),
     markStatus,
     moveForDecision,
     recordMessage,

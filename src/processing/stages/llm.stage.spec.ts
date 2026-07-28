@@ -7,7 +7,6 @@ import { MetricsService } from '../../metrics/metrics.service';
 import { ClassificationAuditRepository } from '../../persistence/repositories/classification-audit.repository';
 import { Classification } from '../../classification/llm/classification.schema';
 import { Decision, PipelineContext } from '../pipeline.types';
-import { DecisionOutcome } from './decide.stage';
 import { LlmStage } from './llm.stage';
 
 const CLASSIFICATION: Classification = {
@@ -21,6 +20,15 @@ const CLASSIFICATION: Classification = {
   containsCredentials: false,
 };
 
+/** Το κατώφλι είναι το ίδιο και για τις δύο κατευθύνσεις στα tests. */
+const THRESHOLD = 0.7;
+
+/** Τα κατώφλια που η pipeline περνά στο stage μέσα στο context (D17, T30). */
+const SETTINGS = {
+  llmSupportConfidenceThreshold: THRESHOLD,
+  llmNotSupportConfidenceThreshold: THRESHOLD,
+} as unknown as LlmClassifierSettings;
+
 function context(): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
@@ -32,22 +40,14 @@ function context(): PipelineContext {
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    settings: SETTINGS as unknown as PipelineContext['settings'],
     bodyText: 'Το μυστικό περιεχόμενο του πελάτη',
     redactedText: 'Το μυστικό περιεχόμενο του πελάτη',
   };
 }
 
-/** Το κατώφλι είναι το ίδιο και για τις δύο κατευθύνσεις στα tests. */
-const THRESHOLD = 0.7;
-
-/** Τα κατώφλια που η pipeline περνά στο stage (D17). */
-const SETTINGS = {
-  llmSupportConfidenceThreshold: THRESHOLD,
-  llmNotSupportConfidenceThreshold: THRESHOLD,
-} as unknown as LlmClassifierSettings;
-
 interface StageHarness {
-  stage: { execute: (ctx: PipelineContext) => Promise<DecisionOutcome> };
+  stage: LlmStage;
   classify: jest.Mock<
     Promise<Decision>,
     [PipelineContext, LlmClassifierSettings]
@@ -82,7 +82,7 @@ function createStage(
   );
 
   return {
-    stage: { execute: (ctx) => stage.execute(ctx, SETTINGS) },
+    stage,
     classify,
     setCircuitBreakerOpen,
     findLatestClassification,
@@ -135,7 +135,7 @@ describe('LlmStage', () => {
     expect(outcome.decisionPath).toBe('FALLBACK');
   });
 
-  it('περνά το context αυτούσιο και τις ρυθμίσεις στον classifier', async () => {
+  it('περνά το context αυτούσιο και τις ρυθμίσεις (από ctx.settings) στον classifier', async () => {
     const { stage, classify } = createStage({
       kind: 'CREATE_TICKET',
       classification: CLASSIFICATION,

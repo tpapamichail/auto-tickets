@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { RuleEngineService } from '../../classification/rules/rule-engine.service';
-import type { RuleEngineSettings } from '../../classification/rules/rule-engine.service';
 import { PipelineContext } from '../pipeline.types';
 import { DecisionOutcome, decideFromRule } from './decide.stage';
 
@@ -24,11 +23,13 @@ export class RuleStage {
 
   constructor(private readonly engine: RuleEngineService) {}
 
-  async execute(
-    ctx: PipelineContext,
-    settings: RuleEngineSettings,
-  ): Promise<DecisionOutcome | null> {
-    const outcome = await this.engine.evaluate(ctx, settings);
+  /**
+   * Οι ρυθμίσεις (`blockedDomains`/`dropSenders`) διαβάζονται **μόνο** από
+   * `ctx.settings` και περνούν στον engine ως παράμετρος — ο engine μένει
+   * pure, όπως τον ορίζει το `ARCHITECTURE.md` (D17, T30).
+   */
+  async execute(ctx: PipelineContext): Promise<DecisionOutcome | null> {
+    const outcome = await this.engine.evaluate(ctx, ctx.settings);
 
     if (outcome === null) {
       this.logger.log(

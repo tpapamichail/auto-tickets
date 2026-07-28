@@ -4,7 +4,15 @@ import type { SettingsSnapshot } from '../../config/settings.types';
 import { PipelineContext } from '../pipeline.types';
 import { NormalizeStage } from './normalize.stage';
 
-function context(): PipelineContext {
+/**
+ * Οι ρυθμίσεις ταξιδεύουν πλέον **μέσα** στο context (D17, T30) — το
+ * `maxContentChars` έρχεται από `ctx.settings`, όχι από τρίτη παράμετρο.
+ */
+function settings(maxContentChars = 6000): SettingsSnapshot {
+  return { maxContentChars } as unknown as SettingsSnapshot;
+}
+
+function context(maxContentChars = 6000): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
     summary: {
@@ -15,19 +23,12 @@ function context(): PipelineContext {
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    settings: settings(maxContentChars),
   };
 }
 
 function createStage(): NormalizeStage {
   return new NormalizeStage();
-}
-
-/**
- * Οι ρυθμίσεις φτάνουν πλέον ως **παράμετρος** — το snapshot το παίρνει η
- * pipeline μία φορά ανά job και το περνά στα stages (D17).
- */
-function settings(maxContentChars = 6000): SettingsSnapshot {
-  return { maxContentChars } as unknown as SettingsSnapshot;
 }
 
 beforeEach(() => {
@@ -44,11 +45,7 @@ describe('NormalizeStage', () => {
     const stage = createStage();
     const ctx = context();
 
-    stage.execute(
-      ctx,
-      '<p>Καλησπέρα,</p><p>δεν μπαίνω στο cPanel.</p>',
-      settings(),
-    );
+    stage.execute(ctx, '<p>Καλησπέρα,</p><p>δεν μπαίνω στο cPanel.</p>');
 
     expect(ctx.bodyText).toContain('Καλησπέρα');
     expect(ctx.bodyText).toContain('δεν μπαίνω στο cPanel.');
@@ -57,9 +54,9 @@ describe('NormalizeStage', () => {
 
   it('κόβει στο όριο του MAX_CONTENT_CHARS', () => {
     const stage = createStage();
-    const ctx = context();
+    const ctx = context(10);
 
-    stage.execute(ctx, 'α'.repeat(50), settings(10));
+    stage.execute(ctx, 'α'.repeat(50));
 
     expect(ctx.bodyText).toHaveLength(10);
   });
@@ -70,7 +67,7 @@ describe('NormalizeStage', () => {
 
     // Ο redactor (T04) απαιτεί διαχωριστικό για σύντομες τιμές — δες
     // `redactor.spec.ts`. Το fixture ακολουθεί το τεκμηριωμένο συμβόλαιό του.
-    stage.execute(ctx, 'Ο κωδικός: hunter2 και θέλω βοήθεια.', settings());
+    stage.execute(ctx, 'Ο κωδικός: hunter2 και θέλω βοήθεια.');
 
     expect(ctx.bodyText).toContain('hunter2');
     expect(ctx.redactedText).not.toContain('hunter2');
@@ -84,7 +81,6 @@ describe('NormalizeStage', () => {
     stage.execute(
       ctx,
       'IBAN GR1601101250000000012300695 και password: hunter2',
-      settings(),
     );
 
     expect(ctx.redactionHits?.length).toBeGreaterThanOrEqual(2);
@@ -95,7 +91,7 @@ describe('NormalizeStage', () => {
     const stage = createStage();
     const ctx = context();
 
-    stage.execute(ctx, '   \n\n   ', settings());
+    stage.execute(ctx, '   \n\n   ');
 
     expect(ctx.bodyText).toBe('');
     expect(ctx.redactedText).toBe('');
@@ -105,7 +101,7 @@ describe('NormalizeStage', () => {
     const log = jest.spyOn(Logger.prototype, 'log');
     const stage = createStage();
 
-    stage.execute(context(), 'μυστικό περιεχόμενο πελάτη', settings());
+    stage.execute(context(), 'μυστικό περιεχόμενο πελάτη');
 
     for (const call of log.mock.calls) {
       expect(JSON.stringify(call)).not.toContain('μυστικό περιεχόμενο');
@@ -117,8 +113,17 @@ describe('NormalizeStage', () => {
     const log = jest.spyOn(Logger.prototype, 'log');
     const stage = createStage();
 
-    stage.execute(context(), 'Γεια σας, θέλω βοήθεια.', settings());
+    stage.execute(context(), 'Γεια σας, θέλω βοήθεια.');
 
     expect(log).toHaveBeenCalled();
+  });
+
+  it('διαβάζει το maxContentChars μόνο από ctx.settings (D17, T30)', () => {
+    const stage = createStage();
+    const ctx = context(4);
+
+    stage.execute(ctx, 'ολόκληρη η πρόταση');
+
+    expect(ctx.bodyText).toHaveLength(4);
   });
 });

@@ -56,14 +56,12 @@ export class LlmStage {
   ) {}
 
   /**
-   * Οι ρυθμίσεις έρχονται ως **παράμετρος** από την pipeline (D17): το ίδιο
+   * Οι ρυθμίσεις διαβάζονται **μόνο** από `ctx.settings` (D17, T30): το ίδιο
    * κατώφλι πρέπει να ισχύει και για την αρχική ταξινόμηση και για την
    * επαναχρησιμοποίησή της σε επανάληψη του job.
    */
-  async execute(
-    ctx: PipelineContext,
-    settings: LlmClassifierSettings,
-  ): Promise<DecisionOutcome> {
+  async execute(ctx: PipelineContext): Promise<DecisionOutcome> {
+    const settings = ctx.settings;
     const replayed = await this.replayStoredClassification(ctx, settings);
 
     if (replayed !== null) {

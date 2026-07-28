@@ -5,8 +5,15 @@ import {
   RuleOutcome,
 } from '../../classification/rules/rule-engine.service';
 import type { RuleEngineSettings } from '../../classification/rules/rule-engine.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { PipelineContext } from '../pipeline.types';
 import { RuleStage } from './rule.stage';
+
+/** Οι λίστες που η pipeline περνά στο stage, μέσα στο context (D17, T30). */
+const SETTINGS = {
+  blockedDomains: [],
+  dropSenders: [],
+} as unknown as SettingsSnapshot;
 
 function context(): PipelineContext {
   return {
@@ -19,18 +26,14 @@ function context(): PipelineContext {
       subject: 'Newsletter',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    settings: SETTINGS,
     bodyText: 'Το μυστικό περιεχόμενο του newsletter',
     redactedText: 'Το μυστικό περιεχόμενο του newsletter',
   };
 }
 
-/** Οι λίστες που η pipeline περνά στο stage (D17). */
-const SETTINGS: RuleEngineSettings = { blockedDomains: [], dropSenders: [] };
-
 function createStage(outcome: RuleOutcome | null): {
-  stage: {
-    execute: (ctx: PipelineContext) => ReturnType<RuleStage['execute']>;
-  };
+  stage: RuleStage;
   evaluate: jest.Mock<
     Promise<RuleOutcome | null>,
     [PipelineContext, RuleEngineSettings]
@@ -43,10 +46,7 @@ function createStage(outcome: RuleOutcome | null): {
 
   const stage = new RuleStage({ evaluate } as unknown as RuleEngineService);
 
-  return {
-    stage: { execute: (ctx) => stage.execute(ctx, SETTINGS) },
-    evaluate,
-  };
+  return { stage, evaluate };
 }
 
 beforeEach(() => {
@@ -87,7 +87,7 @@ describe('RuleStage', () => {
     });
   });
 
-  it('περνά ολόκληρο το context και τις ρυθμίσεις στον rule engine', async () => {
+  it('περνά ολόκληρο το context και τις ρυθμίσεις (από ctx.settings) στον rule engine', async () => {
     const { stage, evaluate } = createStage(null);
     const ctx = context();
 

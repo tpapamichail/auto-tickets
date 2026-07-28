@@ -179,8 +179,15 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
         {
           provide: SettingsService,
           useValue: {
+            // Shallow clone σε κάθε κλήση — έτσι συμπεριφέρεται και η
+            // πραγματική `SettingsService.snapshot()` (επιστρέφει καινούριο,
+            // παγωμένο αντικείμενο). Χωρίς το clone, το T30 test παρακάτω
+            // («αλλαγή shadowMode στη μέση του job») θα ήταν ψευδώς κόκκινο:
+            // το `ctx.settings` θα ήταν η ΙΔΙΑ αναφορά με το mutable `settings`
+            // του describe block, οπότε μια μεταγενέστερη μετάλλαξη θα
+            // φαινόταν αναδρομικά και στο ήδη εκδοθέν snapshot.
             snapshot: () =>
-              Promise.resolve(settings as unknown as SettingsSnapshot),
+              Promise.resolve({ ...settings } as unknown as SettingsSnapshot),
           },
         },
         { provide: TriageProcessor, useValue: { setPipeline: jest.fn() } },
@@ -454,6 +461,56 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
 
       // Τη στιγμή της μετακίνησης το τελικό status υπάρχει ήδη στη Mongo.
       expect(statusWhenMoved).toBe('SKIPPED');
+    });
+  });
+
+  /**
+   * T30 (D17) — «ένα snapshot ανά job». Το `run()` παίρνει το snapshot **πριν**
+   * το `fetchContent`· αν το `SHADOW_MODE` αλλάξει ενώ το job βρίσκεται ήδη σε
+   * εξέλιξη (π.χ. κάποιος πάτησε αποθήκευση στο `PUT /admin/settings` ενώ
+   * περιμένουμε απάντηση από το Zoho), το `act` stage πρέπει να δει την τιμή
+   * που ίσχυε **όταν ξεκίνησε** το job, όχι αυτή που ισχύει τώρα.
+   *
+   * Το test προσομοιώνει τη μετάλλαξη μέσα στο mock του `getContent` —
+   * τρέχει *μέσα* στο `fetchContent` stage, δηλαδή αφού το snapshot έχει ήδη
+   * ληφθεί, αλλά πολύ πριν φτάσει η pipeline στο `act`.
+   */
+  describe('shadowMode — αλλαγή στη μέση του job (T30, D17)', () => {
+    const supportRequest = emailFixtures.find((fixture) =>
+      fixture.file.startsWith('12-'),
+    )!;
+
+    it('αγνοεί μεταβολή του shadowMode που συμβαίνει αφού ξεκίνησε το job — καμία εγγραφή στο Desk', async () => {
+      settings.shadowMode = true;
+      settings.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
+      settings.dropSenders = [...FIXTURE_CONFIG.dropSenders];
+
+      await processedMessages.claim({
+        zohoMessageId: 'mid-job-shadow',
+        folderId: 'inbox',
+        fromAddress: supportRequest.from,
+        subject: supportRequest.subject,
+        receivedTime: new Date('2026-07-27T10:00:00.000Z'),
+        shadowMode: true,
+      });
+
+      getOriginalMessage.mockResolvedValue(supportRequest.headers);
+      getContent.mockImplementationOnce(() => {
+        // Το snapshot του job έχει ήδη ληφθεί (πριν το fetchContent). Η
+        // μετάλλαξη εδώ προσομοιώνει ένα PUT /admin/settings που έγινε ενώ
+        // το job περίμενε το Zoho — πρέπει να αγνοηθεί.
+        settings.shadowMode = false;
+        return Promise.resolve(fixtureBody(supportRequest));
+      });
+
+      await pipeline.run('mid-job-shadow');
+
+      const stored = await processedMessages.findByMessageId('mid-job-shadow');
+      expect(stored?.status).toBe('TICKETED');
+      expect(stored?.shadowMode).toBe(true);
+      expect(createTicket).not.toHaveBeenCalled();
+      expect(addComment).not.toHaveBeenCalled();
+      expect(moveToFolder).not.toHaveBeenCalled();
     });
   });
 

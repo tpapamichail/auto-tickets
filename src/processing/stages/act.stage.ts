@@ -134,16 +134,15 @@ export class ActStage {
   ) {}
 
   /**
-   * Οι ρυθμίσεις έρχονται ως **παράμετρος**: η pipeline παίρνει ένα immutable
-   * snapshot ανά job και το περνά εδώ (D17). Ένα `await settings.snapshot()`
-   * μέσα στο stage θα επέτρεπε στο `SHADOW_MODE` να αλλάξει ανάμεσα στην
-   * εκτέλεση της απόφασης και στη μετακίνηση του email.
+   * Οι ρυθμίσεις διαβάζονται **μόνο** από `ctx.settings`: η pipeline παίρνει
+   * ένα immutable snapshot ανά job και το κουβαλά το ίδιο το context (D17,
+   * T30). Ένα δικό του `await settingsService.snapshot()` μέσα στο stage θα
+   * επέτρεπε στο `SHADOW_MODE` να αλλάξει ανάμεσα στην εκτέλεση της απόφασης
+   * και στη μετακίνηση του email.
    */
-  async execute(
-    ctx: PipelineContext,
-    decision: Decision,
-    settings: ActStageSettings,
-  ): Promise<ActResult> {
+  async execute(ctx: PipelineContext, decision: Decision): Promise<ActResult> {
+    const settings = ctx.settings;
+
     // ── Ο shadow guard. Ένα σημείο, στην κορυφή, χωρίς εξαιρέσεις. ──
     if (this.isShadowMode(settings)) {
       this.log(ctx, `shadow mode — καμία ενέργεια για ${decision.kind}`);
@@ -181,12 +180,17 @@ export class ActStage {
    * δεύτερη δημόσια είσοδος προς το Zoho Mail, και ο κανόνας «το act stage
    * είναι το μοναδικό σημείο ελέγχου του SHADOW_MODE» αφορά το stage, όχι μια
    * συγκεκριμένη γραμμή. Και οι δύο είσοδοι περνούν από το ίδιο `isShadowMode()`.
+   *
+   * Οι ρυθμίσεις έρχονται από `ctx.settings`, ίδιο snapshot με το `execute()`
+   * — καλούνται και οι δύο μέσα στο ίδιο job, άρα δεν υπάρχει περιθώριο να
+   * δουν διαφορετική τιμή.
    */
   async moveForDecision(
     ctx: PipelineContext,
     decision: Decision,
-    settings: ActStageSettings,
   ): Promise<MoveResult> {
+    const settings = ctx.settings;
+
     if (this.isShadowMode(settings)) {
       this.log(ctx, `shadow mode — καμία μετακίνηση για ${decision.kind}`);
       return { moved: false };

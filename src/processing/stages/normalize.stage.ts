@@ -2,11 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { normalize } from '../../common/text/normalizer';
 import { redact } from '../../common/text/redactor';
-import type { SettingsSnapshot } from '../../config/settings.types';
 import { PipelineContext } from '../pipeline.types';
-
-/** Το υποσύνολο των ρυθμίσεων που χρειάζεται το stage — τίποτα άλλο. */
-export type NormalizeStageSettings = Pick<SettingsSnapshot, 'maxContentChars'>;
 
 /**
  * `normalize` **και** `redact` σε ένα stage, με ένα πέρασμα πάνω στο κείμενο.
@@ -28,17 +24,14 @@ export class NormalizeStage {
   private readonly logger = new Logger(NormalizeStage.name);
 
   /**
-   * Οι ρυθμίσεις έρχονται ως **παράμετρος**, όχι από injected service: η
-   * pipeline παίρνει ένα immutable snapshot στην αρχή κάθε job και το περνά
-   * σε όλα τα stages (D17). Αλλιώς ένα μήνυμα θα μπορούσε να περάσει από δύο
-   * διαφορετικές εκδόσεις ρυθμίσεων μέσα στην ίδια επεξεργασία.
+   * Οι ρυθμίσεις διαβάζονται **μόνο** από `ctx.settings`, όχι από injected
+   * service: η pipeline παίρνει ένα immutable snapshot στην αρχή κάθε job και
+   * το κουβαλά το ίδιο το context (D17, T30). Αλλιώς ένα μήνυμα θα μπορούσε
+   * να περάσει από δύο διαφορετικές εκδόσεις ρυθμίσεων μέσα στην ίδια
+   * επεξεργασία.
    */
-  execute(
-    ctx: PipelineContext,
-    rawContent: string,
-    settings: NormalizeStageSettings,
-  ): void {
-    const normalized = normalize(rawContent, settings.maxContentChars);
+  execute(ctx: PipelineContext, rawContent: string): void {
+    const normalized = normalize(rawContent, ctx.settings.maxContentChars);
     const redacted = redact(normalized.text);
 
     ctx.bodyText = normalized.text;

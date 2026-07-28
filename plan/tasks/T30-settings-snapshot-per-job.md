@@ -1,6 +1,6 @@
 # T30 — Ένα snapshot ρυθμίσεων ανά job
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: T28
     blocks: —

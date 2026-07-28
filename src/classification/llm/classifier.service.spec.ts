@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 
 import type { LlmClassifierSettings } from './classifier.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
   AuditRecord,
@@ -51,6 +52,9 @@ function completion(raw: string): CompletionResult {
   };
 }
 
+/** Το version που «βλέπει» ο classifier όταν το context δεν λέει αλλιώς. */
+const SETTINGS_VERSION = 3;
+
 function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
@@ -64,6 +68,7 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
     },
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
+    settings: { version: SETTINGS_VERSION } as unknown as SettingsSnapshot,
     ...overrides,
   };
 }
@@ -453,6 +458,7 @@ describe('LlmClassifierService — circuit breaker', () => {
       outputTokens: 0,
       latencyMs: 0,
       promptVersion: PROMPT_VERSION,
+      settingsVersion: SETTINGS_VERSION,
     });
   });
 
@@ -538,7 +544,28 @@ describe('LlmClassifierService — audit', () => {
       outputTokens: 30,
       latencyMs: 42,
       promptVersion: PROMPT_VERSION,
+      settingsVersion: SETTINGS_VERSION,
     });
+  });
+
+  it('γράφει το settingsVersion του snapshot που ταξίδεψε με το context (D17, T30)', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(
+      context({ settings: { version: 42 } as unknown as SettingsSnapshot }),
+    );
+
+    expect(append.mock.calls[0][0]).toMatchObject({ settingsVersion: 42 });
+  });
+
+  it('γράφει settingsVersion 0 όταν το context δεν έχει ρυθμίσεις', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context({ settings: undefined }));
+
+    expect(append.mock.calls[0][0]).toMatchObject({ settingsVersion: 0 });
   });
 
   it('αποτυχία εγγραφής audit δεν αλλάζει την απόφαση', async () => {
