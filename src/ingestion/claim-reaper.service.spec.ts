@@ -33,7 +33,6 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
 
   const claimInput = (overrides: Partial<ClaimInput> = {}): ClaimInput => ({
     zohoMessageId: 'msg-1',
-    zohoThreadId: 'thread-1',
     folderId: 'folder-1',
     fromAddress: 'buyer@example.com',
     subject: 'Ενδιαφέρομαι για το όχημα',
@@ -109,7 +108,9 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
     expect(queueAddMock).toHaveBeenCalledWith(
       TRIAGE_QUEUE_NAME,
       { zohoMessageId: 'stale-1' },
-      { jobId: 'stale-1' },
+      // Ίδιο prefix με τον poller — αλλιώς το dedup του BullMQ δεν ταιριάζει
+      // και ο reaper φτιάχνει δεύτερο job για μήνυμα που ήδη τρέχει.
+      { jobId: 'mail-stale-1' },
     );
 
     const stored = await model.findOne({ zohoMessageId: 'stale-1' });
@@ -187,7 +188,7 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
     expect(queueAddMock).toHaveBeenCalledWith(
       TRIAGE_QUEUE_NAME,
       { zohoMessageId: 'ok-1' },
-      { jobId: 'ok-1' },
+      { jobId: 'mail-ok-1' },
     );
     const ok = await model.findOne({ zohoMessageId: 'ok-1' });
     expect(ok?.attempts).toBe(1);

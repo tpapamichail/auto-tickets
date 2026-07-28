@@ -222,8 +222,44 @@ describe('PollerService', () => {
       expect(queueAdd).toHaveBeenCalledWith(
         TRIAGE_QUEUE_NAME,
         { zohoMessageId: 'msg-0' },
-        { jobId: 'msg-0' },
+        { jobId: 'mail-msg-0' },
       );
+    });
+
+    /**
+     * Τα messageId του Zoho είναι 19ψήφιοι αριθμοί και το BullMQ απορρίπτει
+     * jobId που είναι ακέραιος (`Custom Id cannot be integers`). Ο έλεγχός του
+     * είναι `${parseInt(id,10)} === id`, οπότε **μερικά** ids γλιτώνουν κατά
+     * τύχη — όσα χάνουν ακρίβεια πάνω από το MAX_SAFE_INTEGER. Το bug
+     * εμφανιζόταν σε περίπου ένα στα δύο email, και ένα αποτυχημένο enqueue
+     * ρίχνει ολόκληρο τον κύκλο: το watermark δεν προχωρά ποτέ.
+     */
+    it('δεν στέλνει ποτέ jobId που το BullMQ θεωρεί ακέραιο', async () => {
+      const zohoStyleId = '1785240308370141700';
+      getWatermark.mockResolvedValue(new Date(NOW_MS - 60 * MINUTE_MS));
+      servePages([
+        { ...summaryAt(0, new Date(NOW_MS)), messageId: zohoStyleId },
+      ]);
+
+      await service.pollOnce();
+
+      const jobId = (queueAdd.mock.calls[0] as unknown[])[2] as {
+        jobId: string;
+      };
+
+      expect(`${parseInt(jobId.jobId, 10)}`).not.toBe(jobId.jobId);
+      expect(jobId.jobId).toContain(zohoStyleId);
+    });
+
+    it('κρατά το ωμό messageId στο σώμα του job, χωρίς prefix', async () => {
+      getWatermark.mockResolvedValue(new Date(NOW_MS - 60 * MINUTE_MS));
+      servePages(descendingMessages(1));
+
+      await service.pollOnce();
+
+      const payload = (queueAdd.mock.calls[0] as unknown[])[1];
+
+      expect(payload).toEqual({ zohoMessageId: 'msg-0' });
     });
 
     it('δεν βάζει στην ουρά μήνυμα που έχει ήδη πιαστεί από άλλο instance', async () => {

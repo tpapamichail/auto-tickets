@@ -32,6 +32,12 @@ const LOCK_TTL_INTERVALS = 3;
 /** Όνομα του interval στο `SchedulerRegistry` — μοναδικό ανά process. */
 export const POLL_INTERVAL_NAME = 'poller:cycle';
 
+/**
+ * Prefix του BullMQ jobId. Υπάρχει επειδή το BullMQ απορρίπτει αριθμητικό
+ * jobId και τα messageId του Zoho είναι 19ψήφιοι αριθμοί — δες `claimAndEnqueue`.
+ */
+export const TRIAGE_JOB_ID_PREFIX = 'mail-';
+
 const MINUTE_MS = 60_000;
 
 /**
@@ -327,11 +333,18 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
       return false;
     }
 
-    // `jobId: zohoMessageId` — δεύτερο επίπεδο dedup πάνω από το claim.
+    // Δεύτερο επίπεδο dedup πάνω από το claim — ένα job ανά μήνυμα.
+    //
+    // Το prefix **δεν** είναι διακοσμητικό: τα messageId του Zoho είναι
+    // 19ψήφιοι αριθμοί και το BullMQ απορρίπτει αριθμητικό jobId (`Custom Id
+    // cannot be integers`). Ο έλεγχός του είναι `${parseInt(id,10)} === id`,
+    // οπότε γλιτώνουν μόνο όσα ids χάνουν ακρίβεια πάνω από το
+    // MAX_SAFE_INTEGER — δηλαδή περίπου ένα στα δύο. Παύλα και όχι `:`: το
+    // BullMQ κρατά το `:` για repeatable jobs και δέχεται μόνο τρία μέρη.
     await this.queue.add(
       TRIAGE_QUEUE_NAME,
       { zohoMessageId: message.messageId },
-      { jobId: message.messageId },
+      { jobId: `${TRIAGE_JOB_ID_PREFIX}${message.messageId}` },
     );
 
     return true;

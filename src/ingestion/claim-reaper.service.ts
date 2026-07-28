@@ -9,6 +9,7 @@ import {
   TRIAGE_QUEUE_NAME,
   TriageJobData,
 } from '../queue/queue.constants';
+import { TRIAGE_JOB_ID_PREFIX } from './poller.service';
 
 /**
  * Μέγιστος αριθμός φορών που ο reaper ξανα-βάζει στην ουρά ένα CLAIMED
@@ -109,10 +110,13 @@ export class ClaimReaperService {
       return false;
     }
 
+    // Ίδιο prefix με τον poller: το BullMQ απορρίπτει αριθμητικό jobId, και
+    // διαφορετικό σχήμα εδώ θα έσπαγε το dedup — ο reaper θα έφτιαχνε δεύτερο
+    // job για μήνυμα που ήδη τρέχει.
     await this.queue.add(
       TRIAGE_QUEUE_NAME,
       { zohoMessageId },
-      { jobId: zohoMessageId },
+      { jobId: `${TRIAGE_JOB_ID_PREFIX}${zohoMessageId}` },
     );
 
     return true;
