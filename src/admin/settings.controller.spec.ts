@@ -70,7 +70,7 @@ interface ErrorBody {
 interface HistoryBody {
   entries: {
     version: number;
-    changes: { key: string; from: unknown; to: unknown }[];
+    changes: { key: string; from: unknown; to: unknown; fromSource?: string }[];
     changedAt: string;
     changedBy: string;
   }[];
@@ -261,7 +261,9 @@ describe('SettingsController', () => {
       history.mockResolvedValue([
         {
           version: 3,
-          changes: [{ key: 'shadowMode', from: true, to: false }],
+          changes: [
+            { key: 'shadowMode', from: true, to: false, fromSource: 'db' },
+          ],
           changedAt,
           changedBy: 'admin-api',
         },
@@ -271,10 +273,13 @@ describe('SettingsController', () => {
       const body = response.body as HistoryBody;
 
       expect(body.entries).toHaveLength(1);
+      // Το `fromSource` περνά αυτούσιο (T35) — ο controller δεν το υπολογίζει,
+      // απλώς δεν το φιλτράρει έξω μαζί με τα άλλα γνωστά κλειδιά.
       expect(body.entries[0].changes[0]).toEqual({
         key: 'shadowMode',
         from: true,
         to: false,
+        fromSource: 'db',
       });
       expect(body.entries[0].changedBy).toBe('admin-api');
     });

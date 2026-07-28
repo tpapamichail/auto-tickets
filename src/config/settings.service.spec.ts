@@ -403,11 +403,13 @@ describe('SettingsService', () => {
         { expectedVersion: 2, changedBy: 'admin' },
       );
 
-      expect(repository.save).toHaveBeenCalledWith({
-        values: { pollPageSize: 12 },
-        expectedVersion: 2,
-        changedBy: 'admin',
-      });
+      expect(repository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          values: { pollPageSize: 12 },
+          expectedVersion: 2,
+          changedBy: 'admin',
+        }),
+      );
       expect(snapshot.pollPageSize).toBe(12);
       expect(snapshot.version).toBe(3);
       expect(snapshot.resolvedFrom.pollPageSize).toBe('db');
@@ -428,6 +430,76 @@ describe('SettingsService', () => {
 
       expect((await service.snapshot()).pollPageSize).toBe(7);
       expect(repository.load).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * T35, μέρος Α: το `SettingsService.update()` περνά την **επιλυμένη**
+     * κατάσταση πριν το γράψιμο (db → env → default) στο repository, ως
+     * `resolvedPrevious` — μόνο ο service ξέρει τι λέει το `.env`, το
+     * repository δεν πρέπει να μάθει (δες `settings.repository.ts`).
+     */
+    describe('resolvedPrevious περνά την επιλυμένη κατάσταση πριν το γράψιμο', () => {
+      function resolvedPreviousArg(): {
+        values: Record<string, unknown>;
+        resolvedFrom: Record<string, string>;
+      } {
+        const call = repository.save.mock.calls[0] as [
+          {
+            resolvedPrevious: {
+              values: Record<string, unknown>;
+              resolvedFrom: Record<string, string>;
+            };
+          },
+        ];
+        return call[0].resolvedPrevious;
+      }
+
+      it('τιμή που ήδη υπάρχει στη βάση → resolvedPrevious με fromSource db', async () => {
+        repository.load.mockResolvedValue(storedSettings({ pollPageSize: 7 }));
+        repository.save.mockResolvedValue(
+          storedSettings({ pollPageSize: 12 }, 2),
+        );
+
+        await service.update(
+          { pollPageSize: 12 },
+          { expectedVersion: 1, changedBy: 'admin' },
+        );
+
+        const resolvedPrevious = resolvedPreviousArg();
+        expect(resolvedPrevious.values.pollPageSize).toBe(7);
+        expect(resolvedPrevious.resolvedFrom.pollPageSize).toBe('db');
+      });
+
+      it('τιμή που ήρθε μόνο από το env → resolvedPrevious με fromSource env', async () => {
+        process.env.POLL_PAGE_SIZE = '11';
+        repository.save.mockResolvedValue(
+          storedSettings({ pollPageSize: 25 }, 1),
+        );
+
+        await service.update(
+          { pollPageSize: 25 },
+          { expectedVersion: 0, changedBy: 'admin' },
+        );
+
+        const resolvedPrevious = resolvedPreviousArg();
+        expect(resolvedPrevious.values.pollPageSize).toBe(11);
+        expect(resolvedPrevious.resolvedFrom.pollPageSize).toBe('env');
+      });
+
+      it('καμία τιμή πουθενά → resolvedPrevious με fromSource default', async () => {
+        repository.save.mockResolvedValue(
+          storedSettings({ pollPageSize: 25 }, 1),
+        );
+
+        await service.update(
+          { pollPageSize: 25 },
+          { expectedVersion: 0, changedBy: 'admin' },
+        );
+
+        const resolvedPrevious = resolvedPreviousArg();
+        expect(resolvedPrevious.values.pollPageSize).toBe(50);
+        expect(resolvedPrevious.resolvedFrom.pollPageSize).toBe('default');
+      });
     });
   });
 

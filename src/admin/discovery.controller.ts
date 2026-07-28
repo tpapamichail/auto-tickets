@@ -38,6 +38,19 @@ export interface MailFolderOption {
 export interface DeskOrganizationOption {
   readonly id: string;
   readonly name: string;
+  /**
+   * Έχει το token πρόσβαση σε αυτό το org; Τρεις τιμές, όχι δύο —
+   * «δεν έχει πρόσβαση» και «δεν απαντήσαμε» δεν είναι το ίδιο πράγμα
+   * (T35, ίδιο σκεπτικό με το «μπλοκάρει μόνο το βέβαιο όχι» του D19):
+   *
+   * - `true` — η φθηνή κλήση πέτυχε, το org δουλεύει.
+   * - `false` — **βέβαιο όχι**: το Desk απάντησε `403` (D14 — το production
+   *   org δεν είναι προσβάσιμο από το token του demo).
+   * - `null` — **άγνωστο**: καμία απάντηση (timeout, δίκτυο) ή απάντηση που
+   *   δεν είναι `403` (π.χ. `5xx`). Δεν σημαίνει «όχι» — σημαίνει «δεν
+   *   κρίθηκε». Το UI δείχνει άγνωστη προσβασιμότητα, όχι απενεργοποιημένο.
+   */
+  readonly accessible: boolean | null;
 }
 
 export interface DeskDepartmentOption {
@@ -72,6 +85,12 @@ interface CacheEntry {
  *    δεκάδες πεδία· εδώ φεύγουν μόνο τα τρία-τέσσερα του συμβολαίου, και τα
  *    μηνύματα σφάλματος χτίζονται από status/όνομα σφάλματος, ποτέ από το
  *    κείμενο του υποκείμενου σφάλματος (που μπορεί να κουβαλά URL ή κλειδί).
+ * 4. **Τα orgs επιστρέφονται όλα, με `accessible` (T35).** Ίδιο μοτίβο με τα
+ *    μοντέλα: ένα μη προσβάσιμο org (D14 — το production org δίνει `403` στο
+ *    token του demo) δεν φιλτράρεται έξω, δείχνεται απενεργοποιημένο με
+ *    εξήγηση. «Δεν έχει πρόσβαση» (`403`, βέβαιο) και «δεν απάντησε»
+ *    (timeout/δίκτυο, άγνωστο) είναι διαφορετικά πράγματα — `accessible` έχει
+ *    τρεις τιμές ακριβώς γι' αυτό.
  */
 @UseGuards(BearerGuard)
 @Controller('admin/discovery')
@@ -120,15 +139,52 @@ export class DiscoveryController {
     });
   }
 
+  /**
+   * Κάθε org παίρνει `accessible` (T35): μη προσβάσιμα orgs **δεν**
+   * φιλτράρονται έξω — ένα org που λείπει από τη λίστα διαβάζεται ως σφάλμα
+   * του συστήματος, ενώ ένα απενεργοποιημένο με εξήγηση λέει την αλήθεια
+   * (ίδιο μοτίβο με τα μοντέλα, D19/T31).
+   *
+   * Ο έλεγχος τρέχει **παράλληλα** για όλα τα orgs (`Promise.all`, όχι
+   * σειριακό `for`), και αποτυχία ενός ελέγχου δεν κάνει το endpoint `502` —
+   * μόνο αποτυχία του ίδιου του `listOrganizations()` το κάνει, γιατί αυτή
+   * είναι η μόνη κλήση που ρωτάει «ποιά orgs υπάρχουν» αντί για «λειτουργεί
+   * αυτό το org».
+   */
   @Get('desk/organizations')
   async organizations(): Promise<DeskOrganizationOption[]> {
     return this.cached('desk/organizations', async () => {
       const organizations = await this.desk.listOrganizations();
-      return organizations.map((organization) => ({
-        id: organization.id,
-        name: organization.name,
-      }));
+      return Promise.all(
+        organizations.map(async (organization) => ({
+          id: organization.id,
+          name: organization.name,
+          accessible: await this.checkOrganizationAccess(organization.id),
+        })),
+      );
     });
+  }
+
+  /**
+   * Η «φθηνή κλήση ανά org» του T35: `listDepartments(orgId)` πετυχαίνει μόνο
+   * αν το token έχει πρόσβαση στο org. Ποτέ δεν πετάει — η επιστρεφόμενη τιμή
+   * είναι πάντα μία από τις τρεις του `DeskOrganizationOption.accessible`.
+   */
+  private async checkOrganizationAccess(
+    orgId: string,
+  ): Promise<boolean | null> {
+    try {
+      await this.desk.listDepartments(orgId);
+      return true;
+    } catch (error) {
+      // Μόνο το βέβαιο 403 γίνεται `false`. Οτιδήποτε άλλο —timeout, δίκτυο,
+      // 5xx— δεν αποδεικνύει έλλειψη πρόσβασης, άρα μένει `null` (D19: το
+      // ίδιο σκεπτικό με «μπλοκάρει μόνο το βέβαιο όχι»).
+      if (error instanceof ZohoApiError && error.status === 403) {
+        return false;
+      }
+      return null;
+    }
   }
 
   /**

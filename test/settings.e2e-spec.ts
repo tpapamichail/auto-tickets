@@ -47,7 +47,12 @@ interface ErrorBody {
 interface HistoryBody {
   entries: {
     version: number;
-    changes: { key: string; from: unknown; to: unknown }[];
+    changes: {
+      key: string;
+      from: unknown;
+      to: unknown;
+      fromSource: string;
+    }[];
     changedAt: string;
     changedBy: string;
   }[];
@@ -398,6 +403,106 @@ describe('API ρυθμίσεων (e2e)', () => {
     });
   });
 
+  /**
+   * T35, μέρος Α: το `from` του ιστορικού είναι η **επιλυμένη** προηγούμενη
+   * τιμή (db → env → default), όχι απλώς η αποθηκευμένη — end-to-end πάνω σε
+   * αληθινή Mongo, με το `MAX_CONTENT_CHARS=4321` του env (T34-fixture) ως
+   * πηγή. Τρέχει **μετά** το προηγούμενο section, στο τρέχον version (2) —
+   * τα tests διαβάζουν το version δυναμικά αντί να το υποθέτουν.
+   */
+  describe('ιστορικό: from/fromSource (T35)', () => {
+    it('πρώτη αλλαγή ρύθμισης από env, με ρητά την ίδια τιμή → γράφεται, from/fromSource δείχνουν το env', async () => {
+      const before = await currentSettings();
+      expect(before.resolvedFrom.maxContentChars).toBe('env');
+      expect(before.values.maxContentChars).toBe(4321);
+
+      // Ο χρήστης θέτει ρητά την τιμή που ήδη δίνει το .env — «κλειδώνει»
+      // την τιμή στη βάση. Πρέπει να γραφεί, όχι να αγνοηθεί.
+      const response = await put({
+        values: { maxContentChars: 4321 },
+        expectedVersion: before.version,
+      }).expect(200);
+      const after = response.body as SettingsViewBody;
+
+      expect(after.version).toBe(before.version + 1);
+      expect(after.resolvedFrom.maxContentChars).toBe('db');
+
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const entry = history.entries.find((e) => e.version === after.version);
+      const change = entry?.changes.find((c) => c.key === 'maxContentChars');
+
+      expect(change).toEqual({
+        key: 'maxContentChars',
+        from: 4321,
+        to: 4321,
+        fromSource: 'env',
+      });
+    });
+
+    it('πρώτη αλλαγή ρύθμισης χωρίς τιμή πουθενά → fromSource: default, from = η τιμή του default', async () => {
+      const before = await currentSettings();
+      expect(before.resolvedFrom.pollPageSize).toBe('default');
+      // Δεν υπάρχει ούτε στη βάση ούτε στο env — 50 είναι το default του
+      // `settings.schema.ts`, όχι μια αποθηκευμένη τιμή.
+      expect(before.values.pollPageSize).toBe(50);
+
+      const response = await put({
+        values: { pollPageSize: 60 },
+        expectedVersion: before.version,
+      }).expect(200);
+      const after = response.body as SettingsViewBody;
+
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const entry = history.entries.find((e) => e.version === after.version);
+      const change = entry?.changes.find((c) => c.key === 'pollPageSize');
+
+      expect(change).toEqual({
+        key: 'pollPageSize',
+        from: 50,
+        to: 60,
+        fromSource: 'default',
+      });
+    });
+
+    it('αλλαγή ρύθμισης που ήδη υπάρχει στη βάση → fromSource: db, συμπεριφορά αμετάβλητη', async () => {
+      const before = await currentSettings();
+      // Το shadowMode γράφτηκε ήδη στο προηγούμενο section.
+      expect(before.resolvedFrom.shadowMode).toBe('db');
+      const previousValue = before.values.shadowMode;
+
+      const response = await put({
+        values: { shadowMode: !previousValue },
+        expectedVersion: before.version,
+      }).expect(200);
+      const after = response.body as SettingsViewBody;
+
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const entry = history.entries.find((e) => e.version === after.version);
+      const change = entry?.changes.find((c) => c.key === 'shadowMode');
+
+      expect(change).toEqual({
+        key: 'shadowMode',
+        from: previousValue,
+        to: !previousValue,
+        fromSource: 'db',
+      });
+    });
+
+    it('PUT με τιμή ίδια με την αποθηκευμένη → δεν γράφεται, το version μένει', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { shadowMode: before.values.shadowMode },
+        expectedVersion: before.version,
+      }).expect(200);
+
+      expect((response.body as SettingsViewBody).version).toBe(before.version);
+    });
+  });
+
   describe('discovery', () => {
     it('mail/accounts, mail/folders, desk/*, llm/models απαντούν λίστες', async () => {
       const accounts = await get('/admin/discovery/mail/accounts').expect(200);
@@ -416,7 +521,10 @@ describe('API ρυθμίσεων (e2e)', () => {
       expect(folders.body).toEqual([
         { id: 'F-inbox', path: '/Inbox', name: 'Inbox' },
       ]);
-      expect(organizations.body).toEqual([{ id: 'ORG-1', name: 'Pointer' }]);
+      // Το `listDepartments` mock πετυχαίνει για κάθε orgId — accessible: true.
+      expect(organizations.body).toEqual([
+        { id: 'ORG-1', name: 'Pointer', accessible: true },
+      ]);
       expect(departments.body).toEqual([
         { id: 'DEP-1', name: 'Support', isDefault: true },
       ]);

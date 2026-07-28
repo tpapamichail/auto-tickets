@@ -103,15 +103,27 @@ export class SettingsService {
    * Το cache ακυρώνεται **αμέσως**: ο χρήστης που πάτησε αποθήκευση πρέπει να
    * δει το αποτέλεσμα, όχι να περιμένει τη λήξη του TTL. Σε conflict δεν
    * αγγίζεται τίποτα — καμία εγγραφή δεν έγινε.
+   *
+   * Το τρέχον, **επιλυμένο** snapshot (db → env → default) περνά στο
+   * repository ως `resolvedPrevious` (T35) — μόνο για το `from`/`fromSource`
+   * του history entry, όχι για το ίδιο το γράψιμο. Διαβάζεται **πριν** το
+   * `save()`, ώστε να είναι η κατάσταση που ίσχυε πριν από αυτή ακριβώς την
+   * αλλαγή.
    */
   async update(
     values: Partial<Settings>,
     opts: { expectedVersion: number; changedBy: string },
   ): Promise<SettingsSnapshot> {
+    const previous = await this.snapshot();
+
     const stored = await this.repository.save({
       values,
       expectedVersion: opts.expectedVersion,
       changedBy: opts.changedBy,
+      resolvedPrevious: {
+        values: previous,
+        resolvedFrom: previous.resolvedFrom,
+      },
     });
 
     this.cached = null;

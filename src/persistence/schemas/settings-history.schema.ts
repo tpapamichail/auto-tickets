@@ -1,13 +1,35 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, SchemaTypes } from 'mongoose';
 
+import type { SettingSource } from '../../config/settings.types';
+
 export type SettingsHistoryDocument = SettingsHistory & Document;
 
-/** Μία μεταβολή πεδίου: μόνο ό,τι όντως άλλαξε, ποτέ ολόκληρο snapshot. */
+/**
+ * Μία μεταβολή πεδίου: μόνο ό,τι όντως άλλαξε, ποτέ ολόκληρο snapshot.
+ *
+ * Το `from` είναι η **επιλυμένη** προηγούμενη τιμή (db → env → default, D17),
+ * όχι απαραίτητα η αποθηκευμένη: όταν το κλειδί λείπει ακόμη από τη βάση
+ * (κάθε ρύθμιση περνά από αυτό ακριβώς μία φορά), δεν υπάρχει αποθηκευμένη
+ * τιμή να μπει, οπότε το `from` παίρνει ό,τι ίσχυε πραγματικά πριν το γράψιμο
+ * (το env ή το default). Το `fromSource` λέει από πού ήρθε — το UI δείχνει
+ * «50 (από .env) → 25» αντί για «→ 25» χωρίς αφετηρία (T35).
+ *
+ * Όταν το κλειδί **υπάρχει** ήδη στη βάση, η αποθηκευμένη τιμή είναι η
+ * επιλυμένη (η βάση κερδίζει, D17) — `from` είναι η αποθηκευμένη τιμή και
+ * `fromSource` είναι πάντα `'db'`.
+ *
+ * Προσοχή: αυτό αφορά **μόνο** τι γράφεται ως `from` εδώ. Η απόφαση «γράφεται
+ * ή όχι» παραμένει βασισμένη στην **αποθηκευμένη** τιμή, ποτέ στην επιλυμένη
+ * (δες `settings.repository.ts#diffChanges`) — αλλιώς ένα PUT που θέτει ρητά
+ * την τιμή που ήδη δίνει το `.env` δεν θα γραφόταν ποτέ, και ο χρήστης δεν θα
+ * μπορούσε να την κλειδώσει στη βάση.
+ */
 export interface SettingsChange {
   key: string;
   from: unknown;
   to: unknown;
+  fromSource: SettingSource;
 }
 
 /**

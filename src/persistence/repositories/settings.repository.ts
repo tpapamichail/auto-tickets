@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model } from 'mongoose';
 
+import type { SettingSource } from '../../config/settings.types';
 import {
   AppSettings,
   APP_SETTINGS_SINGLETON_ID,
@@ -22,11 +23,25 @@ export interface StoredSettings {
   updatedBy: string;
 }
 
+/**
+ * Η **επιλυμένη** κατάσταση πριν το γράψιμο (db → env → default, D17), όπως
+ * τη γνωρίζει μόνο ο `SettingsService` — το repository δεν ξέρει τι λέει το
+ * `.env`. Χρησιμοποιείται **αποκλειστικά** για το `from`/`fromSource` των
+ * κλειδιών που λείπουν ακόμη από τη βάση (T35). Δεν επηρεάζει ούτε το
+ * optimistic locking ούτε ποιά κλειδιά γράφονται.
+ */
+export interface ResolvedPreviousState {
+  readonly values: Record<string, unknown>;
+  readonly resolvedFrom: Record<string, SettingSource>;
+}
+
 export interface SaveSettingsInput {
   /** Partial — merge πάνω στις υπάρχουσες τιμές, ποτέ replace (D17). */
   values: Record<string, unknown>;
   expectedVersion: number;
   changedBy: string;
+  /** Δες `ResolvedPreviousState`. Το περνά ο `SettingsService.update()`. */
+  resolvedPrevious: ResolvedPreviousState;
 }
 
 export interface SettingsHistoryEntry {
@@ -107,18 +122,34 @@ function deepEqual(a: unknown, b: unknown): boolean {
  * Ποιά πεδία **όντως** άλλαξαν ανάμεσα στις τρέχουσες τιμές και σε αυτές που
  * έφτασαν στο `save`. Μόνο τα κλειδιά που στάλθηκαν εξετάζονται — αυτά που
  * λείπουν από το partial input δεν αγγίζονται, άρα δεν μπορούν να «άλλαξαν».
+ *
+ * **Η απόφαση «άλλαξε ή όχι» βασίζεται αποκλειστικά στην αποθηκευμένη τιμή**
+ * (`currentValues[key]`, `undefined` όταν το κλειδί λείπει από τη βάση) — δεν
+ * αγγίζεται από το `resolvedPrevious` (T35). Το `resolvedPrevious` χρωματίζει
+ * **μόνο** το `from`/`fromSource` που γράφεται στο history entry: όταν το
+ * κλειδί λείπει από τη βάση, το `from` γίνεται η επιλυμένη προηγούμενη τιμή
+ * (env ή default) αντί για `undefined` χωρίς αφετηρία.
  */
 function diffChanges(
   currentValues: Record<string, unknown>,
   incomingValues: Record<string, unknown>,
+  resolvedPrevious: ResolvedPreviousState,
 ): SettingsChange[] {
   const changes: SettingsChange[] = [];
   for (const key of Object.keys(incomingValues)) {
-    const from = currentValues[key];
+    const storedValue = currentValues[key];
     const to = incomingValues[key];
-    if (!deepEqual(from, to)) {
-      changes.push({ key, from, to });
+    if (deepEqual(storedValue, to)) {
+      continue;
     }
+
+    const hasStoredValue = Object.hasOwn(currentValues, key);
+    const from = hasStoredValue ? storedValue : resolvedPrevious.values[key];
+    const fromSource: SettingSource = hasStoredValue
+      ? 'db'
+      : (resolvedPrevious.resolvedFrom[key] ?? 'default');
+
+    changes.push({ key, from, to, fromSource });
   }
   return changes;
 }
@@ -200,7 +231,11 @@ export class SettingsRepository {
       );
     }
 
-    const changes = diffChanges(currentValues, input.values);
+    const changes = diffChanges(
+      currentValues,
+      input.values,
+      input.resolvedPrevious,
+    );
 
     // Ένα PUT που δεν αλλάζει τίποτα δεν είναι γεγονός: κανένα history
     // entry, το version μένει ίδιο.

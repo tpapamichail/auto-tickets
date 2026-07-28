@@ -63,7 +63,13 @@ export interface SettingsView {
 export interface SettingsHistoryView {
   readonly entries: readonly {
     readonly version: number;
-    readonly changes: readonly { key: string; from: unknown; to: unknown }[];
+    readonly changes: readonly {
+      key: string;
+      from: unknown;
+      to: unknown;
+      /** Από πού ήρθε το `from` — δες `SettingsChange` (T35). */
+      fromSource: SettingSource;
+    }[];
     readonly changedAt: Date;
     readonly changedBy: string;
   }[];

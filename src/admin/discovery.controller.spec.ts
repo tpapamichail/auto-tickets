@@ -152,12 +152,21 @@ describe('DiscoveryController', () => {
   });
 
   describe('GET /admin/discovery/desk', () => {
-    it('organizations → { id, name }', async () => {
+    it('organizations → { id, name, accessible }', async () => {
       const response = await get('/admin/discovery/desk/organizations').expect(
         200,
       );
 
-      expect(response.body).toEqual(ORGANIZATIONS);
+      // Το `listDepartments` mock πετυχαίνει για κάθε orgId — άρα και τα δύο
+      // orgs βγαίνουν accessible: true.
+      expect(response.body).toEqual(
+        ORGANIZATIONS.map((organization) => ({
+          ...organization,
+          accessible: true,
+        })),
+      );
+      expect(listDepartments).toHaveBeenCalledWith('660405058');
+      expect(listDepartments).toHaveBeenCalledWith('919565358');
     });
 
     it('departments → { id, name, isDefault }', async () => {
@@ -175,6 +184,157 @@ describe('DiscoveryController', () => {
       );
 
       expect(listDepartments).toHaveBeenCalledWith('919565358');
+    });
+  });
+
+  /**
+   * T35: «δεν έχει πρόσβαση» (`403`, βέβαιο) και «δεν απάντησε»
+   * (timeout/δίκτυο/`5xx`, άγνωστο) δεν είναι το ίδιο πράγμα — ίδιο σκεπτικό
+   * με το «μπλοκάρει μόνο το βέβαιο όχι» του D19.
+   */
+  describe('προσβασιμότητα των orgs (T35)', () => {
+    it('org με 403 → accessible: false, το endpoint γυρίζει 200', async () => {
+      listDepartments.mockImplementation((orgId: string) =>
+        orgId === '660405058'
+          ? Promise.reject(
+              new ZohoApiError({
+                service: 'DESK',
+                method: 'GET',
+                endpoint: '/api/v1/departments',
+                status: 403,
+                attempts: 1,
+              }),
+            )
+          : Promise.resolve(DEPARTMENTS),
+      );
+
+      const response = await get('/admin/discovery/desk/organizations').expect(
+        200,
+      );
+
+      expect(response.body).toEqual([
+        { id: '660405058', name: 'Pointer', accessible: false },
+        {
+          id: '919565358',
+          name: 'pointergr1774953979901',
+          accessible: true,
+        },
+      ]);
+    });
+
+    it('org που δεν απαντά (timeout/δίκτυο) → accessible: null, όχι false', async () => {
+      listDepartments.mockImplementation((orgId: string) =>
+        orgId === '660405058'
+          ? Promise.reject(
+              new ZohoApiError({
+                service: 'DESK',
+                method: 'GET',
+                endpoint: '/api/v1/departments',
+                status: null, // καμία απάντηση — δίκτυο/timeout
+                attempts: 3,
+              }),
+            )
+          : Promise.resolve(DEPARTMENTS),
+      );
+
+      const response = await get('/admin/discovery/desk/organizations').expect(
+        200,
+      );
+
+      expect(response.body).toEqual([
+        { id: '660405058', name: 'Pointer', accessible: null },
+        {
+          id: '919565358',
+          name: 'pointergr1774953979901',
+          accessible: true,
+        },
+      ]);
+    });
+
+    it('απάντηση εκτός 403 (π.χ. 500) → accessible: null, δεν δηλώνεται βέβαιο όχι', async () => {
+      listDepartments.mockImplementation((orgId: string) =>
+        orgId === '660405058'
+          ? Promise.reject(
+              new ZohoApiError({
+                service: 'DESK',
+                method: 'GET',
+                endpoint: '/api/v1/departments',
+                status: 500,
+                attempts: 2,
+              }),
+            )
+          : Promise.resolve(DEPARTMENTS),
+      );
+
+      const response = await get('/admin/discovery/desk/organizations').expect(
+        200,
+      );
+
+      expect(
+        (response.body as { id: string; accessible: boolean | null }[]).find(
+          (organization) => organization.id === '660405058',
+        )?.accessible,
+      ).toBeNull();
+    });
+
+    it('αποτυχία του listOrganizations() παραμένει 502, όχι ο έλεγχος ανά org', async () => {
+      listOrganizations.mockRejectedValue(new Error('boom'));
+
+      await get('/admin/discovery/desk/organizations').expect(502);
+
+      expect(listDepartments).not.toHaveBeenCalled();
+    });
+
+    it('ελέγχει την προσβασιμότητα παράλληλα, όχι σειριακά', async () => {
+      let releaseFirst: () => void = () => {};
+      let releaseSecond: () => void = () => {};
+      listDepartments
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseFirst = () => resolve(DEPARTMENTS);
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseSecond = () => resolve(DEPARTMENTS);
+            }),
+        );
+
+      // `.end()` στέλνει το αίτημα **αμέσως** — σε αντίθεση με το thenable
+      // `Test` του supertest, που δεν ξεκινά το request μέχρι να γίνει
+      // `await`/`.then()` πάνω του (επιβεβαιωμένο εμπειρικά).
+      const responded = new Promise<{ status: number }>((resolve, reject) => {
+        get('/admin/discovery/desk/organizations').end((err, res) => {
+          if (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          } else {
+            resolve(res);
+          }
+        });
+      });
+
+      // Δώσε χρόνο στο event loop ώστε να τρέξει η σύγχρονη αρχή και των
+      // δύο κλήσεων — με ανώτατο όριο, ώστε ένας σειριακός έλεγχος (`for` με
+      // `await`) να αποτύχει καθαρά αντί να κρεμάσει το test.
+      await new Promise<void>((resolve) => {
+        let attempts = 0;
+        const check = (): void => {
+          attempts += 1;
+          if (listDepartments.mock.calls.length >= 2 || attempts > 40) {
+            resolve();
+            return;
+          }
+          setTimeout(check, 5);
+        };
+        check();
+      });
+      expect(listDepartments).toHaveBeenCalledTimes(2);
+
+      releaseFirst();
+      releaseSecond();
+      expect((await responded).status).toBe(200);
     });
   });
 

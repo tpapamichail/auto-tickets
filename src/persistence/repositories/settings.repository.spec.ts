@@ -16,8 +16,22 @@ import {
   SettingsHistory,
   SettingsHistoryDocument,
 } from '../schemas/settings-history.schema';
-import { SettingsRepository } from './settings.repository';
+import {
+  ResolvedPreviousState,
+  SettingsRepository,
+} from './settings.repository';
 import { SettingsVersionConflictError } from '../../common/errors/domain-errors';
+
+/**
+ * Κενή επιλυμένη προηγούμενη κατάσταση — για τα tests που δεν αφορούν το
+ * `from`/`fromSource` του T35, μόνο τη μηχανική του `save()`. Χωρίς καμία
+ * πληροφορία, το `diffChanges` πέφτει στο `'default'` για κλειδιά που
+ * λείπουν από τη βάση (δες τα αφιερωμένα tests πιο κάτω για τις άλλες πηγές).
+ */
+const NO_RESOLVED_PREVIOUS: ResolvedPreviousState = {
+  values: {},
+  resolvedFrom: {},
+};
 
 // MongoMemoryReplSet (όχι MongoMemoryServer) — το save() γράφει με
 // transaction, και οι multi-document transactions της Mongo δεν δουλεύουν σε
@@ -75,6 +89,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       const loaded = await repository.load();
@@ -91,6 +106,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: false, maxContentChars: 6000 },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       expect(result.version).toBe(1);
@@ -109,6 +125,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
           values: { shadowMode: true },
           expectedVersion: 3,
           changedBy: 'admin@example.com',
+          resolvedPrevious: NO_RESOLVED_PREVIOUS,
         }),
       ).rejects.toThrow(SettingsVersionConflictError);
     });
@@ -118,6 +135,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       await expect(
@@ -125,6 +143,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
           values: { shadowMode: false },
           expectedVersion: 0, // ξεπερασμένο — το τρέχον version είναι ήδη 1
           changedBy: 'other@example.com',
+          resolvedPrevious: NO_RESOLVED_PREVIOUS,
         }),
       ).rejects.toThrow(SettingsVersionConflictError);
     });
@@ -134,12 +153,14 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true, maxContentChars: 6000 },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       const second = await repository.save({
         values: { shadowMode: false },
         expectedVersion: first.version,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       expect(second.values).toEqual({
@@ -154,12 +175,14 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true, blockedDomains: ['spam.com'] },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       const second = await repository.save({
         values: { shadowMode: true, blockedDomains: ['spam.com'] },
         expectedVersion: first.version,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       expect(second.version).toBe(first.version);
@@ -173,6 +196,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { blockedDomains: ['a.com', 'b.com'] },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       // Νέα αναφορά πίνακα, ίδιο περιεχόμενο, ίδια σειρά.
@@ -180,6 +204,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { blockedDomains: ['a.com', 'b.com'] },
         expectedVersion: first.version,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       expect(second.version).toBe(first.version);
@@ -192,18 +217,25 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { blockedDomains: ['a.com'] },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       await repository.save({
         values: { blockedDomains: ['a.com', 'b.com'] },
         expectedVersion: first.version,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       const entries = await historyModel.find().sort({ version: 1 }).lean();
       expect(entries).toHaveLength(2);
       expect(entries[1]?.changes).toEqual([
-        { key: 'blockedDomains', from: ['a.com'], to: ['a.com', 'b.com'] },
+        {
+          key: 'blockedDomains',
+          from: ['a.com'],
+          to: ['a.com', 'b.com'],
+          fromSource: 'db',
+        },
       ]);
     });
   });
@@ -214,12 +246,14 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true, maxContentChars: 6000 },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       await repository.save({
         values: { shadowMode: false, maxContentChars: 6000 }, // maxContentChars ίδιο
         expectedVersion: first.version,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       const entries = await historyModel.find().sort({ version: 1 }).lean();
@@ -228,14 +262,24 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
       expect(entries[0]?.version).toBe(1);
       expect(entries[0]?.changes).toEqual(
         expect.arrayContaining([
-          { key: 'shadowMode', from: undefined, to: true },
-          { key: 'maxContentChars', from: undefined, to: 6000 },
+          {
+            key: 'shadowMode',
+            from: undefined,
+            to: true,
+            fromSource: 'default',
+          },
+          {
+            key: 'maxContentChars',
+            from: undefined,
+            to: 6000,
+            fromSource: 'default',
+          },
         ]),
       );
 
       expect(entries[1]?.version).toBe(2);
       expect(entries[1]?.changes).toEqual([
-        { key: 'shadowMode', from: true, to: false },
+        { key: 'shadowMode', from: true, to: false, fromSource: 'db' },
       ]);
       expect(entries[1]?.changedBy).toBe('admin@example.com');
       expect(entries[1]?.changedAt).toBeInstanceOf(Date);
@@ -261,6 +305,119 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
     });
   });
 
+  /**
+   * T35, μέρος Α: το `from` του history entry είναι η **επιλυμένη**
+   * προηγούμενη τιμή (db → env → default), όχι απλώς η αποθηκευμένη — αλλιώς
+   * η πρώτη αλλαγή κάθε ρύθμισης δείχνει «→ 25» χωρίς αφετηρία. Η **απόφαση
+   * εγγραφής** παραμένει βασισμένη αποκλειστικά στην αποθηκευμένη τιμή.
+   */
+  describe('from/fromSource του history entry (T35)', () => {
+    it('πρώτη αλλαγή ρύθμισης που έρχεται από env → from = η τιμή του env, fromSource: env', async () => {
+      await repository.save({
+        values: { pollPageSize: 25 },
+        expectedVersion: 0,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: {
+          values: { pollPageSize: 50 },
+          resolvedFrom: { pollPageSize: 'env' },
+        },
+      });
+
+      const entries = await historyModel.find().lean();
+      expect(entries[0]?.changes).toEqual([
+        { key: 'pollPageSize', from: 50, to: 25, fromSource: 'env' },
+      ]);
+    });
+
+    it('πρώτη αλλαγή ρύθμισης χωρίς τιμή πουθενά → fromSource: default', async () => {
+      await repository.save({
+        values: { pollPageSize: 25 },
+        expectedVersion: 0,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: {
+          values: { pollPageSize: undefined },
+          resolvedFrom: { pollPageSize: 'default' },
+        },
+      });
+
+      const entries = await historyModel.find().lean();
+      expect(entries[0]?.changes).toEqual([
+        { key: 'pollPageSize', from: undefined, to: 25, fromSource: 'default' },
+      ]);
+    });
+
+    it('αλλαγή ρύθμισης που ήδη υπάρχει στη βάση → fromSource: db, συμπεριφορά αμετάβλητη', async () => {
+      const first = await repository.save({
+        values: { pollPageSize: 30 },
+        expectedVersion: 0,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: {
+          values: { pollPageSize: 50 },
+          resolvedFrom: { pollPageSize: 'env' },
+        },
+      });
+
+      // Δεύτερη αλλαγή: το κλειδί υπάρχει πλέον στη βάση. Το resolvedPrevious
+      // εδώ κουβαλάει σκόπιμα διαφορετική (λάθος) τιμή — αν χρησιμοποιούνταν,
+      // το test θα το έπιανε.
+      await repository.save({
+        values: { pollPageSize: 40 },
+        expectedVersion: first.version,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: {
+          values: { pollPageSize: 999 },
+          resolvedFrom: { pollPageSize: 'env' },
+        },
+      });
+
+      const entries = await historyModel.find().sort({ version: 1 }).lean();
+      expect(entries[1]?.changes).toEqual([
+        { key: 'pollPageSize', from: 30, to: 40, fromSource: 'db' },
+      ]);
+    });
+
+    it('PUT με τιμή ίδια με του env, σε κενή βάση → γράφεται, το version αυξάνεται', async () => {
+      const result = await repository.save({
+        values: { pollPageSize: 50 },
+        expectedVersion: 0,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: {
+          values: { pollPageSize: 50 },
+          resolvedFrom: { pollPageSize: 'env' },
+        },
+      });
+
+      // Ο χρήστης «κλείδωσε» ρητά την τιμή του env στη βάση.
+      expect(result.version).toBe(1);
+      expect(result.values).toEqual({ pollPageSize: 50 });
+
+      const entries = await historyModel.find().lean();
+      expect(entries[0]?.changes).toEqual([
+        { key: 'pollPageSize', from: 50, to: 50, fromSource: 'env' },
+      ]);
+    });
+
+    it('PUT με τιμή ίδια με την αποθηκευμένη → δεν γράφεται, το version μένει', async () => {
+      const first = await repository.save({
+        values: { pollPageSize: 30 },
+        expectedVersion: 0,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
+      });
+
+      const second = await repository.save({
+        values: { pollPageSize: 30 },
+        expectedVersion: first.version,
+        changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
+      });
+
+      expect(second.version).toBe(first.version);
+      const historyCount = await historyModel.countDocuments();
+      expect(historyCount).toBe(1);
+    });
+  });
+
   describe('history', () => {
     it('επιστρέφει τις εγγραφές πιο πρόσφατες πρώτα, μέχρι το limit', async () => {
       let version = 0;
@@ -269,6 +426,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
           values: { maxContentChars: value },
           expectedVersion: version,
           changedBy: 'admin@example.com',
+          resolvedPrevious: NO_RESOLVED_PREVIOUS,
         });
         version = result.version;
       }
@@ -293,6 +451,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       // Το settings_history entry (πρώτο γράψιμο) θα προλάβει να εκτελεστεί
@@ -314,6 +473,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
           values: { shadowMode: false },
           expectedVersion: first.version,
           changedBy: 'admin@example.com',
+          resolvedPrevious: NO_RESOLVED_PREVIOUS,
         }),
       ).rejects.toThrow(failure);
 
@@ -336,6 +496,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         values: { shadowMode: true },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
+        resolvedPrevious: NO_RESOLVED_PREVIOUS,
       });
 
       // Το «stale» snapshot που θα δει ο precheck του save (προσομοιώνει
@@ -356,7 +517,9 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
       // app_settings στο νέο version.
       await historyModel.create({
         version: first.version + 1,
-        changes: [{ key: 'shadowMode', from: true, to: false }],
+        changes: [
+          { key: 'shadowMode', from: true, to: false, fromSource: 'db' },
+        ],
         changedAt: new Date(),
         changedBy: 'other-writer',
       });
@@ -384,6 +547,7 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
           values: { shadowMode: false },
           expectedVersion: first.version,
           changedBy: 'admin@example.com',
+          resolvedPrevious: NO_RESOLVED_PREVIOUS,
         });
       } catch (error) {
         caught = error;
