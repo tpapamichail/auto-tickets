@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { readSettingsFromEnv } from './settings.schema';
+import { ENV_TO_SETTING } from './settings.schema';
 
 /**
  * **Μόνο οι bootstrap μεταβλητές** (D17): ό,τι χρειάζεται για να σηκωθεί η
@@ -111,8 +111,29 @@ export type BootstrapEnv = z.infer<typeof envSchema>;
  * Ό,τι βλέπει το `AppConfigService` — **μόνο** bootstrap (D17). Οι
  * λειτουργικές ρυθμίσεις δεν περνούν από εδώ: τις διαβάζει ο `SettingsService`
  * κατευθείαν από το περιβάλλον, ως τελευταίο fallback μετά τη Mongo.
+ *
+ * Ο **τύπος** αυτός δεν αλλάζει με το T34: παραμένει μόνο bootstrap, ώστε ο
+ * `AppConfigService` να μην αποκτά πρόσβαση σε λειτουργικές ρυθμίσεις μέσω
+ * του `ConfigService<EnvConfig, true>`. Το πραγματικό αντικείμενο που
+ * επιστρέφει το `validateEnv` **έχει επιπλέον** τα raw strings των
+ * λειτουργικών (βλ. `validateEnv` πιο κάτω) — αυτό αφορά μόνο τη μεταφορά
+ * τους μέσω `process.env`, όχι το typed API.
  */
 export type EnvConfig = BootstrapEnv;
+
+/**
+ * Ό,τι επιστρέφει πραγματικά το `validateEnv` (T34): οι bootstrap,
+ * τυποποιημένες, **και** όποιες λειτουργικές μεταβλητές υπήρχαν στο input,
+ * ως raw strings. Ξεχωριστός τύπος από το `EnvConfig` που βλέπει το
+ * `AppConfigService` — αυτό δεν είναι το typed API κανενός service, είναι
+ * απλώς το σχήμα του αντικειμένου που περνά στο `process.env`
+ * (`assignVariablesToProcess`).
+ *
+ * Το index signature είναι `unknown`, όχι `string`: τα bootstrap πεδία του
+ * `EnvConfig` έχουν ήδη δικό τους, ακριβή τύπο (`number`, `boolean`, …) και
+ * πρέπει να συνυπάρχουν με τα raw strings των λειτουργικών χωρίς σύγκρουση.
+ */
+export type ValidatedEnv = EnvConfig & Record<string, unknown>;
 
 /**
  * Μετατρέπει κενά strings ('') σε undefined ώστε προαιρετικές/με-default
@@ -147,47 +168,73 @@ function formatProblems(problems: EnvProblem[]): string {
 }
 
 /**
+ * Επιλέγει από το (ήδη καθαρισμένο) input μόνο ό,τι αντιστοιχεί σε
+ * λειτουργική ρύθμιση (`ENV_TO_SETTING`, T26), **αυτούσιο** — καμία
+ * επικύρωση, καμία μετατροπή τύπου. Λείπουσα μεταβλητή δεν εμφανίζεται καν
+ * ως κλειδί (T34): ένα `undefined` ή κενό string θα σκέπαζε το default που
+ * υπολογίζει ο `SettingsService`.
+ */
+function operationalRawFromEnv(
+  cleaned: Record<string, string | undefined>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const envName of Object.keys(ENV_TO_SETTING)) {
+    const value = cleaned[envName];
+    if (value === undefined) continue;
+    result[envName] = value;
+  }
+  return result;
+}
+
+/**
  * Validate-on-boot entrypoint — περνιέται ως `validate` στο
- * `ConfigModule.forRoot()`. Αν σκάσει, το Nest crash-άρει στο bootstrap.
- * Το μήνυμα σφάλματος απαριθμεί ΟΛΑ τα λάθη ταυτόχρονα, όχι μόνο το πρώτο.
+ * `ConfigModule.forRoot()`. Το `@nestjs/config` αναθέτει στο `process.env`
+ * **μόνο** ό,τι επιστρέφει αυτή η συνάρτηση (`assignVariablesToProcess`) — γι'
+ * αυτό ο ρόλος της είναι διπλός (T34):
  *
- * Οι λειτουργικές ρυθμίσεις **δεν** επιστρέφονται (τις σερβίρει ο
- * `SettingsService` από τη Mongo με fallback στο env) και **δεν απαιτούνται**
- * πια στο boot (D18): η εφαρμογή σηκώνεται αρύθμιστη, το `/health/ready`
- * απαντά 503 με τη λίστα των ελλείψεων και ο `ReadinessService` κρατά poller
- * και worker σε παύση μέχρι να συμπληρωθούν. Ένα deployment χωρίς folder id
- * δεν πρέπει να εμποδίζει την ίδια την εφαρμογή που θα το όριζε να σηκωθεί.
+ * 1. **Επικυρώνει** τις bootstrap μεταβλητές. Αν σκάσει, το Nest crash-άρει
+ *    στο bootstrap. Το μήνυμα σφάλματος απαριθμεί ΟΛΑ τα λάθη ταυτόχρονα,
+ *    όχι μόνο το πρώτο.
+ * 2. **Προωθεί** τις λειτουργικές μεταβλητές αυτούσιες (raw strings, χωρίς
+ *    zod) — δεν τις επικυρώνει, μόνο τις μεταφέρει. Χωρίς αυτό, μια τιμή που
+ *    ζει σε αρχείο `.env` (δηλαδή κάθε τοπικό περιβάλλον) δεν φτάνει ποτέ στο
+ *    `process.env`, άρα ούτε στον `SettingsService.readEnv()` — μόνο οι
+ *    πραγματικές μεταβλητές περιβάλλοντος (Docker/K8s, `export`) θα δούλευαν.
  *
- * Ό,τι **υπάρχει** στο env εξακολουθεί να επικυρώνεται εδώ: μια λειτουργική
- * μεταβλητή με άκυρη τιμή (`POLL_PAGE_SIZE=abc`) είναι λάθος αρχείου, όχι
- * ελλιπής ρύθμιση, και δεν εκφράζεται ως `ReadinessProblem`.
+ * Οι λειτουργικές ρυθμίσεις **δεν** επικυρώνονται εδώ, σκόπιμα:
+ *
+ * - **D18**: άκυρη λειτουργική τιμή πρέπει να δίνει warn + default, όχι να
+ *   ρίχνει το boot. Αυτό το κάνει ήδη σωστά ο `SettingsService.readEnv()` —
+ *   δύο σημεία επικύρωσης θα σήμαιναν δύο διαφορετικές συμπεριφορές για το
+ *   ίδιο λάθος.
+ * - **Μία πηγή αλήθειας**: το `settings.schema.ts` είναι ο ορισμός των
+ *   λειτουργικών (T26)· το `env.schema.ts` δεν ξαναδηλώνει τους κανόνες τους.
+ *
+ * Και δεν **απαιτούνται** πια στο boot (D18): η εφαρμογή σηκώνεται αρύθμιστη,
+ * το `/health/ready` απαντά 503 με τη λίστα των ελλείψεων και ο
+ * `ReadinessService` κρατά poller και worker σε παύση μέχρι να συμπληρωθούν.
+ * Ένα deployment χωρίς folder id δεν πρέπει να εμποδίζει την ίδια την
+ * εφαρμογή που θα το όριζε να σηκωθεί.
+ *
+ * Ο διαχωρισμός του D17 παραμένει άθικτος σε επίπεδο **API**: το
+ * `AppConfigService` δεν αποκτά νέους getters — το `process.env` είναι απλώς
+ * ο δίαυλος μεταφοράς.
  */
 export function validateEnv(
   raw: Record<string, string | undefined>,
-): EnvConfig {
+): ValidatedEnv {
   const cleaned = blankToUndefined(raw);
   const bootstrap = envSchema.safeParse(cleaned);
-  const fromEnv = readSettingsFromEnv(cleaned);
 
-  const problems: EnvProblem[] = [];
   if (!bootstrap.success) {
-    problems.push(
-      ...bootstrap.error.issues.map((issue) => ({
-        path: issue.path.join('.') || '(root)',
-        message: issue.message,
-      })),
-    );
-  }
-  problems.push(
-    ...fromEnv.issues.map((issue) => ({
-      path: issue.env,
+    const problems: EnvProblem[] = bootstrap.error.issues.map((issue) => ({
+      path: issue.path.join('.') || '(root)',
       message: issue.message,
-    })),
-  );
-
-  if (!bootstrap.success || problems.length > 0) {
+    }));
     throw new Error(formatProblems(problems));
   }
 
-  return bootstrap.data;
+  const operationalRaw = operationalRawFromEnv(cleaned);
+
+  return { ...bootstrap.data, ...operationalRaw };
 }

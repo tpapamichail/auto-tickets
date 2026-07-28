@@ -5,9 +5,28 @@ import type {
   SettingsRepository,
   StoredSettings,
 } from '../persistence/repositories/settings.repository';
+import { validateEnv } from './env.schema';
 import { ENV_TO_SETTING, REQUIRED_SETTINGS } from './settings.schema';
 import { SETTINGS_CACHE_TTL_MS, SettingsService } from './settings.service';
 import { isConfigured } from './settings.types';
+
+/**
+ * Το ελάχιστο env που χρειάζεται το `validateEnv` για να περάσει τα
+ * bootstrap — σαν να ήρθε από αρχείο `.env`, όχι από πραγματική μεταβλητή
+ * περιβάλλοντος (T34). Οι λειτουργικές τιμές μπαίνουν ξεχωριστά σε κάθε test.
+ */
+function bootstrapEnv(): Record<string, string> {
+  return {
+    MONGO_URI: 'mongodb://localhost:27017/zoho-triage-test',
+    ZOHO_CLIENT_ID: 'client-id',
+    ZOHO_CLIENT_SECRET: 'client-secret',
+    ZOHO_MAIL_REFRESH_TOKEN: 'mail-refresh-token',
+    ZOHO_DESK_REFRESH_TOKEN: 'desk-refresh-token',
+    TOKEN_ENCRYPTION_KEY: 'a'.repeat(64),
+    OPENROUTER_API_KEY: 'sk-or-key',
+    ADMIN_BEARER_TOKEN: 'a'.repeat(24),
+  };
+}
 
 /**
  * Οι τιμές που καθιστούν ένα snapshot πλήρες (`isConfigured`). Γράφονται μία
@@ -176,6 +195,71 @@ describe('SettingsService', () => {
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining('POLL_PAGE_SIZE'),
       );
+    });
+
+    /**
+     * T34: η κάλυψη του crash που είχε το `validateEnv` για `SHADOW_MODE=yes`
+     * μετακινείται εδώ (D18) — το `env.schema.spec.ts` πλέον ελέγχει μόνο ότι
+     * η τιμή περνά αυτούσια. Η σωστή, τελική συμπεριφορά — warn + default,
+     * χωρίς exception — ελέγχεται εδώ, στον καταναλωτή.
+     */
+    it('πέφτει στο default με warn όταν το SHADOW_MODE έχει άκυρη τιμή, χωρίς exception', async () => {
+      process.env.SHADOW_MODE = 'yes';
+
+      const snapshot = await service.snapshot();
+
+      expect(snapshot.shadowMode).toBe(true);
+      expect(snapshot.resolvedFrom.shadowMode).toBe('default');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('SHADOW_MODE'));
+    });
+
+    /**
+     * Το test ολοκλήρωσης του T34 — η απόδειξη ότι η αλυσίδα Mongo → env →
+     * default του D17 λειτουργεί από άκρη σε άκρη, **και με τιμές που ήρθαν
+     * από αρχείο `.env`**, όχι μόνο με πραγματικές μεταβλητές περιβάλλοντος.
+     *
+     * Αναπαράγει ό,τι κάνει το `@nestjs/config` στο boot: περνά το raw env
+     * (σαν να ήρθε από αρχείο) από το `validateEnv`, και μετά αναθέτει το
+     * αποτέλεσμα στο `process.env` — ακριβώς όπως το `assignVariablesToProcess`.
+     * Καμία εγγραφή στη Mongo. Πριν τη διόρθωση του T34 αυτό απέτυχε: το
+     * `validateEnv` επέστρεφε μόνο τις bootstrap μεταβλητές, οπότε
+     * `ZOHO_MAIL_ACCOUNT_ID`/`POLL_PAGE_SIZE` δεν έφταναν ποτέ στο
+     * `process.env` και ο `SettingsService` έπεφτε σιωπηλά στο default.
+     */
+    it('τιμή που ήρθε μόνο από αρχείο .env φτάνει στον SettingsService μέσω process.env, με resolvedFrom "env"', async () => {
+      const fileEnv = {
+        ...bootstrapEnv(),
+        ZOHO_MAIL_ACCOUNT_ID: 'account-from-dotenv-file',
+        POLL_PAGE_SIZE: '77',
+      };
+
+      const validated = validateEnv(fileEnv);
+      const touchedKeys = Object.keys(validated);
+      const previousValues: Record<string, string | undefined> = {};
+      for (const key of touchedKeys) {
+        previousValues[key] = process.env[key];
+      }
+
+      try {
+        // Ό,τι κάνει το @nestjs/config μετά το validate: assignVariablesToProcess.
+        Object.assign(process.env, validated);
+
+        const snapshot = await service.snapshot();
+
+        expect(snapshot.zohoMailAccountId).toBe('account-from-dotenv-file');
+        expect(snapshot.resolvedFrom.zohoMailAccountId).toBe('env');
+        expect(snapshot.pollPageSize).toBe(77);
+        expect(snapshot.resolvedFrom.pollPageSize).toBe('env');
+      } finally {
+        for (const key of touchedKeys) {
+          const previous = previousValues[key];
+          if (previous === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = previous;
+          }
+        }
+      }
     });
 
     it('επιστρέφει το version της βάσης, ή 0 όταν δεν έχει γραφτεί τίποτα', async () => {
