@@ -56,6 +56,7 @@ export const ACT_WARNINGS = [
   'THREAD_MAP_WRITE_FAILED',
   'FOLDER_NOT_CONFIGURED',
   'MOVE_FAILED',
+  'TAG_ASSOCIATE_FAILED',
 ] as const;
 
 export type ActWarning = (typeof ACT_WARNINGS)[number];
@@ -209,7 +210,6 @@ export class ActStage {
       description: buildDescription(ctx, classification),
       // D13 — το enum ταιριάζει ήδη με το picklist· καμία μετάφραση.
       priority: classification.priority,
-      tags: buildTags(ctx.summary, classification),
     });
 
     this.log(
@@ -217,7 +217,13 @@ export class ActStage {
       `δημιουργήθηκε ticket deskTicketId=${ticket.id} contactId=${contactId}`,
     );
 
-    const warnings = await this.rememberThread(ctx, ticket.id, contactId);
+    const tagWarnings = await this.associateTags(
+      ctx,
+      ticket.id,
+      buildTags(ctx.summary, classification),
+    );
+    const threadWarnings = await this.rememberThread(ctx, ticket.id, contactId);
+    const warnings = [...tagWarnings, ...threadWarnings];
 
     return {
       executed: true,
@@ -225,6 +231,30 @@ export class ActStage {
       contactId,
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  }
+
+  /**
+   * Η ανάθεση tags γίνεται με **δεύτερη κλήση**, μετά τη δημιουργία του
+   * ticket (το `POST /api/v1/tickets` δεν δέχεται `tags` — 422, επιβεβαιωμένο
+   * ζωντανά) — και δεν επιτρέπεται να την ακυρώσει: το ticket υπάρχει ήδη.
+   * Ίδιο pattern με το {@link rememberThread}: χαμένο tag είναι ανεκτό false
+   * negative, χαμένο ticket όχι.
+   */
+  private async associateTags(
+    ctx: PipelineContext,
+    deskTicketId: string,
+    tags: readonly string[],
+  ): Promise<ActWarning[]> {
+    try {
+      await this.desk.associateTags(deskTicketId, tags);
+      return [];
+    } catch (error) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Η ανάθεση tags απέτυχε ` +
+          `(${describe(error)}) — το ticket ${deskTicketId} υπάρχει ήδη, τα tags λείπουν.`,
+      );
+      return ['TAG_ASSOCIATE_FAILED'];
+    }
   }
 
   /** Βρες ή δημιούργησε — η απόφαση ανήκει εδώ, όχι στον client (T10). */

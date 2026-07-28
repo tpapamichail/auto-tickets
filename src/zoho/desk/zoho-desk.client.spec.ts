@@ -202,7 +202,6 @@ describe('ZohoDeskClient — createTicket', () => {
     subject: 'Πρόβλημα σύνδεσης email',
     description: 'Ο πελάτης δεν μπορεί να συνδεθεί στο webmail.',
     priority: 'High' as const,
-    tags: ['email', 'urgent'],
   };
 
   it('δημιουργεί ticket και επιστρέφει το αποτέλεσμα', async () => {
@@ -224,7 +223,7 @@ describe('ZohoDeskClient — createTicket', () => {
     });
   });
 
-  it('το payload ΔΕΝ περιέχει το κλειδί category (D4 — η κατηγορία είναι tag, όχι πεδίο)', async () => {
+  it('το payload ΔΕΝ περιέχει τα κλειδιά category/tags — το Desk απαντά 422 UNPROCESSABLE_ENTITY στο tags (επιβεβαιωμένο ζωντανά)', async () => {
     let capturedBody: Record<string, unknown> | undefined;
     nock(DESK_HOST)
       .post('/api/v1/tickets', (body: Record<string, unknown>) => {
@@ -240,13 +239,15 @@ describe('ZohoDeskClient — createTicket', () => {
     expect(Object.prototype.hasOwnProperty.call(capturedBody, 'category')).toBe(
       false,
     );
+    expect(Object.prototype.hasOwnProperty.call(capturedBody, 'tags')).toBe(
+      false,
+    );
     expect(capturedBody).toEqual({
       departmentId: input.departmentId,
       contactId: input.contactId,
       subject: input.subject,
       description: input.description,
       priority: input.priority,
-      tags: input.tags,
     });
   });
 
@@ -263,6 +264,60 @@ describe('ZohoDeskClient — createTicket', () => {
     await client.createTicket({ ...input, priority: 'Medium' });
 
     expect(capturedBody?.priority).toBe('Medium');
+  });
+});
+
+describe('ZohoDeskClient — associateTags', () => {
+  const TICKET_ID = '1320663000009876543';
+
+  it('στέλνει POST /api/v1/tickets/{id}/associateTag με σχήμα {tags: [...]} — επιβεβαιωμένο ζωντανά', async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    let sawOrgHeader = false;
+    nock(DESK_HOST)
+      .post(
+        `/api/v1/tickets/${TICKET_ID}/associateTag`,
+        (body: Record<string, unknown>) => {
+          capturedBody = body;
+          return true;
+        },
+      )
+      .reply(function reply() {
+        sawOrgHeader = this.req.headers['orgid'] === ORG_ID;
+        return [
+          200,
+          {
+            data: [
+              { name: 'billing', tagType: 'MANUAL', id: '1320663000080330001' },
+              {
+                name: 'contains-credentials',
+                tagType: 'MANUAL',
+                id: '1320663000080330002',
+              },
+            ],
+          },
+        ];
+      });
+
+    const { client } = createHarness();
+
+    await expect(
+      client.associateTags(TICKET_ID, ['billing', 'contains-credentials']),
+    ).resolves.toBeUndefined();
+
+    expect(sawOrgHeader).toBe(true);
+    expect(capturedBody).toEqual({ tags: ['billing', 'contains-credentials'] });
+  });
+
+  it('πετά ZohoApiError όταν το associateTag αποτυγχάνει', async () => {
+    nock(DESK_HOST)
+      .post(`/api/v1/tickets/${TICKET_ID}/associateTag`)
+      .reply(400, { message: 'invalid tag' });
+
+    const { client } = createHarness();
+
+    await expect(
+      client.associateTags(TICKET_ID, ['billing']),
+    ).rejects.toBeInstanceOf(ZohoApiError);
   });
 });
 

@@ -65,6 +65,24 @@ export class ZohoDeskClient {
     });
   }
 
+  /**
+   * Δεύτερη κλήση, μετά τη δημιουργία ticket — το `POST /api/v1/tickets`
+   * δεν δέχεται `tags` (422 `UNPROCESSABLE_ENTITY`, επιβεβαιωμένο ζωντανά).
+   * Σχήμα payload/response επιβεβαιωμένα ζωντανά πάνω σε υπάρχον ticket:
+   * request `{ "tags": [...] }`, response `{ "data": [{ "name", "tagType",
+   * "id" }, ...] }`. Ο caller (T21) αποφασίζει τι κάνει σε αποτυχία.
+   */
+  async associateTags(
+    ticketId: string,
+    tags: readonly string[],
+  ): Promise<void> {
+    await this.http.send({
+      method: 'POST',
+      path: `/api/v1/tickets/${ticketId}/associateTag`,
+      body: { tags },
+    });
+  }
+
   async addComment(ticketId: string, body: string): Promise<void> {
     await this.http.send({
       method: 'POST',
