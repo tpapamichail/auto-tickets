@@ -148,7 +148,10 @@ interface Harness {
   ) => Promise<MoveResult>;
   /** **Κάθε** μέθοδος του Desk client — καμία δεν λείπει από τον έλεγχο. */
   desk: DeskMocks;
-  mail: { moveToFolder: jest.Mock<Promise<void>, [string, string]> };
+  mail: {
+    moveToFolder: jest.Mock<Promise<void>, [string, string]>;
+    markAsRead: jest.Mock<Promise<void>, [string]>;
+  };
   threadTicketMap: {
     upsert: jest.Mock<Promise<void>, [UpsertThreadTicketMapInput]>;
   };
@@ -180,6 +183,7 @@ async function createHarness(
     moveToFolder: jest.fn<Promise<void>, [string, string]>(() =>
       Promise.resolve(),
     ),
+    markAsRead: jest.fn<Promise<void>, [string]>(() => Promise.resolve()),
   };
   const threadTicketMap = {
     upsert: jest.fn<Promise<void>, [UpsertThreadTicketMapInput]>(() =>
@@ -215,6 +219,7 @@ async function createHarness(
       desk.associateTags,
       desk.addComment,
       mail.moveToFolder,
+      mail.markAsRead,
       threadTicketMap.upsert,
     ],
   };
@@ -842,5 +847,50 @@ describe('ActStage — moveForDecision', () => {
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
     expect(result).toEqual({ moved: false });
+  });
+});
+
+describe('ActStage — moveForDecision, mark as read μετά τη μετακίνηση', () => {
+  const needsReview: Decision = {
+    kind: 'NEEDS_REVIEW',
+    reason: 'LOW_CONFIDENCE',
+  };
+
+  it('σημαίνει το μήνυμα ως διαβασμένο μετά από επιτυχή μετακίνηση', async () => {
+    const harness = await createHarness();
+
+    await harness.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.markAsRead).toHaveBeenCalledWith('msg-1');
+  });
+
+  it('δεν σημαίνει τίποτα ως διαβασμένο όταν αποτύχει η μετακίνηση', async () => {
+    const harness = await createHarness();
+    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+    await harness.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+  });
+
+  it('δεν σημαίνει τίποτα ως διαβασμένο όταν λείπει ο φάκελος', async () => {
+    const harness = await createHarness({ zohoMailReviewFolderId: '' });
+
+    await harness.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+  });
+
+  it('η μετακίνηση παραμένει επιτυχής με warning MARK_READ_FAILED όταν αποτύχει το markAsRead', async () => {
+    const harness = await createHarness();
+    harness.mail.markAsRead.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.moveForDecision(context(), needsReview);
+
+    expect(result).toEqual({
+      moved: true,
+      folderId: REVIEW_FOLDER_ID,
+      warning: 'MARK_READ_FAILED',
+    });
   });
 });

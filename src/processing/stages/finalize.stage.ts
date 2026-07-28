@@ -112,9 +112,11 @@ export class FinalizeStage {
       const result = await this.act.moveForDecision(ctx, decision);
 
       if (result.warning !== undefined) {
+        const outcome = result.moved
+          ? `η μετακίνηση έγινε, αλλά ${result.warning}`
+          : `η μετακίνηση δεν έγινε (${result.warning})`;
         this.logger.warn(
-          `[${ctx.zohoMessageId}] Η μετακίνηση του email δεν έγινε ` +
-            `(${result.warning}) — το status παραμένει αυτό που γράφτηκε.`,
+          `[${ctx.zohoMessageId}] ${outcome} — το status παραμένει αυτό που γράφτηκε.`,
         );
       }
     } catch (error) {

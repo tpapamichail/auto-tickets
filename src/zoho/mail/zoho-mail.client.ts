@@ -20,6 +20,9 @@ import {
 /** `mode` του `PUT /updatemessage` για μετακίνηση φακέλου. */
 const MOVE_MESSAGE_MODE = 'moveMessage';
 
+/** `mode` του `PUT /updatemessage` για σήμανση ως διαβασμένο. */
+const MARK_AS_READ_MODE = 'markAsRead';
+
 /**
  * Οι τέσσερις ρυθμίσεις-φάκελοι που επικυρώνει το D15/D16. Δηλωμένες μία φορά
  * εδώ: ο `ReadinessService` και το validation του T31 τις χρειάζονται και οι
@@ -237,6 +240,18 @@ export class ZohoMailClient {
         mode: MOVE_MESSAGE_MODE,
         messageId: [messageId],
         destfolderId: folderId,
+      },
+    });
+  }
+
+  /** `PUT /updatemessage` σε mode `markAsRead`. */
+  async markAsRead(messageId: string): Promise<void> {
+    await this.http.send({
+      method: 'PUT',
+      path: `/api/accounts/${await this.accountId()}/updatemessage`,
+      body: {
+        mode: MARK_AS_READ_MODE,
+        messageId: [messageId],
       },
     });
   }

@@ -417,6 +417,21 @@ describe('ZohoMailClient — moveToFolder', () => {
   });
 });
 
+describe('ZohoMailClient — markAsRead', () => {
+  it('στέλνει PUT /updatemessage σε mode markAsRead με messageId array', async () => {
+    nock(MAIL_HOST)
+      .put(`/api/accounts/${ACCOUNT_ID}/updatemessage`, {
+        mode: 'markAsRead',
+        messageId: ['M1'],
+      })
+      .reply(200, '');
+
+    const { client } = createClient();
+
+    await expect(client.markAsRead('M1')).resolves.toBeUndefined();
+  });
+});
+
 describe('ZohoMailClient — listFolders', () => {
   it('χαρτογραφεί folderName/folderType σε name/type', async () => {
     const fixture =

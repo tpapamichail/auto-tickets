@@ -59,6 +59,7 @@ export const ACT_WARNINGS = [
   'FOLDER_NOT_CONFIGURED',
   'MOVE_FAILED',
   'TAG_ASSOCIATE_FAILED',
+  'MARK_READ_FAILED',
 ] as const;
 
 export type ActWarning = (typeof ACT_WARNINGS)[number];
@@ -92,6 +93,11 @@ export interface ActResult {
  * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — αποκλειστικά shadow
  * mode πλέον: και οι τέσσερις αποφάσεις καταλήγουν κάπου (review, ticketed
  * ή skipped) όταν το shadow mode είναι κλειστό.
+ *
+ * `moved: true` **μπορεί να συνυπάρχει** με `warning`: μετά από επιτυχή
+ * μετακίνηση το μήνυμα σημαίνεται και ως διαβασμένο· αν αυτό το δεύτερο βήμα
+ * αποτύχει, η μετακίνηση παραμένει επιτυχής (`moved: true`) και το
+ * `warning` γίνεται `'MARK_READ_FAILED'`.
  */
 export interface MoveResult {
   readonly moved: boolean;
@@ -355,6 +361,15 @@ export class ActStage {
    * - **Η κλήση αποτυγχάνει**: το Mongo είναι η πηγή αλήθειας, όχι ο
    *   φάκελος (ARCHITECTURE.md). Log `warn` και συνεχίζουμε, ώστε το
    *   finalize να προλάβει να γράψει το status.
+   *
+   * Μετά από **επιτυχή** μετακίνηση το μήνυμα σημαίνεται και ως διαβασμένο
+   * (`markAsRead`) — ζητούμενο του χρήστη, ώστε ένα μήνυμα που έφυγε από το
+   * inbox να μην εμφανίζεται αδιάβαστο στον επόμενο φάκελο. Η σειρά είναι
+   * ρητά **μετά** τη μετακίνηση: αν αυτή αποτύχει, το μήνυμα μένει στο inbox
+   * αδιάβαστο και ορατό σε άνθρωπο. Αποτυχία του `markAsRead` δεν ακυρώνει
+   * τη μετακίνηση — επιστρέφουμε `moved: true` με `warning:
+   * 'MARK_READ_FAILED'`, ίδιο pattern με τις υπόλοιπες δευτερεύουσες
+   * ενέργειες του stage.
    */
   private async move(
     ctx: PipelineContext,
@@ -382,6 +397,16 @@ export class ActStage {
     }
 
     this.log(ctx, `το μήνυμα μετακινήθηκε σε ${target} (${folderId})`);
+
+    try {
+      await this.mail.markAsRead(ctx.summary.messageId);
+    } catch (error) {
+      this.logger.warn(
+        `[${ctx.zohoMessageId}] Η σήμανση ως διαβασμένο απέτυχε ` +
+          `(${describe(error)}) — η μετακίνηση στον φάκελο ${target} έγινε κανονικά.`,
+      );
+      return { moved: true, folderId, warning: 'MARK_READ_FAILED' };
+    }
 
     return { moved: true, folderId };
   }

@@ -274,6 +274,27 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('λογάρει ότι η μετακίνηση έγινε αλλά το mark-as-read απέτυχε', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn');
+    const harness = createHarness({
+      moved: true,
+      folderId: 'folder-skipped',
+      warning: 'MARK_READ_FAILED',
+    });
+
+    await harness.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+      { executed: true },
+    );
+
+    expect(warn).toHaveBeenCalled();
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('msg-1');
+    expect(message).toContain('MARK_READ_FAILED');
+    expect(message).not.toContain('δεν έγινε');
+  });
+
   it('δεν αφήνει την εξαίρεση της μετακίνησης να ακυρώσει το finalize', async () => {
     const harness = createHarness();
     harness.moveForDecision.mockRejectedValue(new Error('zoho κάτω'));

@@ -97,6 +97,7 @@ describe('Αρύθμιστη εφαρμογή (e2e)', () => {
   let listMessages: jest.Mock;
   let listFolders: jest.Mock;
   let moveToFolder: jest.Mock;
+  let markAsRead: jest.Mock;
   let verifyFolders: jest.Mock;
   let verifyModel: jest.Mock;
 
@@ -106,6 +107,7 @@ describe('Αρύθμιστη εφαρμογή (e2e)', () => {
     listMessages = jest.fn().mockResolvedValue([]);
     listFolders = jest.fn().mockResolvedValue([]);
     moveToFolder = jest.fn().mockResolvedValue(undefined);
+    markAsRead = jest.fn().mockResolvedValue(undefined);
     verifyFolders = jest.fn().mockResolvedValue({ ok: true });
     verifyModel = jest.fn().mockResolvedValue({ supported: true });
 
@@ -124,7 +126,13 @@ describe('Αρύθμιστη εφαρμογή (e2e)', () => {
       // Κανένα δίκτυο: οι stubs αποδεικνύουν ταυτόχρονα ότι **καμία** κλήση
       // Zoho δεν φεύγει όσο λείπουν ρυθμίσεις.
       .overrideProvider(ZohoMailClient)
-      .useValue({ listMessages, listFolders, moveToFolder, verifyFolders })
+      .useValue({
+        listMessages,
+        listFolders,
+        moveToFolder,
+        markAsRead,
+        verifyFolders,
+      })
       .overrideProvider(OpenRouterClient)
       .useValue({ verifyModelSupportsStructuredOutputs: verifyModel })
       .compile();

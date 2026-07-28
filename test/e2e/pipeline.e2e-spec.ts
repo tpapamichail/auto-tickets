@@ -105,6 +105,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
   let getContent: jest.Mock<Promise<string>, [string]>;
   let getOriginalMessage: jest.Mock<Promise<string>, [string]>;
   let moveToFolder: jest.Mock<Promise<void>, [string, string]>;
+  let markAsRead: jest.Mock<Promise<void>, [string]>;
   let findContactByEmail: jest.Mock<Promise<DeskContact | null>, [string]>;
   let createContact: jest.Mock<Promise<DeskContact>, [unknown]>;
   let createTicket: jest.Mock<Promise<DeskTicket>, [{ description: string }]>;
@@ -142,6 +143,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     moveToFolder = jest.fn<Promise<void>, [string, string]>(() =>
       Promise.resolve(),
     );
+    markAsRead = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
     findContactByEmail = jest.fn<Promise<DeskContact | null>, [string]>(() =>
       Promise.resolve(contact),
     );
@@ -193,7 +195,12 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
         { provide: TriageProcessor, useValue: { setPipeline: jest.fn() } },
         {
           provide: ZohoMailClient,
-          useValue: { getContent, getOriginalMessage, moveToFolder },
+          useValue: {
+            getContent,
+            getOriginalMessage,
+            moveToFolder,
+            markAsRead,
+          },
         },
         {
           provide: ZohoDeskClient,
