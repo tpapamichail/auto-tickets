@@ -1,8 +1,14 @@
 import { Logger } from '@nestjs/common';
 
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ZohoMailClient } from '../../zoho/mail/zoho-mail.client';
 import { PipelineContext } from '../pipeline.types';
 import { FetchContentStage } from './fetch-content.stage';
+
+// Το `FetchContentStage` δεν διαβάζει καθόλου το `ctx.settings` — μόνο
+// `getContent`/`getOriginalMessage` του Zoho client. Το πεδίο είναι εδώ μόνο
+// επειδή το T30 το έκανε υποχρεωτικό στο `PipelineContext`.
+const SETTINGS = {} as unknown as SettingsSnapshot;
 
 const RAW_MESSAGE = [
   'Received: from mx.example.com',
@@ -30,6 +36,7 @@ function context(): PipelineContext {
       subject: 'Out of office',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    settings: SETTINGS,
   };
 }
 

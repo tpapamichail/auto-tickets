@@ -34,12 +34,12 @@ function context(): PipelineContext {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'inbox',
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    threadId: 'thr-1',
     settings: SETTINGS as unknown as PipelineContext['settings'],
     bodyText: 'Το μυστικό περιεχόμενο του πελάτη',
     redactedText: 'Το μυστικό περιεχόμενο του πελάτη',

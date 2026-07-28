@@ -4,7 +4,7 @@ import {
   getModelToken,
   MongooseModule,
 } from '@nestjs/mongoose';
-import { Connection, Model } from 'mongoose';
+import { Connection, Model, QueryFilter } from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 import { PersistenceModule } from '../persistence.module';
@@ -361,7 +361,11 @@ describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
         changedBy: 'other-writer',
       });
       await settingsModel.updateOne(
-        { _id: 'singleton' },
+        // Το mongoose intersect-άρει το `_id: string` του schema (δες
+        // app-settings.schema.ts) με το built-in `_id` του `Document`, οπότε
+        // ένα literal string filter δεν περνά το typecheck παρότι το schema
+        // δηλώνει ρητά `_id: String`. Στενό cast μόνο για το φίλτρο.
+        { _id: 'singleton' } as QueryFilter<AppSettingsDocument>,
         {
           $set: {
             values: { shadowMode: false },

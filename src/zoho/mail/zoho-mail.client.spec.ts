@@ -508,7 +508,12 @@ describe('ZohoMailClient — κληρονομεί τη συμπεριφορά re
  * ένα λάθος ID φαίνεται μόνο σε runtime, ως αποτυχία μετακίνησης ανά μήνυμα.
  */
 describe('ZohoMailClient — boot check φακέλων', () => {
-  const FOLDERS = loadFixture<unknown>('folders.json');
+  // Ίδιος τύπος με αυτόν που περιμένει το `listFolders()` του client
+  // (`ZohoMailApiEnvelope<ZohoMailFolderWire[]>`) — το `unknown` δεν αρκεί
+  // εδώ γιατί το `nock().reply()` χρειάζεται συγκεκριμένο `Body` για να
+  // διαλέξει overload.
+  const FOLDERS =
+    loadFixture<ZohoMailApiEnvelope<ZohoMailFolderWire[]>>('folders.json');
 
   function bootSettings(overrides: Record<string, unknown> = {}) {
     return {

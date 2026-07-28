@@ -9,6 +9,7 @@ import {
 } from '../../../test/fixtures/emails';
 import { normalize } from '../../common/text/normalizer';
 import { redact } from '../../common/text/redactor';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { ThreadTicketMap } from '../../persistence/schemas/thread-ticket-map.schema';
 import type { RuleEngineSettings } from './rule-engine.service';
@@ -81,6 +82,12 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
     bodyText: normalized.text,
     redactedText: redacted.text,
     redactionHits: redacted.hits,
+    // Ο rule engine δεν διαβάζει ποτέ το `ctx.settings` — τα `blockedDomains`
+    // / `dropSenders` του περνάνε ως ξεχωριστή δεύτερη παράμετρος στο
+    // `evaluate()`. Το `settings` του context υπάρχει μόνο επειδή το T30 το
+    // έκανε υποχρεωτικό πεδίο· ο ίδιος πίνακας του `RuleEngineSettings` αρκεί
+    // ως στενό cast.
+    settings: settings as unknown as SettingsSnapshot,
   };
 
   return {

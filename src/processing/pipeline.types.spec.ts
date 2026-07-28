@@ -27,7 +27,6 @@ const TestModel = mongoose.model(
 function buildSummary(): MailMessageSummary {
   return {
     messageId: '1234567890',
-    threadId: 'thread-1',
     folderId: 'folder-1',
     fromAddress: 'pelatis@example.com',
     subject: 'Πρόβλημα με το hosting',
@@ -200,7 +199,6 @@ describe('MailMessageSummary', () => {
         'messageId',
         'receivedTime',
         'subject',
-        'threadId',
       ].sort(),
     );
     expect(summary.receivedTime).toBeInstanceOf(Date);
@@ -210,7 +208,6 @@ describe('MailMessageSummary', () => {
     // @ts-expect-error — λείπει το receivedTime
     const incomplete: MailMessageSummary = {
       messageId: '1',
-      threadId: 't',
       folderId: 'f',
       fromAddress: 'a@b.gr',
       subject: 's',

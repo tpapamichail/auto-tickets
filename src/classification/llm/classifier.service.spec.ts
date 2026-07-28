@@ -60,12 +60,12 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'folder-1',
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    threadId: 'thr-1',
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
     settings: { version: SETTINGS_VERSION } as unknown as SettingsSnapshot,

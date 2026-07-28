@@ -26,7 +26,6 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
 
   const claimInput = (overrides: Partial<ClaimInput> = {}): ClaimInput => ({
     zohoMessageId: 'msg-1',
-    zohoThreadId: 'thread-1',
     folderId: 'folder-1',
     fromAddress: 'buyer@example.com',
     subject: 'Ενδιαφέρομαι για το όχημα',
@@ -255,7 +254,6 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
 
       expect(found).toMatchObject({
         zohoMessageId: 'msg-1',
-        zohoThreadId: 'thread-1',
         folderId: 'folder-1',
         fromAddress: 'buyer@example.com',
         subject: 'Ενδιαφέρομαι για το όχημα',

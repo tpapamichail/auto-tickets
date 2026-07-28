@@ -142,6 +142,7 @@ graph TD
 | T30 | Snapshot ρυθμίσεων ανά job | 8 | T28 |
 | T31 | Admin API: ρυθμίσεις + discovery | 8 | T28, T29 |
 | T32 | Ατομική αποθήκευση ρυθμίσεων με transaction | 8 | T27 |
+| T33 | Type-check και στα tests | 8 | T30 |
 
 ## Ανοιχτά blockers
 
