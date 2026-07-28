@@ -44,7 +44,7 @@ function context(): PipelineContext {
 
 interface Harness {
   stage: FinalizeStage;
-  markStatus: jest.Mock<Promise<void>, [string, StatusPatch]>;
+  markStatus: jest.Mock<Promise<boolean>, [string, StatusPatch]>;
   moveForDecision: jest.Mock<Promise<MoveResult>, [PipelineContext, Decision]>;
   recordMessage: jest.Mock<void, [string, string, boolean]>;
   order: string[];
@@ -53,9 +53,9 @@ interface Harness {
 function createHarness(move: MoveResult = { moved: false }): Harness {
   const order: string[] = [];
 
-  const markStatus = jest.fn<Promise<void>, [string, StatusPatch]>(() => {
+  const markStatus = jest.fn<Promise<boolean>, [string, StatusPatch]>(() => {
     order.push('markStatus');
-    return Promise.resolve();
+    return Promise.resolve(true);
   });
 
   const moveForDecision = jest.fn<
@@ -263,6 +263,70 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
       harness.stage.execute(
         context(),
         outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+        { executed: true },
+      ),
+    ).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * Το δεύτερο σκέλος του διχτυού: όταν το repository αρνηθεί τη μετάβαση (π.χ.
+ * `SKIPPED` πάνω σε μήνυμα που περιμένει ανθρώπινη κρίση), το email δεν
+ * επιτρέπεται να φύγει από το inbox. Αλλιώς το αίτημα αρχειοθετείται σιωπηλά
+ * ενώ η Mongo λέει κάτι εντελώς άλλο.
+ */
+describe('FinalizeStage — μπλοκαρισμένη μετάβαση status', () => {
+  const blocked = (): Harness => {
+    const harness = createHarness();
+    harness.markStatus.mockResolvedValue(false);
+    return harness;
+  };
+
+  it('δεν μετακινεί το email όταν το status δεν γράφτηκε', async () => {
+    const harness = blocked();
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
+      { executed: true },
+    );
+
+    expect(harness.moveForDecision).not.toHaveBeenCalled();
+  });
+
+  it('δεν μετρά ως επεξεργασμένο μήνυμα που δεν γράφτηκε', async () => {
+    const harness = blocked();
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
+      { executed: true },
+    );
+
+    expect(harness.recordMessage).not.toHaveBeenCalled();
+  });
+
+  it('λογάρει warn με το zohoMessageId — ποτέ σιωπηλά', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn');
+    const harness = blocked();
+
+    await harness.stage.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
+      { executed: true },
+    );
+
+    expect(warn).toHaveBeenCalled();
+    expect(String(warn.mock.calls[0][0])).toContain('msg-1');
+  });
+
+  it('δεν πετά: η επανάληψη δεν θα άλλαζε τίποτα και το μήνυμα είναι ήδη ορατό', async () => {
+    const harness = blocked();
+
+    await expect(
+      harness.stage.execute(
+        context(),
+        outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
         { executed: true },
       ),
     ).resolves.toBeUndefined();

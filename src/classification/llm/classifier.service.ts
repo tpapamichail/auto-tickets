@@ -181,20 +181,7 @@ export class LlmClassifierService {
     classification: ClassificationResult,
     outcome: CallOutcome,
   ): Decision {
-    const threshold = classification.isSupportRequest
-      ? this.readThreshold(() => this.config.llmSupportConfidenceThreshold)
-      : this.readThreshold(() => this.config.llmNotSupportConfidenceThreshold);
-
-    // Άκυρο/άγνωστο κατώφλι → η σύγκριση αποτυγχάνει και η απόφαση πέφτει σε
-    // NEEDS_REVIEW. Καμία σταθερή τιμή δεν μπαίνει στη θέση του env var.
-    const confident =
-      threshold !== null && classification.confidence >= threshold;
-
-    const decision: Decision = !confident
-      ? needsReview('LOW_CONFIDENCE', `confidence=${classification.confidence}`)
-      : classification.isSupportRequest
-        ? { kind: 'CREATE_TICKET', classification }
-        : { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+    const decision = decideFromClassification(classification, this.config);
 
     this.logger.log(
       `[${zohoMessageId}] LLM → ${decision.kind} ` +
@@ -204,16 +191,6 @@ export class LlmClassifierService {
     );
 
     return decision;
-  }
-
-  /** `null` σημαίνει «δεν υπάρχει αξιοποιήσιμο κατώφλι». */
-  private readThreshold(read: () => number | undefined): number | null {
-    try {
-      const value = read();
-      return typeof value === 'number' && Number.isFinite(value) ? value : null;
-    } catch {
-      return null;
-    }
   }
 
   /**
@@ -262,6 +239,49 @@ export class LlmClassifierService {
     return typeof ctx?.zohoMessageId === 'string'
       ? ctx.zohoMessageId
       : 'unknown';
+  }
+}
+
+/** Το υποσύνολο του config που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη. */
+export type ConfidenceThresholds = Pick<
+  AppConfigService,
+  'llmSupportConfidenceThreshold' | 'llmNotSupportConfidenceThreshold'
+>;
+
+/**
+ * Ταξινόμηση → απόφαση. **Καθαρή συνάρτηση** και εξαγόμενη επίτηδες: την
+ * καλεί και το `llm` stage όταν επαναχρησιμοποιεί αποθηκευμένη ταξινόμηση σε
+ * επανάληψη. Δύο αντίγραφα αυτού του κανόνα θα σήμαιναν ότι μια επανάληψη
+ * μπορεί να αποφασίσει αλλιώς από την αρχική προσπάθεια — ακριβώς το είδος
+ * σφάλματος που η επαναχρησιμοποίηση υπάρχει για να κλείσει.
+ */
+export function decideFromClassification(
+  classification: ClassificationResult,
+  thresholds: ConfidenceThresholds,
+): Decision {
+  const threshold = classification.isSupportRequest
+    ? readThreshold(() => thresholds.llmSupportConfidenceThreshold)
+    : readThreshold(() => thresholds.llmNotSupportConfidenceThreshold);
+
+  // Άκυρο/άγνωστο κατώφλι → η σύγκριση αποτυγχάνει και η απόφαση πέφτει σε
+  // NEEDS_REVIEW. Καμία σταθερή τιμή δεν μπαίνει στη θέση του env var.
+  const confident =
+    threshold !== null && classification.confidence >= threshold;
+
+  return !confident
+    ? needsReview('LOW_CONFIDENCE', `confidence=${classification.confidence}`)
+    : classification.isSupportRequest
+      ? { kind: 'CREATE_TICKET', classification }
+      : { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+}
+
+/** `null` σημαίνει «δεν υπάρχει αξιοποιήσιμο κατώφλι». */
+function readThreshold(read: () => number | undefined): number | null {
+  try {
+    const value = read();
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
   }
 }
 

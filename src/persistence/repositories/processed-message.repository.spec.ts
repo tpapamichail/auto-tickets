@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
   getConnectionToken,
@@ -123,6 +124,103 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
       expect(stored?.decision).toEqual(
         expect.objectContaining({ category: 'hosting', confidence: 0.9 }),
       );
+    });
+  });
+
+  /**
+   * Το δίχτυ του παραγωγικού σεναρίου: μια δεύτερη προσπάθεια δεν επιτρέπεται
+   * να σβήσει με `SKIPPED` ένα μήνυμα που έχει ήδη σταλεί σε ανθρώπινη κρίση.
+   */
+  describe('markStatus — μονότονο SKIPPED', () => {
+    const statusOf = async (id: string): Promise<string | undefined> =>
+      (await model.findOne({ zohoMessageId: id }))?.status;
+
+    it('γράφει SKIPPED όταν το μήνυμα είναι ακόμη CLAIMED', async () => {
+      await repository.claim(claimInput());
+
+      await expect(
+        repository.markStatus('msg-1', { status: 'SKIPPED' }),
+      ).resolves.toBe(true);
+      await expect(statusOf('msg-1')).resolves.toBe('SKIPPED');
+    });
+
+    it('δεν γράφει SKIPPED πάνω σε μήνυμα που περιμένει ανθρώπινη κρίση', async () => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', { status: 'NEEDS_REVIEW' });
+
+      await expect(
+        repository.markStatus('msg-1', {
+          status: 'SKIPPED',
+          decisionPath: 'LLM',
+        }),
+      ).resolves.toBe(false);
+      await expect(statusOf('msg-1')).resolves.toBe('NEEDS_REVIEW');
+    });
+
+    it('αφήνει ανέπαφα τα υπόλοιπα πεδία όταν μπλοκάρει τη μετάβαση', async () => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'FALLBACK',
+        lastError: 'act:HTTP 422',
+      });
+
+      await repository.markStatus('msg-1', {
+        status: 'SKIPPED',
+        decisionPath: 'LLM',
+        lastError: null,
+      });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.decisionPath).toBe('FALLBACK');
+      expect(stored?.lastError).toBe('act:HTTP 422');
+    });
+
+    it('επιτρέπει σε επιτυχημένη επανάληψη να γράψει TICKETED πάνω σε NEEDS_REVIEW', async () => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', { status: 'NEEDS_REVIEW' });
+
+      await expect(
+        repository.markStatus('msg-1', {
+          status: 'TICKETED',
+          deskTicketId: 'ticket-99',
+        }),
+      ).resolves.toBe(true);
+      await expect(statusOf('msg-1')).resolves.toBe('TICKETED');
+    });
+
+    it('δεν γράφει SKIPPED πάνω σε μήνυμα που έγινε ήδη ticket', async () => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', { status: 'TICKETED' });
+
+      await expect(
+        repository.markStatus('msg-1', { status: 'SKIPPED' }),
+      ).resolves.toBe(false);
+      await expect(statusOf('msg-1')).resolves.toBe('TICKETED');
+    });
+
+    it('λογάρει warn με το zohoMessageId όταν μπλοκάρει τη μετάβαση — ποτέ σιωπηλά', async () => {
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', { status: 'NEEDS_REVIEW' });
+
+      await repository.markStatus('msg-1', { status: 'SKIPPED' });
+
+      expect(warn).toHaveBeenCalled();
+      const line = String(warn.mock.calls[0][0]);
+      expect(line).toContain('msg-1');
+      expect(line).toContain('NEEDS_REVIEW');
+      expect(line).toContain('SKIPPED');
+    });
+
+    it('επιστρέφει false όταν δεν υπάρχει καθόλου εγγραφή', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await expect(
+        repository.markStatus('άγνωστο', { status: 'SKIPPED' }),
+      ).resolves.toBe(false);
     });
   });
 

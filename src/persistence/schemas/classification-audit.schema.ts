@@ -56,4 +56,10 @@ export const ClassificationAuditSchema =
 
 // Βοηθητικό index για αναζήτηση ιστορικού ανά μήνυμα (δεν είναι unique —
 // ενδέχεται να υπάρχουν πολλαπλές κλήσεις/retries για το ίδιο μήνυμα).
-ClassificationAuditSchema.index({ zohoMessageId: 1 });
+//
+// Το `createdAt: -1` προστέθηκε για το `findLatestClassification`, που ζητά
+// **την τελευταία** ταξινόμηση ενός μηνύματος: χωρίς αυτό το Mongo θα
+// ταξινομούσε στη μνήμη κάθε φορά που μια επανάληψη ψάχνει προηγούμενη κρίση.
+// Το πρόθεμα `zohoMessageId` καλύπτει και τα σκέτα ερωτήματα ανά μήνυμα, οπότε
+// το παλιό μονό index δεν χρειάζεται πια.
+ClassificationAuditSchema.index({ zohoMessageId: 1, createdAt: -1 });

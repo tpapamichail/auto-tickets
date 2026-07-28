@@ -1,7 +1,18 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 
-import { LlmClassifierService } from '../../classification/llm/classifier.service';
+import { ClassificationSchema } from '../../classification/llm/classification.schema';
+import {
+  LlmClassifierService,
+  decideFromClassification,
+} from '../../classification/llm/classifier.service';
+// `import type` υποχρεωτικά: το `ConfidenceThresholds` εμφανίζεται σε
+// υπογραφή με decorator, και με `isolatedModules` + `emitDecoratorMetadata`
+// ο compiler απαιτεί να ξέρει ότι είναι μόνο τύπος (TS1272).
+import type { ConfidenceThresholds } from '../../classification/llm/classifier.service';
+import { PROMPT_VERSION } from '../../classification/llm/prompt';
+import { AppConfigService } from '../../config/app-config.service';
 import { MetricsService } from '../../metrics/metrics.service';
+import { ClassificationAuditRepository } from '../../persistence/repositories/classification-audit.repository';
 import { Decision, PipelineContext } from '../pipeline.types';
 import {
   DecisionOutcome,
@@ -23,9 +34,20 @@ const CIRCUIT_OPEN_DETAIL = 'circuit_open';
  *
  * Το stage δεν χειρίζεται σφάλματα, γιατί δεν υπάρχουν: ο `classify()`
  * εγγυάται ότι δεν πετά ποτέ και μεταφράζει κάθε αστοχία σε `NEEDS_REVIEW` με
- * κωδικό (T20). Η δουλειά που μένει είναι δύο πράγματα που ο classifier δεν
- * μπορεί να ξέρει: ποιο `decisionPath` αντιστοιχεί στην έκβαση, και τι λέει η
+ * κωδικό (T20). Η δουλειά που μένει είναι τρία πράγματα που ο classifier δεν
+ * μπορεί να ξέρει: αν η ταξινόμηση **έχει ήδη γίνει** σε προηγούμενη
+ * προσπάθεια, ποιο `decisionPath` αντιστοιχεί στην έκβαση, και τι λέει η
  * έκβαση για την **υγεία** του LLM.
+ *
+ * **Η ταξινόμηση γίνεται μία φορά ανά μήνυμα.** Όταν αποτύχει στάδιο *μετά*
+ * το `llm` (το `act` με HTTP 422 στο περιστατικό που γέννησε αυτόν τον
+ * κώδικα), το BullMQ ξανατρέχει ολόκληρη την pipeline. Χωρίς
+ * επαναχρησιμοποίηση, η δεύτερη προσπάθεια ξαναρωτά το μοντέλο — και ένα
+ * αδύναμο μοντέλο μπορεί να απαντήσει το αντίθετο με την **ίδια** βεβαιότητα.
+ * Η επανάληψη γίνεται ρίψη νομίσματος πάνω σε αίτημα πελάτη, και χρεώνεται
+ * ξανά. Η αποθηκευμένη ταξινόμηση ζει στο `classification_audit`, που
+ * γράφεται **πριν** το `act` — σε αντίθεση με το `processed_messages.decision`
+ * που το γράφει το `finalize`, δηλαδή μετά.
  */
 @Injectable()
 export class LlmStage {
@@ -34,9 +56,28 @@ export class LlmStage {
   constructor(
     private readonly classifier: LlmClassifierService,
     private readonly metrics: MetricsService,
+    private readonly audits: ClassificationAuditRepository,
+    @Inject(AppConfigService) private readonly config: ConfidenceThresholds,
   ) {}
 
   async execute(ctx: PipelineContext): Promise<DecisionOutcome> {
+    const replayed = await this.replayStoredClassification(ctx);
+
+    if (replayed !== null) {
+      const outcome = decideFromLlm(replayed);
+
+      // Το gauge του circuit breaker **δεν** αγγίζεται: καμία κλήση δεν έγινε,
+      // άρα δεν μάθαμε τίποτα για την υγεία του μοντέλου. Να γράφαμε
+      // «κλειστό», μια επανάληψη θα έσβηνε από το dashboard ένα κύκλωμα που
+      // είναι ακόμη ανοιχτό.
+      this.logger.log(
+        `[${ctx.zohoMessageId}] llm → ${replayed.kind} path=${outcome.decisionPath} ` +
+          '(επαναχρησιμοποίηση αποθηκευμένης ταξινόμησης — καμία κλήση στο μοντέλο)',
+      );
+
+      return outcome;
+    }
+
     const decision = await this.classifier.classify(ctx);
     const outcome = decideFromLlm(decision);
 
@@ -47,6 +88,60 @@ export class LlmStage {
     );
 
     return outcome;
+  }
+
+  /**
+   * Η απόφαση της προηγούμενης προσπάθειας, ή `null` αν δεν υπάρχει.
+   *
+   * Η απόφαση **ξαναπαράγεται** από την αποθηκευμένη ταξινόμηση με τον ίδιο
+   * κανόνα κατωφλίου που χρησιμοποίησε η πρώτη προσπάθεια
+   * (`decideFromClassification`, μία πηγή αλήθειας) — το κατώφλι είναι
+   * config, δεν αλλάζει ανάμεσα σε δύο προσπάθειες του ίδιου job.
+   *
+   * Κάθε αστοχία εδώ οδηγεί σε κανονική κλήση στο μοντέλο: η
+   * επαναχρησιμοποίηση είναι βελτιστοποίηση ορθότητας, όχι προϋπόθεση
+   * λειτουργίας, και δεν επιτρέπεται να ρίξει την pipeline.
+   *
+   * Κόστος στην κανονική ροή: ένα indexed `findOne` που δεν βρίσκει τίποτα —
+   * ασύγκριτα φθηνότερο από τη δεύτερη κλήση στο μοντέλο που αποτρέπει, και
+   * χωρίς να χρειάζεται το stage να ξέρει σε ποια προσπάθεια βρίσκεται.
+   */
+  private async replayStoredClassification(
+    ctx: PipelineContext,
+  ): Promise<Decision | null> {
+    let stored: Record<string, unknown> | null;
+
+    try {
+      stored = await this.audits.findLatestClassification(
+        ctx.zohoMessageId,
+        PROMPT_VERSION,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `[${ctx.zohoMessageId}] Η ανάγνωση προηγούμενης ταξινόμησης απέτυχε ` +
+          `(${describe(error)}) — κανονική κλήση στο μοντέλο.`,
+      );
+      return null;
+    }
+
+    if (stored === null) {
+      return null;
+    }
+
+    // Η εγγραφή του audit είναι `Mixed`: ό,τι κι αν βρεθεί εκεί περνά ξανά από
+    // το συμβόλαιο πριν γίνει απόφαση — φθαρμένη ή παλιάς μορφής ταξινόμηση
+    // στέλνει το μήνυμα στο μοντέλο, ποτέ σε αυθαίρετη απόφαση.
+    const parsed = ClassificationSchema.safeParse(stored);
+
+    if (!parsed.success) {
+      this.logger.warn(
+        `[${ctx.zohoMessageId}] Η αποθηκευμένη ταξινόμηση δεν περνά το schema — ` +
+          'κανονική κλήση στο μοντέλο.',
+      );
+      return null;
+    }
+
+    return decideFromClassification(parsed.data, this.config);
   }
 
   /**
@@ -77,4 +172,10 @@ export class LlmStage {
       this.metrics.setCircuitBreakerOpen(false);
     }
   }
+}
+
+/** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά περιεχόμενο του email. */
+function describe(error: unknown): string {
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : 'unknown_error';
 }
