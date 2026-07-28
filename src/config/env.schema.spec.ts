@@ -1,8 +1,11 @@
-import { validateEnv } from './env.schema';
+import { envSchema, validateEnv } from './env.schema';
 
 /**
- * Πλήρες, έγκυρο env — όλες οι 48 μεταβλητές του .env.example.
- * Κάθε test ξεκινά από αυτό και μεταλλάσσει μόνο ό,τι χρειάζεται.
+ * Πλήρες, έγκυρο env — όλες οι μεταβλητές του .env.example.
+ *
+ * Από το T26 το `envSchema` κρατά **μόνο** τις bootstrap μεταβλητές (D17)·
+ * τις λειτουργικές τις επικυρώνει το `settings.schema.ts`. Το `validateEnv`
+ * τις ενώνει, ώστε το `AppConfigService` να μείνει αμετάβλητο μέχρι το T28.
  */
 function validEnv(): Record<string, string> {
   return {
@@ -68,6 +71,38 @@ function validEnv(): Record<string, string> {
     METRICS_REQUIRE_AUTH: 'true',
   };
 }
+
+describe('envSchema', () => {
+  it('κρατά μόνο τις bootstrap μεταβλητές του D17', () => {
+    expect(Object.keys(envSchema.shape).sort()).toEqual(
+      [
+        'NODE_ENV',
+        'PORT',
+        'LOG_LEVEL',
+        'MONGO_URI',
+        'REDIS_HOST',
+        'REDIS_PORT',
+        'REDIS_PASSWORD',
+        'REDIS_TLS',
+        'TOKEN_ENCRYPTION_KEY',
+        'ZOHO_CLIENT_ID',
+        'ZOHO_CLIENT_SECRET',
+        'ZOHO_MAIL_REFRESH_TOKEN',
+        'ZOHO_DESK_REFRESH_TOKEN',
+        'OPENROUTER_API_KEY',
+        'ADMIN_BEARER_TOKEN',
+        'ZOHO_ACCOUNTS_BASE_URL',
+        'ZOHO_MAIL_BASE_URL',
+        'ZOHO_DESK_BASE_URL',
+        'OPENROUTER_BASE_URL',
+        'ZOHO_HTTP_TIMEOUT_MS',
+        'OPENROUTER_TIMEOUT_MS',
+        'OPENROUTER_MAX_RETRIES',
+        'QUEUE_CONCURRENCY',
+      ].sort(),
+    );
+  });
+});
 
 describe('validateEnv', () => {
   it('περνάει με έγκυρο env και μετατρέπει τους σωστούς τύπους', () => {

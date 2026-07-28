@@ -23,6 +23,8 @@
 - `src/admin/dto/update-settings.dto.ts` **(νέο)**
 - `src/admin/admin.module.ts`
 - `src/zoho/desk/zoho-desk.client.ts` (`listDepartments`, `listOrganizations`)
+- `src/zoho/mail/zoho-mail.client.ts` (`listAccounts`)
+- `src/config/settings.schema.ts` (`zohoMailAccountId` → `account-select`)
 - `src/classification/llm/openrouter.client.ts` (`listModels`)
 - `test/settings.e2e-spec.ts` **(νέο)**
 
@@ -70,13 +72,24 @@ org και department θα ελεγχόταν με το παλιό org.
 ### 3. Discovery endpoints
 
 ```
+GET /admin/discovery/mail/accounts       → [{ id, name, primaryEmail }]
 GET /admin/discovery/mail/folders        → [{ id, path, name }]
 GET /admin/discovery/desk/organizations  → [{ id, name }]
 GET /admin/discovery/desk/departments    → [{ id, name, isDefault }]
 GET /admin/discovery/llm/models          → [{ id, name, supportsStructuredOutputs }]
 ```
 
-Τρία σημεία:
+Το `mail/accounts` (πάνω στο `GET /api/accounts` του Zoho) υπάρχει επειδή το
+`zohoMailAccountId` είναι `required` ρύθμιση: χωρίς αυτό θα ήταν το μοναδικό
+υποχρεωτικό ID που ο χρήστης πρέπει ακόμη να βρει με script — δηλαδή ακριβώς ο
+πόνος που το task υπάρχει για να λύσει. Ο `ZohoMailClient` αποκτά
+`listAccounts()`, και **άλλαξε** το `control.type` του `zohoMailAccountId` σε
+`account-select` στο `settings.schema.ts`.
+
+Τα folders εξαρτώνται από τον λογαριασμό: δέξου προαιρετικό `?accountId=` όπως
+τα departments δέχονται `?orgId=`.
+
+Τέσσερα σημεία:
 
 - **Τα models επιστρέφονται όλα, με σημαία** — όχι φιλτραρισμένα. Το UI δείχνει
   τα ασύμβατα απενεργοποιημένα με εξήγηση· ένα μοντέλο που απλώς λείπει από τη

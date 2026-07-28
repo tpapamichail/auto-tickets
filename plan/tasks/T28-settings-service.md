@@ -43,11 +43,37 @@ update(values: Partial<Settings>, opts: {
 version(): Promise<number>
 ```
 
-Το `SettingsSnapshot` είναι `Readonly<Settings>` **συν** `version: number` και
+Το `SettingsSnapshot` φέρει `version: number` και
 `resolvedFrom: Record<keyof Settings, 'db' | 'env' | 'default'>`. Το τελευταίο
 είναι αυτό που επιτρέπει στο UI να δείξει «αυτή η τιμή έρχεται από το `.env`,
 δεν την έχεις ορίσει εδώ» — χωρίς αυτό ο χρήστης δεν καταλαβαίνει ποτέ γιατί
 μια τιμή που δεν έθεσε έχει την τιμή που έχει.
+
+**Οι τιμές του δεν είναι `Readonly<Settings>` σκέτο.** Το `Settings` του T26
+δηλώνει τα οκτώ `REQUIRED_SETTINGS` ως μη-προαιρετικά `string`, αλλά μετά το
+D18 η εφαρμογή σηκώνεται και **χωρίς** αυτά. Ένα snapshot που τα υπόσχεται ενώ
+λείπουν είναι ψέμα στον compiler, και θα εκδηλωθεί ως κλήση προς το Zoho με
+κενό folder ID.
+
+Δύο τύποι, με type guard:
+
+```ts
+/** Ό,τι επιστρέφει πάντα ο service. Τα required μπορεί να λείπουν. */
+type SettingsSnapshot = Readonly<
+  Omit<Settings, RequiredSettingKey> &
+  Partial<Pick<Settings, RequiredSettingKey>>
+> & { version: number; resolvedFrom: ... };
+
+/** Πλήρες. Το εγγυάται το gate του T29, όχι ο χρήστης του τύπου. */
+type ConfiguredSettingsSnapshot = SettingsSnapshot & Required<Pick<Settings, RequiredSettingKey>>;
+
+function isConfigured(s: SettingsSnapshot): s is ConfiguredSettingsSnapshot
+```
+
+Έτσι ο compiler επιβάλλει αυτό που το T29 επιβάλλει στο runtime: τα μονοπάτια
+που χτυπούν Zoho/OpenRouter δέχονται **μόνο** `ConfiguredSettingsSnapshot`, και
+δεν υπάρχει τρόπος να φτάσει εκεί ημιτελής ρύθμιση. Μη λύσεις το πρόβλημα με
+κενά strings ή `!` — και τα δύο μεταθέτουν την αποτυχία σε χρόνο εκτέλεσης.
 
 ### 2. Η αλυσίδα επίλυσης
 
@@ -116,7 +142,15 @@ stage — τα stages διαβάζουν από το `PipelineContext` και α
 κάνε reschedule με log. Αλλιώς η ρύθμιση φαίνεται αποθηκευμένη αλλά δεν ισχύει
 μέχρι το επόμενο restart, που είναι χειρότερο από το να μην υπήρχε.
 
-### 5. Τα boot checks δεν αλλάζουν σε αυτό το task
+### 5. `.env.example`
+
+Ενημέρωσε τα σχόλια: οι λειτουργικές μεταβλητές παύουν να είναι πηγή αλήθειας
+και γίνονται **αρχική τιμή** — ισχύουν όσο δεν έχει γραφτεί τιμή στη βάση.
+Χώρισε το αρχείο σε δύο ενότητες με ρητή επικεφαλίδα («bootstrap — μόνο εδώ» /
+«λειτουργικές — αρχικές τιμές, διαχειρίσιμες από το API»), ώστε να μη γεννιέται
+η απορία γιατί μια αλλαγή στο `.env` δεν φαίνεται.
+
+### 6. Τα boot checks δεν αλλάζουν σε αυτό το task
 
 Οι `onModuleInit` των `openrouter.client.ts` και `zoho-mail.client.ts` γίνονται
 τώρα `async` πάνω από τον `SettingsService`, αλλά **κρατούν** τη συμπεριφορά

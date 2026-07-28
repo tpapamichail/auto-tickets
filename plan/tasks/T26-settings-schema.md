@@ -1,6 +1,6 @@
 # T26 — Settings schema: διαχωρισμός bootstrap ↔ λειτουργικών
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: —
     blocks: T27, T28, T29, T30, T31
