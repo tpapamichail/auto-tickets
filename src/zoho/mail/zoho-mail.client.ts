@@ -68,7 +68,8 @@ export class ZohoMailClient implements OnModuleInit {
     const expected: readonly (readonly [string, string])[] = [
       ['ZOHO_MAIL_INBOX_FOLDER_ID', this.config.zohoMailInboxFolderId],
       ['ZOHO_MAIL_REVIEW_FOLDER_ID', this.config.zohoMailReviewFolderId],
-      ['ZOHO_MAIL_PROCESSED_FOLDER_ID', this.config.zohoMailProcessedFolderId],
+      ['ZOHO_MAIL_TICKETED_FOLDER_ID', this.config.zohoMailTicketedFolderId],
+      ['ZOHO_MAIL_SKIPPED_FOLDER_ID', this.config.zohoMailSkippedFolderId],
     ];
 
     let folders: MailFolder[];

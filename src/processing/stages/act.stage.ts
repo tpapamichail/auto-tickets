@@ -23,7 +23,8 @@ export type ActStageConfig = Pick<
   | 'shadowMode'
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoMailReviewFolderId'
-  | 'zohoMailProcessedFolderId'
+  | 'zohoMailTicketedFolderId'
+  | 'zohoMailSkippedFolderId'
 >;
 
 /** Tag του D6 — μόνο σήμανση, το priority μένει αυτό που έκρινε το LLM. */
@@ -56,6 +57,7 @@ export const ACT_WARNINGS = [
   'THREAD_MAP_WRITE_FAILED',
   'FOLDER_NOT_CONFIGURED',
   'MOVE_FAILED',
+  'TAG_ASSOCIATE_FAILED',
 ] as const;
 
 export type ActWarning = (typeof ACT_WARNINGS)[number];
@@ -86,8 +88,9 @@ export interface ActResult {
 /**
  * Το αποτέλεσμα της **μετακίνησης**, που είναι ξεχωριστό βήμα από την
  * εκτέλεση της απόφασης (δες `moveForDecision`). `moved: false` χωρίς
- * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — shadow mode, ή
- * απόφαση που άνοιξε ticket.
+ * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — αποκλειστικά shadow
+ * mode πλέον: και οι τέσσερις αποφάσεις καταλήγουν κάπου (review, ticketed
+ * ή skipped) όταν το shadow mode είναι κλειστό.
  */
 export interface MoveResult {
   readonly moved: boolean;
@@ -182,12 +185,13 @@ export class ActStage {
       case 'NEEDS_REVIEW':
         return this.move(ctx, 'review');
       case 'SKIP':
-        return this.move(ctx, 'processed');
-      // Ό,τι έγινε ticket μένει εκεί που είναι: το email έχει ήδη αντίγραφο
-      // στο Desk και ο φάκελος δεν προσθέτει τίποτα.
+        return this.move(ctx, 'skipped');
+      // Κάθε μήνυμα καταλήγει σε φάκελο, ώστε το inbox να αδειάζει — το ότι
+      // υπάρχει ήδη αντίγραφο στο Desk δεν είναι πια λόγος να μείνει στη θέση
+      // του.
       case 'CREATE_TICKET':
       case 'APPEND_TO_TICKET':
-        return { moved: false };
+        return this.move(ctx, 'ticketed');
       default:
         return assertNever(decision);
     }
@@ -209,7 +213,6 @@ export class ActStage {
       description: buildDescription(ctx, classification),
       // D13 — το enum ταιριάζει ήδη με το picklist· καμία μετάφραση.
       priority: classification.priority,
-      tags: buildTags(ctx.summary, classification),
     });
 
     this.log(
@@ -217,7 +220,13 @@ export class ActStage {
       `δημιουργήθηκε ticket deskTicketId=${ticket.id} contactId=${contactId}`,
     );
 
-    const warnings = await this.rememberThread(ctx, ticket.id, contactId);
+    const tagWarnings = await this.associateTags(
+      ctx,
+      ticket.id,
+      buildTags(ctx.summary, classification),
+    );
+    const threadWarnings = await this.rememberThread(ctx, ticket.id, contactId);
+    const warnings = [...tagWarnings, ...threadWarnings];
 
     return {
       executed: true,
@@ -225,6 +234,30 @@ export class ActStage {
       contactId,
       ...(warnings.length > 0 ? { warnings } : {}),
     };
+  }
+
+  /**
+   * Η ανάθεση tags γίνεται με **δεύτερη κλήση**, μετά τη δημιουργία του
+   * ticket (το `POST /api/v1/tickets` δεν δέχεται `tags` — 422, επιβεβαιωμένο
+   * ζωντανά) — και δεν επιτρέπεται να την ακυρώσει: το ticket υπάρχει ήδη.
+   * Ίδιο pattern με το {@link rememberThread}: χαμένο tag είναι ανεκτό false
+   * negative, χαμένο ticket όχι.
+   */
+  private async associateTags(
+    ctx: PipelineContext,
+    deskTicketId: string,
+    tags: readonly string[],
+  ): Promise<ActWarning[]> {
+    try {
+      await this.desk.associateTags(deskTicketId, tags);
+      return [];
+    } catch (error) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Η ανάθεση tags απέτυχε ` +
+          `(${describe(error)}) — το ticket ${deskTicketId} υπάρχει ήδη, τα tags λείπουν.`,
+      );
+      return ['TAG_ASSOCIATE_FAILED'];
+    }
   }
 
   /** Βρες ή δημιούργησε — η απόφαση ανήκει εδώ, όχι στον client (T10). */
@@ -281,10 +314,14 @@ export class ActStage {
     return { executed: true, deskTicketId };
   }
 
-  // ── NEEDS_REVIEW / SKIP ──────────────────────────────────────
+  // ── Μετακίνηση email (καλείται και για τις τέσσερις αποφάσεις) ──
 
   /**
-   * Μετακίνηση του email — **καμία** ενέργεια στο Desk.
+   * Μετακίνηση του email σε φάκελο ανάλογα με την απόφαση — αυτή η μέθοδος
+   * δεν κάνει ποτέ **καμία** ενέργεια στο Desk, ό,τι κι αν προηγήθηκε στο
+   * `execute()`. Κάθε μήνυμα καταλήγει κάπου (review/ticketed/skipped),
+   * ώστε το inbox να αδειάζει· δεν υπάρχει πια απόφαση που να αφήνει το
+   * μήνυμα εκεί που ήταν εκτός από τις δύο αστοχίες παρακάτω.
    *
    * Δύο αστοχίες αντιμετωπίζονται ίδια, γιατί έχουν την ίδια σωστή έκβαση:
    * το μήνυμα μένει εκεί που είναι, δηλαδή ορατό σε άνθρωπο.
@@ -298,7 +335,7 @@ export class ActStage {
    */
   private async move(
     ctx: PipelineContext,
-    target: 'review' | 'processed',
+    target: 'review' | 'ticketed' | 'skipped',
   ): Promise<MoveResult> {
     const folderId = this.folderId(target);
 
@@ -326,12 +363,18 @@ export class ActStage {
   }
 
   /** `null` όταν το id λείπει, είναι κενό ή ο getter πετάει. */
-  private folderId(target: 'review' | 'processed'): string | null {
+  private folderId(target: 'review' | 'ticketed' | 'skipped'): string | null {
     try {
-      const value =
-        target === 'review'
-          ? this.config.zohoMailReviewFolderId
-          : this.config.zohoMailProcessedFolderId;
+      const value = ((): string => {
+        switch (target) {
+          case 'review':
+            return this.config.zohoMailReviewFolderId;
+          case 'ticketed':
+            return this.config.zohoMailTicketedFolderId;
+          case 'skipped':
+            return this.config.zohoMailSkippedFolderId;
+        }
+      })();
 
       return typeof value === 'string' && value.trim() !== '' ? value : null;
     } catch {

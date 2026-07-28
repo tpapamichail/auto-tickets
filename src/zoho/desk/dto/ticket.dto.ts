@@ -9,7 +9,14 @@ import type { ClassificationPriority } from '../../../classification/llm/classif
  * δεν μπορούν ποτέ να αποκλίνουν.
  *
  * **Δεν υπάρχει πεδίο `category`** (D4) — το Desk ticket δεν το έχει· η
- * δική μας κατηγορία (taxonomy) περνά ως ένα από τα `tags`, ποτέ ως πεδίο.
+ * δική μας κατηγορία (taxonomy) περνά ως tag, ποτέ ως πεδίο.
+ *
+ * **Δεν υπάρχει ούτε πεδίο `tags`.** Επιβεβαιώθηκε ζωντανά: το
+ * `POST /api/v1/tickets` απαντά `422 UNPROCESSABLE_ENTITY` («An extra
+ * parameter 'tags' is found») όταν το payload το περιέχει — παρά ό,τι λέει
+ * η τεκμηρίωση. Τα tags μπαίνουν με δεύτερη κλήση, μετά τη δημιουργία, στο
+ * `POST /api/v1/tickets/{ticketId}/associateTag` (δες
+ * `ZohoDeskClient.associateTags`).
  */
 export interface CreateTicketInput {
   readonly departmentId: string;
@@ -17,8 +24,6 @@ export interface CreateTicketInput {
   readonly subject: string;
   readonly description: string;
   readonly priority: ClassificationPriority;
-  /** Ελεύθερα strings — καμία μορφοποίηση/κόψιμο εδώ (γίνεται στο T19/T21). */
-  readonly tags: readonly string[];
 }
 
 /** Ό,τι επιστρέφει το Desk μετά τη δημιουργία ticket. */

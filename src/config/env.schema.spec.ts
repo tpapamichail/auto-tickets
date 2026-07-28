@@ -1,7 +1,7 @@
 import { validateEnv } from './env.schema';
 
 /**
- * Πλήρες, έγκυρο env — όλες οι 47 μεταβλητές του .env.example.
+ * Πλήρες, έγκυρο env — όλες οι 48 μεταβλητές του .env.example.
  * Κάθε test ξεκινά από αυτό και μεταλλάσσει μόνο ό,τι χρειάζεται.
  */
 function validEnv(): Record<string, string> {
@@ -29,7 +29,8 @@ function validEnv(): Record<string, string> {
     ZOHO_MAIL_ACCOUNT_ID: 'mail-account-id',
     ZOHO_MAIL_INBOX_FOLDER_ID: 'inbox-folder-id',
     ZOHO_MAIL_REVIEW_FOLDER_ID: 'review-folder-id',
-    ZOHO_MAIL_PROCESSED_FOLDER_ID: 'processed-folder-id',
+    ZOHO_MAIL_TICKETED_FOLDER_ID: 'ticketed-folder-id',
+    ZOHO_MAIL_SKIPPED_FOLDER_ID: 'skipped-folder-id',
 
     ZOHO_DESK_ORG_ID: 'desk-org-id',
     ZOHO_DESK_DEFAULT_DEPARTMENT_ID: 'default-department-id',
@@ -175,6 +176,13 @@ describe('validateEnv', () => {
     delete env.ZOHO_CLIENT_ID;
 
     expect(() => validateEnv(env)).toThrow(/ZOHO_CLIENT_ID/);
+  });
+
+  it('σκάει όταν λείπει το ZOHO_MAIL_SKIPPED_FOLDER_ID', () => {
+    const env = validEnv();
+    delete env.ZOHO_MAIL_SKIPPED_FOLDER_ID;
+
+    expect(() => validateEnv(env)).toThrow(/ZOHO_MAIL_SKIPPED_FOLDER_ID/);
   });
 
   it('σκάει όταν το TOKEN_ENCRYPTION_KEY δεν είναι hex 64 χαρακτήρων', () => {

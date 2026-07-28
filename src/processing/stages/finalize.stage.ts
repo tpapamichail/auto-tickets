@@ -12,6 +12,8 @@ import { DecisionOutcome, statusFor } from './decide.stage';
  * 1. Εγγραφή στο `processed_messages` (status, μονοπάτι, ticket, shadow mode).
  * 2. **Μόνο μετά**, μετακίνηση του email στον φάκελο που του αναλογεί.
  * 3. Αποτυχία της μετακίνησης → `warn` και τέλος. Το status **δεν** αλλάζει.
+ * 4. Status που **δεν έγινε δεκτό** (το repository αρνείται `SKIPPED` πάνω σε
+ *    μήνυμα που περιμένει ανθρώπινη κρίση) → `warn` και καμία μετακίνηση.
  *
  * Γιατί αυτή η σειρά και όχι η αντίστροφη (που θα ήταν φυσικότερη, αφού το
  * `act` έχει ήδη μιλήσει στο Zoho): η Mongo είναι η πηγή αλήθειας, ο φάκελος
@@ -54,7 +56,7 @@ export class FinalizeStage {
     const status = statusFor(decision.kind);
 
     // ── Βήμα 1: Mongo. Αν σκάσει, ανεβαίνει — και δεν μετακινείται τίποτα. ──
-    await this.processedMessages.markStatus(ctx.zohoMessageId, {
+    const applied = await this.processedMessages.markStatus(ctx.zohoMessageId, {
       status,
       decisionPath: outcome.decisionPath,
       // Το claim δεν το ήξερε — το βρήκε το fetch stage από τα headers.
@@ -68,6 +70,21 @@ export class FinalizeStage {
       shadowMode,
       lastError: null,
     });
+
+    // Το repository αρνείται μεταβάσεις που θα έσβηναν απόφαση — σήμερα το
+    // `SKIPPED` πάνω σε μήνυμα που περιμένει ανθρώπινη κρίση. Τότε δεν
+    // γράφτηκε τίποτα, οπότε **τίποτα δεν προχωρά**: ούτε μετρικές (θα
+    // μετρούσαν έκβαση που δεν ισχύει) ούτε — κυρίως — μετακίνηση του email.
+    // Το να έφευγε το email από το inbox με τη Mongo να λέει κάτι άλλο είναι
+    // ακριβώς η σιωπηλή απώλεια που όλη η σχεδίαση αποφεύγει.
+    if (!applied) {
+      this.logger.warn(
+        `[${ctx.zohoMessageId}] Το status ${status} δεν εφαρμόστηκε ` +
+          '(η κατάσταση του μηνύματος δεν το επιτρέπει) — το email μένει εκεί ' +
+          'που είναι και η προηγούμενη κατάσταση διατηρείται.',
+      );
+      return;
+    }
 
     this.logger.log(
       `[${ctx.zohoMessageId}] finalize: status=${status} ` +

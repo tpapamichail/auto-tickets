@@ -21,8 +21,20 @@
     },
     {
       "folderId": "4694303000010059002",
+      "folderName": "Ticketed",
+      "path": "/Ticketed",
+      "folderType": "Inbox"
+    },
+    {
+      "folderId": "4694303000010059099",
       "folderName": "Processed",
       "path": "/Processed",
+      "folderType": "Inbox"
+    },
+    {
+      "folderId": "4694303000010059003",
+      "folderName": "Skipped",
+      "path": "/Skipped",
       "folderType": "Inbox"
     }
   ]

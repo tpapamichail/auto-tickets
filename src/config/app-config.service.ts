@@ -104,8 +104,12 @@ export class AppConfigService {
     return this.get('ZOHO_VERIFY_FOLDERS_ON_BOOT');
   }
 
-  get zohoMailProcessedFolderId(): string {
-    return this.get('ZOHO_MAIL_PROCESSED_FOLDER_ID');
+  get zohoMailTicketedFolderId(): string {
+    return this.get('ZOHO_MAIL_TICKETED_FOLDER_ID');
+  }
+
+  get zohoMailSkippedFolderId(): string {
+    return this.get('ZOHO_MAIL_SKIPPED_FOLDER_ID');
   }
 
   // ── Zoho Desk — IDs ────────────────────────────────────────

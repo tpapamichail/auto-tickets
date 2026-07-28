@@ -28,7 +28,8 @@ import { ActResult, ActStage, DESCRIPTION_FALLBACK } from './act.stage';
 
 const DEPARTMENT_ID = 'dept-1';
 const REVIEW_FOLDER_ID = 'folder-review';
-const PROCESSED_FOLDER_ID = 'folder-processed';
+const TICKETED_FOLDER_ID = 'folder-ticketed';
+const SKIPPED_FOLDER_ID = 'folder-skipped';
 
 /** Το πλήρες κείμενο — πάει στο Desk. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -103,7 +104,8 @@ function configStub(overrides: ConfigOverrides = {}): AppConfigService {
     shadowMode: false,
     zohoDeskDefaultDepartmentId: DEPARTMENT_ID,
     zohoMailReviewFolderId: REVIEW_FOLDER_ID,
-    zohoMailProcessedFolderId: PROCESSED_FOLDER_ID,
+    zohoMailTicketedFolderId: TICKETED_FOLDER_ID,
+    zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
   };
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
@@ -115,6 +117,7 @@ interface DeskMocks {
   findContactByEmail: jest.Mock<Promise<DeskContact | null>, [string]>;
   createContact: jest.Mock<Promise<DeskContact>, [CreateContactInput]>;
   createTicket: jest.Mock<Promise<DeskTicket>, [CreateTicketInput]>;
+  associateTags: jest.Mock<Promise<void>, [string, readonly string[]]>;
   addComment: jest.Mock<Promise<void>, [string, string]>;
 }
 
@@ -140,6 +143,9 @@ async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
     ),
     createTicket: jest.fn<Promise<DeskTicket>, [CreateTicketInput]>(() =>
       Promise.resolve(TICKET),
+    ),
+    associateTags: jest.fn<Promise<void>, [string, readonly string[]]>(() =>
+      Promise.resolve(),
     ),
     addComment: jest.fn<Promise<void>, [string, string]>(() =>
       Promise.resolve(),
@@ -175,6 +181,7 @@ async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
       desk.findContactByEmail,
       desk.createContact,
       desk.createTicket,
+      desk.associateTags,
       desk.addComment,
       mail.moveToFolder,
       threadTicketMap.upsert,
@@ -435,7 +442,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
     expect(ticketPayload(harness.desk).priority).toBe('High');
   });
 
-  it('βάζει την κατηγορία μόνο ως tag και ποτέ ως πεδίο του ticket', async () => {
+  it('το payload του createTicket ΔΕΝ περιέχει ούτε category ούτε tags — το Desk απαντά 422 στο tags (επιβεβαιωμένο ζωντανά)', async () => {
     const harness = await createHarness();
 
     await harness.stage.execute(
@@ -444,9 +451,43 @@ describe('ActStage — CREATE_TICKET, payload', () => {
     );
 
     const payload = ticketPayload(harness.desk);
-    expect(payload.tags).toEqual(['billing']);
     expect(payload).not.toHaveProperty('category');
+    expect(payload).not.toHaveProperty('tags');
     expect(Object.keys(payload)).not.toContain('category');
+    expect(Object.keys(payload)).not.toContain('tags');
+  });
+
+  it('δεν μετακινεί το email όταν δημιουργείται ticket', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(context(), createTicketDecision());
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('ActStage — CREATE_TICKET, associateTags', () => {
+  it('αναθέτει τα tags με δεύτερη κλήση, μετά τη δημιουργία του ticket', async () => {
+    const harness = await createHarness();
+    const order: string[] = [];
+    harness.desk.createTicket.mockImplementation(() => {
+      order.push('createTicket');
+      return Promise.resolve(TICKET);
+    });
+    harness.desk.associateTags.mockImplementation(() => {
+      order.push('associateTags');
+      return Promise.resolve();
+    });
+
+    await harness.stage.execute(
+      context(),
+      createTicketDecision({ category: 'billing' }),
+    );
+
+    expect(order).toEqual(['createTicket', 'associateTags']);
+    expect(harness.desk.associateTags).toHaveBeenCalledWith(TICKET.id, [
+      'billing',
+    ]);
   });
 
   it('προσθέτει tag contains-credentials χωρίς να αλλάξει το priority', async () => {
@@ -457,9 +498,11 @@ describe('ActStage — CREATE_TICKET, payload', () => {
       createTicketDecision({ containsCredentials: true, priority: 'Normal' }),
     );
 
-    const payload = ticketPayload(harness.desk);
-    expect(payload.tags).toEqual(['hosting', 'contains-credentials']);
-    expect(payload.priority).toBe('Normal');
+    expect(harness.desk.associateTags).toHaveBeenCalledWith(TICKET.id, [
+      'hosting',
+      'contains-credentials',
+    ]);
+    expect(ticketPayload(harness.desk).priority).toBe('Normal');
   });
 
   it('σημειώνει με tag ότι το πρωτότυπο email είχε συνημμένα', async () => {
@@ -471,18 +514,46 @@ describe('ActStage — CREATE_TICKET, payload', () => {
       createTicketDecision(),
     );
 
-    expect(ticketPayload(harness.desk).tags).toEqual([
+    expect(harness.desk.associateTags).toHaveBeenCalledWith(TICKET.id, [
       'hosting',
       'has-attachment',
     ]);
   });
 
-  it('δεν μετακινεί το email όταν δημιουργείται ticket', async () => {
+  /**
+   * Η ανάθεση tags γίνεται **μετά** τη δημιουργία του ticket και δεν
+   * επιτρέπεται να την ακυρώσει: το ticket υπάρχει ήδη. Χαμένο tag είναι
+   * ανεκτό — χαμένο ticket όχι. Ίδιο pattern με το `thread_ticket_map`.
+   */
+  it('επιστρέφει επιτυχία με warning TAG_ASSOCIATE_FAILED όταν αποτύχει η ανάθεση tags', async () => {
     const harness = await createHarness();
+    harness.desk.associateTags.mockRejectedValue(new Error('zoho κάτω'));
 
-    await harness.stage.execute(context(), createTicketDecision());
+    const result = await harness.stage.execute(
+      context(),
+      createTicketDecision(),
+    );
 
-    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result.executed).toBe(true);
+    expect(result.deskTicketId).toBe(TICKET.id);
+    expect(result.warnings).toEqual(['TAG_ASSOCIATE_FAILED']);
+  });
+
+  it('συνδυάζει τα warnings όταν αποτυγχάνουν και η ανάθεση tags και η εγγραφή του thread map', async () => {
+    const harness = await createHarness();
+    harness.desk.associateTags.mockRejectedValue(new Error('zoho κάτω'));
+    harness.threadTicketMap.upsert.mockRejectedValue(new Error('mongo κάτω'));
+
+    const result = await harness.stage.execute(
+      context(),
+      createTicketDecision(),
+    );
+
+    expect(result.executed).toBe(true);
+    expect(result.warnings).toEqual([
+      'TAG_ASSOCIATE_FAILED',
+      'THREAD_MAP_WRITE_FAILED',
+    ]);
   });
 });
 
@@ -630,18 +701,23 @@ describe('ActStage — moveForDecision', () => {
     expect(result).toEqual({ moved: true, folderId: REVIEW_FOLDER_ID });
   });
 
-  it('μετακινεί στον φάκελο processed όσα απορρίφθηκαν', async () => {
+  it('μετακινεί στον φάκελο skipped όσα απορρίφθηκαν', async () => {
     const harness = await createHarness();
 
     const result = await harness.stage.moveForDecision(context(), skip);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
-      PROCESSED_FOLDER_ID,
+      SKIPPED_FOLDER_ID,
     );
-    expect(result).toEqual({ moved: true, folderId: PROCESSED_FOLDER_ID });
+    expect(result).toEqual({ moved: true, folderId: SKIPPED_FOLDER_ID });
   });
 
+  /**
+   * Πριν, ό,τι έγινε ticket δεν μετακινούνταν πουθενά — υπήρχε ήδη αντίγραφο
+   * στο Desk. Ο χρήστης το άλλαξε: κάθε μήνυμα πρέπει να καταλήγει σε
+   * φάκελο, ώστε το inbox να αδειάζει.
+   */
   it.each([
     [
       'CREATE_TICKET',
@@ -652,14 +728,17 @@ describe('ActStage — moveForDecision', () => {
       { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
     ],
   ] as const)(
-    'δεν μετακινεί το email όταν το αίτημα έγινε ticket (%s)',
+    'μετακινεί στον φάκελο ticketed όταν το αίτημα έγινε ticket (%s)',
     async (_kind, decision) => {
       const harness = await createHarness();
 
       const result = await harness.stage.moveForDecision(context(), decision);
 
-      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-      expect(result).toEqual({ moved: false });
+      expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+        'msg-1',
+        TICKETED_FOLDER_ID,
+      );
+      expect(result).toEqual({ moved: true, folderId: TICKETED_FOLDER_ID });
     },
   );
 
@@ -672,8 +751,20 @@ describe('ActStage — moveForDecision', () => {
     expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
   });
 
-  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος processed', async () => {
-    const harness = await createHarness({ zohoMailProcessedFolderId: '' });
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος ticketed', async () => {
+    const harness = await createHarness({ zohoMailTicketedFolderId: '' });
+
+    const result = await harness.stage.moveForDecision(
+      context(),
+      createTicketDecision(),
+    );
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+  });
+
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος skipped', async () => {
+    const harness = await createHarness({ zohoMailSkippedFolderId: '' });
 
     const result = await harness.stage.moveForDecision(context(), skip);
 
@@ -690,14 +781,17 @@ describe('ActStage — moveForDecision', () => {
     expect(result).toEqual({ moved: false, warning: 'MOVE_FAILED' });
   });
 
-  it('δεν μετακινεί τίποτα σε shadow mode', async () => {
-    const harness = await createHarness({ shadowMode: true });
+  it.each(ALL_DECISIONS.map((decision) => [decision.kind, decision] as const))(
+    'δεν μετακινεί τίποτα σε shadow mode για απόφαση %s',
+    async (_kind, decision) => {
+      const harness = await createHarness({ shadowMode: true });
 
-    const result = await harness.stage.moveForDecision(context(), needsReview);
+      const result = await harness.stage.moveForDecision(context(), decision);
 
-    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({ moved: false });
-  });
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(result).toEqual({ moved: false });
+    },
+  );
 
   it('θεωρεί shadow mode το config που δεν διαβάζεται και δεν μετακινεί', async () => {
     const harness = await createHarness({

@@ -622,13 +622,23 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
    blocked domain) — χαμηλό ρίσκο. Τα `decisionPath: "LLM"` είναι κρίση του
    μοντέλου — **αυτά διαβάζεις προσεκτικά**.
 
-6. **Οι φάκελοι υπάρχουν.** Χωρίς `Review`/`Processed` τα emails δεν
+6. **Οι φάκελοι υπάρχουν.** Χωρίς `Review`/`Ticketed`/`Skipped` τα emails δεν
    μετακινούνται και ο άνθρωπος δεν βλέπει τίποτα:
 
    ```bash
    pnpm zoho:discover --folder review
-   pnpm zoho:discover --folder processed
+   pnpm zoho:discover --folder ticketed
+   pnpm zoho:discover --folder skipped
    ```
+
+   Η αντιστοίχιση status (Mongo) ↔ φάκελος (Zoho Mail) είναι ένα προς ένα
+   (D16) — χρήσιμη σε κάθε διάγνωση:
+
+   | status στη Mongo | φάκελος |
+   |---|---|
+   | `TICKETED` | `/Ticketed` |
+   | `SKIPPED` | `/Skipped` |
+   | `NEEDS_REVIEW` | `/Review` |
 
 7. **Το Desk org είναι το σωστό.** Σήμερα χτίζουμε στο **demo** (D14). Πριν
    πας σε production, κάνε `--diff` των δύο snapshots:
@@ -920,9 +930,9 @@ Desk και δέχεται **μόνο** `High | Medium | Normal` (D13). Το α�
   ξαναμπαίνει ποτέ αυτόματα στην pipeline. Είναι στον φάκελο Review και το
   αναλαμβάνει άνθρωπος. Αυτό είναι σκόπιμο: αυτόματο retry θα σήμαινε ότι ένα
   μήνυμα μπορεί να γίνει ticket **αφού** ο agent το έχει ήδη δει και χειριστεί.
-- **Δεν δημιουργούνται φάκελοι.** Τους `Review`/`Processed` τους φτιάχνει
-  **μόνο** το `scripts/zoho-discover.mjs --create-folders` (D15). Το app
-  διαβάζει IDs από το env και τίποτα άλλο.
+- **Δεν δημιουργούνται φάκελοι.** Τους `Review`/`Ticketed`/`Skipped` τους
+  φτιάχνει **μόνο** το `scripts/zoho-discover.mjs --create-folders` (D15,
+  D16). Το app διαβάζει IDs από το env και τίποτα άλλο.
 
 ---
 

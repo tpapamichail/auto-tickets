@@ -92,6 +92,64 @@ describe('ClassificationAuditRepository (integration, mongodb-memory-server)', (
     });
   });
 
+  describe('findLatestClassification', () => {
+    /**
+     * Οι εγγραφές μπαίνουν με ρητό `createdAt`: δύο `append` στο ίδιο
+     * χιλιοστό θα έκαναν το «πιο πρόσφατο» θέμα τύχης, και το test θα
+     * περνούσε ή θα έπεφτε ανάλογα με την ταχύτητα του μηχανήματος.
+     */
+    const seed = async (
+      createdAt: string,
+      overrides: Partial<AuditRecord> = {},
+    ): Promise<void> => {
+      await model.collection.insertOne({
+        ...record,
+        ...overrides,
+        createdAt: new Date(createdAt),
+      });
+    };
+
+    it('επιστρέφει την ταξινόμηση της πιο πρόσφατης εγγραφής του μηνύματος', async () => {
+      await seed('2026-01-01T10:00:00Z', { parsedResult: { c: 'παλιά' } });
+      await seed('2026-01-01T11:00:00Z', { parsedResult: { c: 'πρόσφατη' } });
+
+      await expect(
+        repository.findLatestClassification('msg-audit-1', 'v1'),
+      ).resolves.toEqual({ c: 'πρόσφατη' });
+    });
+
+    it('αγνοεί εγγραφές χωρίς ταξινόμηση, ώστε ένα schema-miss να μη σβήνει έγκυρη προηγούμενη κρίση', async () => {
+      await seed('2026-01-01T10:00:00Z', { parsedResult: { c: 'ok' } });
+      await seed('2026-01-01T11:00:00Z', { parsedResult: null });
+
+      await expect(
+        repository.findLatestClassification('msg-audit-1', 'v1'),
+      ).resolves.toEqual({ c: 'ok' });
+    });
+
+    it('αγνοεί ταξινομήσεις που βγήκαν με άλλη έκδοση prompt', async () => {
+      await seed('2026-01-01T10:00:00Z', { promptVersion: 'v0' });
+
+      await expect(
+        repository.findLatestClassification('msg-audit-1', 'v1'),
+      ).resolves.toBeNull();
+    });
+
+    it('δεν επιστρέφει ταξινόμηση άλλου μηνύματος', async () => {
+      await seed('2026-01-01T10:00:00Z', { zohoMessageId: 'άλλο-μήνυμα' });
+
+      await expect(
+        repository.findLatestClassification('msg-audit-1', 'v1'),
+      ).resolves.toBeNull();
+    });
+
+    it('επιστρέφει null όταν το μήνυμα δεν έχει ταξινομηθεί ποτέ', async () => {
+      await expect(
+        repository.findLatestClassification('msg-audit-1', 'v1'),
+      ).resolves.toBeNull();
+    });
+  });
+
   it('δεν εκθέτει καμία μέθοδο update/delete πάνω σε υπάρχουσα εγγραφή', () => {
     const exposed = repository as unknown as Record<string, unknown>;
     expect(exposed.update).toBeUndefined();
