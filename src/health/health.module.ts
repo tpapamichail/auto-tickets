@@ -2,10 +2,12 @@ import { Module } from '@nestjs/common';
 import { TerminusModule } from '@nestjs/terminus';
 
 import { ConfigModule } from '../config/config.module';
+import { ReadinessModule } from '../config/readiness.module';
 import { ProcessingModule } from '../processing/processing.module';
 import { QueueModule } from '../queue/queue.module';
 import { HealthController } from './health.controller';
 import { RedisHealthIndicator } from './redis.health';
+import { SettingsHealthIndicator } from './settings.health';
 import { TriageWorkerHealthIndicator } from './worker.health';
 
 /**
@@ -20,10 +22,23 @@ import { TriageWorkerHealthIndicator } from './worker.health';
  *   το `PING` στο Redis.
  * - `ProcessingModule` → ο `TriageProcessor`, για να απαντηθεί το «τρέχει ο
  *   worker;» του `/health/ready`.
+ * - `ReadinessModule` → ο `ReadinessService`, για το «είναι ρυθμισμένο;» του
+ *   `/health/ready` (D18). Δηλώνεται ρητά παρότι είναι global: το health
+ *   module ελέγχει ό,τι εισάγει, και η λίστα διαβάζεται σε ένα σημείο.
  */
 @Module({
-  imports: [TerminusModule, ConfigModule, QueueModule, ProcessingModule],
+  imports: [
+    TerminusModule,
+    ConfigModule,
+    QueueModule,
+    ProcessingModule,
+    ReadinessModule,
+  ],
   controllers: [HealthController],
-  providers: [RedisHealthIndicator, TriageWorkerHealthIndicator],
+  providers: [
+    RedisHealthIndicator,
+    TriageWorkerHealthIndicator,
+    SettingsHealthIndicator,
+  ],
 })
 export class HealthModule {}

@@ -1,4 +1,3 @@
-import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import nock from 'nock';
 import { AppConfigService } from '../../config/app-config.service';
@@ -317,20 +316,23 @@ describe('OpenRouterClient — retries', () => {
   });
 });
 
-describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () => {
+/**
+ * Ο έλεγχος του D10 — ότι το μοντέλο υποστηρίζει `structured_outputs` —
+ * **δεν καταργήθηκε, μετακόμισε** (T29/D18): δεν κρασάρει πια το boot αλλά
+ * απαντά με αποτέλεσμα, το οποίο ο `ReadinessService` μεταφράζει σε
+ * `MODEL_UNSUPPORTED` και το `/health/ready` σε 503.
+ */
+describe('OpenRouterClient — έλεγχος μοντέλου (D10)', () => {
   function modelsBody(models: unknown[]) {
     return { data: models };
   }
 
-  it('δεν χτυπά καθόλου το /models όταν ο έλεγχος είναι απενεργοποιημένος', async () => {
-    const scope = nock(HOST)
-      .get(`${BASE_PATH}/models`)
-      .reply(200, modelsBody([]));
+  it('δεν έχει πια boot check — τίποτα δεν τρέχει στο onModuleInit', async () => {
+    const client = await createClient();
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: false });
-    await client.onModuleInit();
-
-    expect(scope.isDone()).toBe(false);
+    expect(
+      (client as unknown as { onModuleInit?: unknown }).onModuleInit,
+    ).toBeUndefined();
   });
 
   it('περνά όταν το μοντέλο δηλώνει structured_outputs', async () => {
@@ -346,24 +348,30 @@ describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () 
         ]),
       );
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
-    await expect(client.onModuleInit()).resolves.toBeUndefined();
+    const client = await createClient();
+
+    await expect(
+      client.verifyModelSupportsStructuredOutputs(MODEL),
+    ).resolves.toEqual({ supported: true });
     expect(scope.isDone()).toBe(true);
   });
 
-  it('σκάει στο boot όταν το μοντέλο δεν υποστηρίζει structured_outputs', async () => {
+  it('δεν πετά όταν το μοντέλο δεν υποστηρίζει structured_outputs — το εξηγεί', async () => {
     nock(HOST)
       .get(`${BASE_PATH}/models`)
       .reply(200, modelsBody([{ id: MODEL, supported_parameters: ['tools'] }]));
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    const client = await createClient();
+    const result = await client.verifyModelSupportsStructuredOutputs(MODEL);
 
-    await expect(client.onModuleInit()).rejects.toThrow(
+    expect(result.supported).toBe(false);
+    expect(result).toMatchObject({ reason: 'unsupported' });
+    expect(result.supported === false && result.detail).toMatch(
       /structured_outputs[\s\S]*NEEDS_REVIEW/,
     );
   });
 
-  it('σκάει στο boot με το slug στο μήνυμα όταν το μοντέλο δεν υπάρχει', async () => {
+  it('ονομάζει το slug όταν το μοντέλο δεν υπάρχει στη λίστα', async () => {
     nock(HOST)
       .get(`${BASE_PATH}/models`)
       .reply(
@@ -373,32 +381,30 @@ describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () 
         ]),
       );
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    const client = await createClient();
+    const result = await client.verifyModelSupportsStructuredOutputs(MODEL);
 
-    await expect(client.onModuleInit()).rejects.toThrow(MODEL);
+    expect(result).toMatchObject({ supported: false, reason: 'unknown-model' });
+    expect(result.supported === false && result.detail).toContain(MODEL);
   });
 
-  it('προειδοποιεί χωρίς να σκάσει όταν το /models είναι απροσπέλαστο', async () => {
+  it('επιστρέφει unreachable —όχι exception— όταν το /models είναι απροσπέλαστο', async () => {
     nock(HOST).get(`${BASE_PATH}/models`).replyWithError('ECONNREFUSED');
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
-    const warn = jest
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => undefined);
+    const client = await createClient();
 
-    await expect(client.onModuleInit()).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalled();
+    await expect(
+      client.verifyModelSupportsStructuredOutputs(MODEL),
+    ).resolves.toMatchObject({ supported: false, reason: 'unreachable' });
   });
 
-  it('προειδοποιεί χωρίς να σκάσει όταν το /models απαντά με σφάλμα HTTP', async () => {
+  it('επιστρέφει unreachable όταν το /models απαντά με σφάλμα HTTP', async () => {
     nock(HOST).get(`${BASE_PATH}/models`).reply(500, 'boom');
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
-    const warn = jest
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => undefined);
+    const client = await createClient();
 
-    await expect(client.onModuleInit()).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalled();
+    await expect(
+      client.verifyModelSupportsStructuredOutputs(MODEL),
+    ).resolves.toMatchObject({ supported: false, reason: 'unreachable' });
   });
 });

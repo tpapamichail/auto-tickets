@@ -8,6 +8,7 @@ import {
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Queue } from 'bullmq';
 
+import { ReadinessService } from '../config/readiness.service';
 import { SettingsService } from '../config/settings.service';
 import { requireSetting } from '../config/settings.types';
 import type { SettingsSnapshot } from '../config/settings.types';
@@ -98,6 +99,13 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
    */
   private activeIntervalSeconds: number | null = null;
 
+  /**
+   * Η τελευταία κατάσταση του gate των ρυθμίσεων. `true` στην αρχή ώστε το
+   * πρώτο log να γράφεται μόνο αν όντως **λείπει** κάτι — ένα «όλα καλά» στο
+   * boot δεν είναι είδηση.
+   */
+  private wasReady = true;
+
   constructor(
     private readonly mail: ZohoMailClient,
     private readonly watermarks: WatermarkStore,
@@ -106,6 +114,7 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: SettingsService,
     private readonly metrics: MetricsService,
     private readonly scheduler: SchedulerRegistry,
+    private readonly readiness: ReadinessService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -210,6 +219,10 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
       const settings = await this.settings.snapshot();
       this.reschedule(settings.pollIntervalSeconds);
 
+      if (!(await this.gateIsOpen())) {
+        return;
+      }
+
       // `debug` και όχι `warn`: σε στόλο με πολλά instances το κλειδωμένο
       // lock είναι η **κανονική** κατάσταση, όχι πρόβλημα.
       const token = await this.watermarks.acquireLock(
@@ -241,6 +254,40 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.isRunning = false;
     }
+  }
+
+  /**
+   * Το gate του D18. Όσο λείπει έστω μία υποχρεωτική ρύθμιση —ή όσο ένα folder
+   * id δεν υπάρχει στον λογαριασμό— **καμία** κλήση δεν φεύγει προς το Zoho:
+   * ούτε καν το lock δεν πιάνεται, ώστε ένα αρύθμιστο instance να μη μπλοκάρει
+   * τον στόλο για το τίποτα.
+   *
+   * **Η διαφορά από το `pollerEnabled`** (D18 §5): εκεί ο διαχειριστής έσβησε
+   * τον poller· εδώ ο poller δεν *μπορεί* να τρέξει. Οι δύο καταστάσεις
+   * απαιτούν διαφορετική ενέργεια, γι' αυτό λέγονται με διαφορετικά λόγια.
+   *
+   * Το log γράφεται **μία φορά ανά μετάβαση**: κάθε 90'' θα ήταν 960 πανομοιότυπες
+   * γραμμές την ημέρα, δηλαδή ένα gate που κανείς δεν διαβάζει.
+   */
+  private async gateIsOpen(): Promise<boolean> {
+    const ready = await this.readiness.isReady();
+
+    if (ready !== this.wasReady) {
+      this.wasReady = ready;
+
+      if (ready) {
+        this.logger.log(
+          'Οι ρυθμίσεις είναι πλήρεις — ο poller ξαναρχίζει τη σάρωση.',
+        );
+      } else {
+        this.logger.warn(
+          'Ο κύκλος σάρωσης παραλείπεται: λείπουν υποχρεωτικές ρυθμίσεις ' +
+            '(κατάσταση UNCONFIGURED). Δες /health/ready για το τι ακριβώς λείπει.',
+        );
+      }
+    }
+
+    return ready;
   }
 
   /**

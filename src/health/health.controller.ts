@@ -7,6 +7,7 @@ import {
 } from '@nestjs/terminus';
 
 import { RedisHealthIndicator } from './redis.health';
+import { SettingsHealthIndicator } from './settings.health';
 import { TriageWorkerHealthIndicator } from './worker.health';
 
 /** Όριο για το `PING` της Mongo — ίδια λογική με το Redis. */
@@ -16,12 +17,17 @@ const MONGO_PING_TIMEOUT_MS = 1_500;
  * Health endpoints.
  *
  * - `GET /health` — **liveness**: απαντούν οι εξαρτήσεις αποθήκευσης;
- * - `GET /health/ready` — **readiness**: τα παραπάνω **και** ένας ζωντανός
- *   worker, δηλαδή «μπορεί αυτό το instance να δουλέψει μηνύματα;».
+ * - `GET /health/ready` — **readiness**: τα παραπάνω, ένας ζωντανός worker
+ *   **και** πλήρεις ρυθμίσεις, δηλαδή «μπορεί αυτό το instance να δουλέψει
+ *   μηνύματα;».
  *
  * Σε κάθε αποτυχία το Terminus απαντά 503 με σώμα που περιέχει `error.<key>`
  * — το `key` **ονομάζει** το component που έπεσε (`mongodb`, `redis`,
- * `triage_worker`), όπως απαιτεί το acceptance του T24.
+ * `triage_worker`, `settings`), όπως απαιτεί το acceptance του T24.
+ *
+ * Το `settings` μπαίνει **μόνο** στο readiness (D18): ένα αρύθμιστο instance
+ * είναι ζωντανό και πρέπει να μείνει ζωντανό, γιατί μέσα από αυτό περνά η
+ * διόρθωση.
  */
 @Controller('health')
 export class HealthController {
@@ -30,6 +36,7 @@ export class HealthController {
     private readonly mongooseHealthIndicator: MongooseHealthIndicator,
     private readonly redisHealthIndicator: RedisHealthIndicator,
     private readonly triageWorkerHealthIndicator: TriageWorkerHealthIndicator,
+    private readonly settingsHealthIndicator: SettingsHealthIndicator,
   ) {}
 
   @Get()
@@ -54,6 +61,7 @@ export class HealthController {
         }),
       () => this.redisHealthIndicator.pingCheck('redis'),
       () => this.triageWorkerHealthIndicator.isRunning('triage_worker'),
+      () => this.settingsHealthIndicator.isConfigured('settings'),
     ]);
   }
 }

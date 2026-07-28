@@ -1,6 +1,6 @@
 # T29 — Κατάσταση `UNCONFIGURED`: το boot δεν κρασάρει πια
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: T28
     blocks: T31

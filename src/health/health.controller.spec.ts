@@ -10,6 +10,7 @@ import request from 'supertest';
 
 import { HealthController } from './health.controller';
 import { RedisHealthIndicator } from './redis.health';
+import { SettingsHealthIndicator } from './settings.health';
 import { TriageWorkerHealthIndicator } from './worker.health';
 
 const session = new HealthIndicatorService();
@@ -33,11 +34,13 @@ describe('HealthController', () => {
   let mongoose: { pingCheck: jest.Mock };
   let redis: { pingCheck: jest.Mock };
   let worker: { isRunning: jest.Mock };
+  let settings: { isConfigured: jest.Mock };
 
   beforeEach(async () => {
     mongoose = { pingCheck: jest.fn().mockResolvedValue(up('mongodb')) };
     redis = { pingCheck: jest.fn().mockResolvedValue(up('redis')) };
     worker = { isRunning: jest.fn().mockReturnValue(up('triage_worker')) };
+    settings = { isConfigured: jest.fn().mockResolvedValue(up('settings')) };
 
     const moduleRef = await Test.createTestingModule({
       imports: [TerminusModule],
@@ -46,6 +49,7 @@ describe('HealthController', () => {
         { provide: MongooseHealthIndicator, useValue: mongoose },
         { provide: RedisHealthIndicator, useValue: redis },
         { provide: TriageWorkerHealthIndicator, useValue: worker },
+        { provide: SettingsHealthIndicator, useValue: settings },
       ],
     }).compile();
 
@@ -71,6 +75,18 @@ describe('HealthController', () => {
       await request(httpServer()).get('/health');
 
       expect(worker.isRunning).not.toHaveBeenCalled();
+    });
+
+    /**
+     * D18: ένα αρύθμιστο instance είναι **ζωντανό**. Αν το liveness κοίταζε τις
+     * ρυθμίσεις, ο orchestrator θα το ανακύκλωνε σε βρόχο και δεν θα υπήρχε
+     * ποτέ διεργασία για να δεχτεί τη διόρθωση.
+     */
+    it('δεν κοιτά καθόλου τις ρυθμίσεις — αρύθμιστο δεν σημαίνει νεκρό', async () => {
+      const response = await request(httpServer()).get('/health');
+
+      expect(settings.isConfigured).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
     });
 
     it('με πεσμένη Mongo επιστρέφει 503 και ονομάζει το component που έπεσε', async () => {
@@ -123,12 +139,35 @@ describe('HealthController', () => {
       );
     });
 
-    it('ελέγχει και τα τρία components, όχι μόνο τον worker', async () => {
+    it('ελέγχει και τα τέσσερα components, όχι μόνο τον worker', async () => {
       await request(httpServer()).get('/health/ready');
 
       expect(mongoose.pingCheck).toHaveBeenCalled();
       expect(redis.pingCheck).toHaveBeenCalled();
       expect(worker.isRunning).toHaveBeenCalled();
+      expect(settings.isConfigured).toHaveBeenCalled();
+    });
+
+    it('απαντά 503 με τη λίστα των ελλείψεων όταν το σύστημα είναι αρύθμιστο', async () => {
+      settings.isConfigured.mockResolvedValue(
+        session.check('settings').down({
+          problems: [
+            {
+              code: 'MISSING_SETTING',
+              setting: 'zohoMailAccountId',
+              detail: 'δεν έχει οριστεί',
+            },
+          ],
+        }),
+      );
+
+      const response = await request(httpServer()).get('/health/ready');
+
+      expect(response.status).toBe(503);
+      expect(bodyOf(response).error?.['settings'].status).toBe('down');
+      expect(JSON.stringify(bodyOf(response).error)).toContain(
+        'zohoMailAccountId',
+      );
     });
   });
 });

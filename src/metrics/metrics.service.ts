@@ -87,12 +87,29 @@ export class MetricsService {
     registers: [this.registry],
   });
 
+  private readonly settingsReady = new Gauge({
+    name: 'triage_settings_ready',
+    help: 'ένα (1) όταν κάθε υποχρεωτική ρύθμιση είναι στη θέση της, αλλιώς μηδέν (0).',
+    registers: [this.registry],
+  });
+
+  private readonly settingsProblems = new Counter({
+    name: 'triage_settings_problems',
+    help: 'Σύνολο προβλημάτων ρυθμίσεων που εντόπισε ο έλεγχος readiness, ανά code.',
+    labelNames: ['code'] as const,
+    registers: [this.registry],
+  });
+
   constructor() {
     // Τα gauges αρχικοποιούνται ρητά: χωρίς αυτό η μετρική λείπει εντελώς από
     // το scrape μέχρι το πρώτο συμβάν, και ένα alert πάνω της δεν μπορεί να
     // ξεχωρίσει το «όλα καλά» από το «δεν υπάρχει».
     this.queueDepth.set(0);
     this.circuitBreakerOpen.set(0);
+    // Μηδέν και όχι ένα: πριν τρέξει ο πρώτος έλεγχος readiness δεν **ξέρουμε**
+    // ότι είμαστε ρυθμισμένοι, και η αισιόδοξη αρχική τιμή θα έκρυβε ένα
+    // instance που δεν έφτασε ποτέ να ελεγχθεί.
+    this.settingsReady.set(0);
   }
 
   /** Ένα μήνυμα ολοκλήρωσε την pipeline με τη δοσμένη απόφαση. */
@@ -140,6 +157,25 @@ export class MetricsService {
   /** Διάρκεια (ms) ενός πλήρους κύκλου polling. */
   recordPollCycle(durationMs: number): void {
     this.pollCycleMs.observe(durationMs);
+  }
+
+  /**
+   * Κατάσταση των ρυθμίσεων (D18): είναι το instance ρυθμισμένο ή στέκεται σε
+   * `UNCONFIGURED`; Ξεχωριστό από το `pollerEnabled`, που είναι **επιλογή** του
+   * διαχειριστή και όχι συνέπεια κατάστασης.
+   */
+  setSettingsReady(ready: boolean): void {
+    this.settingsReady.set(ready ? 1 : 0);
+  }
+
+  /**
+   * Ένα πρόβλημα ρυθμίσεων, όπως το ονόμασε ο έλεγχος readiness
+   * (`MISSING_SETTING`, `FOLDER_NOT_FOUND`, …). `string` και όχι ο τύπος του
+   * `ReadinessProblem`, ώστε το metrics module να μη μάθει ποτέ το config —
+   * ίδια σύμβαση με το `recordFailure(stage)`.
+   */
+  recordSettingsProblem(code: string): void {
+    this.settingsProblems.inc({ code });
   }
 
   /** Το σώμα της απάντησης του `GET /metrics`. */

@@ -1,9 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { Job, Queue, QueueEvents } from 'bullmq';
+import { DelayedError, Job, Queue, QueueEvents } from 'bullmq';
 import Redis from 'ioredis';
 import { AppConfigService } from '../config/app-config.service';
 import { ConfigModule } from '../config/config.module';
+import { ReadinessService } from '../config/readiness.service';
 import { TRIAGE_QUEUE_NAME, TriageJobData } from '../queue/queue.constants';
 import {
   createTriageQueue,
@@ -14,6 +15,7 @@ import {
   TRIAGE_WORKER_OPTIONS,
   TriageProcessor,
   TriageWorkerConfig,
+  UNCONFIGURED_RETRY_DELAY_MS,
 } from './triage.processor';
 
 // Μοναδικό prefix ανά run — ο worker του test δεν αγγίζει ποτέ keys άλλου run.
@@ -25,7 +27,33 @@ function buildJob(zohoMessageId: string): Job<TriageJobData> {
     name: TRIAGE_QUEUE_NAME,
     data: { zohoMessageId },
     attemptsMade: 0,
+    moveToDelayed: jest.fn(() => Promise.resolve()),
   } as unknown as Job<TriageJobData>;
+}
+
+/** Job με πιασμένο το `moveToDelayed`, για τον έλεγχο της αναβολής. */
+function jobWithDelayCapture(zohoMessageId: string): {
+  job: Job<TriageJobData>;
+  moveToDelayed: jest.Mock<Promise<void>, [number, string | undefined]>;
+} {
+  const moveToDelayed = jest.fn<Promise<void>, [number, string | undefined]>(
+    () => Promise.resolve(),
+  );
+
+  return {
+    job: {
+      ...(buildJob(zohoMessageId) as unknown as Record<string, unknown>),
+      moveToDelayed,
+    } as unknown as Job<TriageJobData>,
+    moveToDelayed,
+  };
+}
+
+/** Ο `ReadinessService` ως stub: μόνο το `isReady()` χρησιμοποιείται. */
+function readinessStub(ready: boolean): ReadinessService {
+  return {
+    isReady: () => Promise.resolve(ready),
+  } as unknown as ReadinessService;
 }
 
 const stubConfig: TriageWorkerConfig = {
@@ -42,7 +70,7 @@ const stubConfig: TriageWorkerConfig = {
  */
 function waitForJobEvent(
   events: QueueEvents,
-  event: 'completed' | 'failed',
+  event: 'completed' | 'failed' | 'delayed',
   jobId: string,
   timeoutMs = 15_000,
 ): Promise<void> {
@@ -145,6 +173,81 @@ describe('TriageProcessor — παράδοση στην pipeline', () => {
   });
 });
 
+/**
+ * Το gate του D18 στον worker. Ο κανόνας που κυβερνά κάθε γραμμή εδώ είναι
+ * «τίποτα δεν πάει στα σκουπίδια»: ένα μήνυμα που μπήκε στην ουρά πριν χαλάσει
+ * η ρύθμιση **δεν** επιτρέπεται να καταναλωθεί και να χαθεί, ούτε να μετρήσει
+ * προσπάθειες μέχρι να γίνει `failed`.
+ */
+describe('TriageProcessor — κατάσταση UNCONFIGURED', () => {
+  let handler: jest.Mock<Promise<void>, [Job<TriageJobData>]>;
+
+  beforeEach(() => {
+    handler = jest.fn<Promise<void>, [Job<TriageJobData>]>(() =>
+      Promise.resolve(),
+    );
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('δεν παραδίδει το job στην pipeline όσο λείπουν ρυθμίσεις', async () => {
+    const processor = new TriageProcessor(stubConfig, {}, readinessStub(false));
+    processor.setPipeline(handler);
+
+    await expect(processor.process(buildJob('1'), 'token-1')).rejects.toThrow(
+      DelayedError,
+    );
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('ξαναβάζει το job στην ουρά με καθυστέρηση αντί να το αποτύχει', async () => {
+    const processor = new TriageProcessor(stubConfig, {}, readinessStub(false));
+    const { job, moveToDelayed } = jobWithDelayCapture('2');
+
+    await expect(processor.process(job, 'token-2')).rejects.toBeInstanceOf(
+      DelayedError,
+    );
+
+    expect(moveToDelayed).toHaveBeenCalledTimes(1);
+    const [timestamp, token] = moveToDelayed.mock.calls[0];
+    expect(token).toBe('token-2');
+    expect(timestamp).toBeGreaterThanOrEqual(
+      Date.now() + UNCONFIGURED_RETRY_DELAY_MS - 1_000,
+    );
+  });
+
+  it('δουλεύει κανονικά μόλις συμπληρωθούν οι ρυθμίσεις — χωρίς restart', async () => {
+    let ready = false;
+    const processor = new TriageProcessor(stubConfig, {}, {
+      isReady: () => Promise.resolve(ready),
+    } as unknown as ReadinessService);
+    processor.setPipeline(handler);
+
+    await expect(processor.process(buildJob('3'), 't')).rejects.toThrow(
+      DelayedError,
+    );
+
+    ready = true;
+    await processor.process(buildJob('3'), 't');
+
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('χωρίς gate (σκελετός του T15) καταναλώνει όπως πριν', async () => {
+    const processor = new TriageProcessor(stubConfig, {});
+    processor.setPipeline(handler);
+
+    await processor.process(buildJob('4'), 't');
+
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('TriageProcessor (integration — πραγματικό Redis)', () => {
   let moduleRef: TestingModule;
   let processor: TriageProcessor;
@@ -242,6 +345,80 @@ describe('TriageProcessor (integration — πραγματικό Redis)', () => {
 
     expect(state).toBe('failed');
     expect(stored?.failedReason).toContain('σκόπιμη αποτυχία');
+  }, 20_000);
+});
+
+/**
+ * Το acceptance του D18 πάνω σε **πραγματικό** Redis: ένα job που φτάνει σε
+ * αρύθμιστο instance ξαναμπαίνει στην ουρά. Δεν αρκεί να το πει το unit test
+ * με mock job — αυτό που μετράει είναι η κατάσταση του job μέσα στο Redis.
+ */
+describe('TriageProcessor — job σε αρύθμιστο instance (integration)', () => {
+  const prefix = `${TEST_PREFIX}-unconfigured`;
+  let moduleRef: TestingModule;
+  let processor: TriageProcessor;
+  let config: AppConfigService;
+  let connection: Redis;
+  let eventsConnection: Redis;
+  let queue: Queue<TriageJobData>;
+  let events: QueueEvents;
+
+  beforeAll(async () => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => {});
+
+    // Το πραγματικό config: το τοπικό Redis θέλει τα credentials του `.env`.
+    moduleRef = await Test.createTestingModule({
+      imports: [ConfigModule],
+    }).compile();
+    config = moduleRef.get(AppConfigService);
+
+    processor = new TriageProcessor(config, { prefix }, readinessStub(false));
+    processor.setPipeline(() =>
+      Promise.reject(new Error('η pipeline δεν έπρεπε να κληθεί')),
+    );
+    processor.onApplicationBootstrap();
+
+    connection = createTriageRedisConnection(config);
+    queue = createTriageQueue(connection, prefix);
+    eventsConnection = connection.duplicate();
+    events = new QueueEvents(TRIAGE_QUEUE_NAME, {
+      connection: eventsConnection,
+      prefix,
+    });
+    await events.waitUntilReady();
+  }, 30_000);
+
+  afterAll(async () => {
+    await processor.onModuleDestroy();
+    await moduleRef.close();
+    await events.close();
+    eventsConnection.disconnect();
+    await queue.obliterate({ force: true });
+    await queue.close();
+    await connection.quit();
+    jest.restoreAllMocks();
+  }, 30_000);
+
+  it('ξαναμπαίνει στην ουρά ως delayed, δεν αποτυγχάνει και δεν χάνεται', async () => {
+    const jobId = `unconfigured-${Date.now()}`;
+    const delayed = waitForJobEvent(events, 'delayed', jobId);
+
+    const job = await queue.add(
+      TRIAGE_QUEUE_NAME,
+      { zohoMessageId: jobId },
+      { jobId, attempts: 1 },
+    );
+    await delayed;
+
+    const stored = await queue.getJob(jobId);
+
+    expect(await job.getState()).toBe('delayed');
+    expect(stored).toBeDefined();
+    expect(stored?.failedReason).toBeFalsy();
+    // Η προσπάθεια **δεν** καταναλώθηκε: το μήνυμα δεν πλησίασε καθόλου προς
+    // το `failed`, όσο κι αν μείνει αρύθμιστο το instance.
+    expect(stored?.attemptsMade).toBe(0);
   }, 20_000);
 });
 

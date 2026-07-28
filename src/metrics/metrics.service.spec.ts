@@ -217,4 +217,49 @@ describe('MetricsService', () => {
       expect(valueOf(exposition, 'triage_poll_cycle_ms_sum')).toBe(2000);
     });
   });
+
+  /**
+   * Οι μετρικές της κατάστασης `UNCONFIGURED` (T29/D18). Χωρίς αυτές, ένα
+   * instance που στέκεται σιωπηλά επειδή λείπει ρύθμιση δεν ξεχωρίζει από ένα
+   * που δουλεύει κανονικά — ακριβώς το τίμημα που το D18 αναλαμβάνει να
+   * καλύψει με alert.
+   */
+  describe('ρυθμίσεις (T29)', () => {
+    it('εκθέτει τις δύο μετρικές κατάστασης ρυθμίσεων με τον σωστό τύπο', async () => {
+      const exposition = await service.render();
+
+      expect(exposition).toContain('# TYPE triage_settings_ready gauge');
+      expect(exposition).toContain('# TYPE triage_settings_problems counter');
+    });
+
+    it('ξεκινά στο 0 — πριν τον πρώτο έλεγχο δεν ξέρουμε ότι είμαστε ρυθμισμένοι', async () => {
+      expect(valueOf(await service.render(), 'triage_settings_ready')).toBe(0);
+    });
+
+    it('γράφει 1 όταν οι ρυθμίσεις είναι πλήρεις και 0 όταν λείπει κάτι', async () => {
+      service.setSettingsReady(true);
+      expect(valueOf(await service.render(), 'triage_settings_ready')).toBe(1);
+
+      service.setSettingsReady(false);
+      expect(valueOf(await service.render(), 'triage_settings_ready')).toBe(0);
+    });
+
+    it('μετράει τα προβλήματα ξεχωριστά ανά code, ώστε το alert να λέει τι φταίει', async () => {
+      service.recordSettingsProblem('MISSING_SETTING');
+      service.recordSettingsProblem('MISSING_SETTING');
+      service.recordSettingsProblem('FOLDER_NOT_FOUND');
+
+      const exposition = await service.render();
+
+      expect(
+        valueOf(exposition, 'triage_settings_problems{code="MISSING_SETTING"}'),
+      ).toBe(2);
+      expect(
+        valueOf(
+          exposition,
+          'triage_settings_problems{code="FOLDER_NOT_FOUND"}',
+        ),
+      ).toBe(1);
+    });
+  });
 });

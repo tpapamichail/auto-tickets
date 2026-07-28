@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import OpenAI from 'openai';
 import { AppConfigService } from '../../config/app-config.service';
 import { SettingsService } from '../../config/settings.service';
@@ -30,6 +30,15 @@ export interface CompletionResult {
   latencyMs: number;
 }
 
+/** Το αποτέλεσμα του ελέγχου του D10 — ποτέ exception, πάντα απάντηση. */
+export type ModelVerification =
+  | { readonly supported: true }
+  | {
+      readonly supported: false;
+      readonly reason: 'unsupported' | 'unknown-model' | 'unreachable';
+      readonly detail: string;
+    };
+
 /**
  * Ο διαχωρισμός του D17 μέσα σε έναν client: το κλειδί, το base url και το
  * transport (timeout, retries) είναι **bootstrap** και μπαίνουν στην κατασκευή
@@ -41,7 +50,7 @@ export interface CompletionResult {
  * ίσχυε ποτέ χωρίς restart.
  */
 @Injectable()
-export class OpenRouterClient implements OnModuleInit {
+export class OpenRouterClient {
   private static readonly BACKOFF_BASE_MS = 200;
 
   private readonly logger = new Logger(OpenRouterClient.name);
@@ -60,26 +69,23 @@ export class OpenRouterClient implements OnModuleInit {
   }
 
   /**
-   * Ο έλεγχος τρέχει στο boot του Nest. Αν πετάξει, το `app.init()`
-   * αποτυγχάνει και η διεργασία δεν σηκώνεται — αυτό είναι το «crash».
+   * Ο έλεγχος του D10: το μοντέλο δηλώνει `structured_outputs` στα
+   * `supported_parameters` του `GET /models`;
    *
-   * **Παραμένει crash-on-boot σε αυτό το task.** Η μετατροπή του σε readiness
-   * gate (D18: η εφαρμογή σηκώνεται αρύθμιστη και το `/health/ready` απαντά
-   * 503) είναι το T29 — μία αλλαγή συμπεριφοράς ανά task.
+   * **Ήταν boot check που κρασάριζε τη διεργασία· τώρα απαντά.** Το D18 τον
+   * μετακίνησε στο readiness (και, στο T31, πριν την αποθήκευση της ρύθμισης)
+   * επειδή ένα λάθος μοντέλο δεν πρέπει να εμποδίζει την εφαρμογή να σηκωθεί
+   * για να σερβίρει ακριβώς το API που θα το διόρθωνε. Η λογική είναι η ίδια:
+   * μοντέλο που δεν υποστηρίζει structured outputs αγνοεί σιωπηλά το
+   * `response_format`, το zod validation αποτυγχάνει και **κάθε** email
+   * καταλήγει σε `NEEDS_REVIEW`.
+   *
+   * Δεν πετά ποτέ — ούτε καν σε αποτυχία δικτύου: ο καλών (`ReadinessService`)
+   * χρειάζεται διαγνώσιμο 503, όχι 500.
    */
-  async onModuleInit(): Promise<void> {
-    const settings = await this.settings.snapshot();
-
-    if (!settings.openRouterVerifyModelOnBoot) {
-      return;
-    }
-    await this.verifyModelSupportsStructuredOutputs(settings);
-  }
-
-  private async verifyModelSupportsStructuredOutputs(
-    settings: SettingsSnapshot,
-  ): Promise<void> {
-    const slug = requireSetting(settings, 'openRouterModel');
+  async verifyModelSupportsStructuredOutputs(
+    model: string,
+  ): Promise<ModelVerification> {
     let entries: OpenRouterModelEntry[];
 
     try {
@@ -95,34 +101,37 @@ export class OpenRouterClient implements OnModuleInit {
       const body = (await response.json()) as { data?: OpenRouterModelEntry[] };
       entries = body.data ?? [];
     } catch (error) {
-      // Δικτυακή αποτυχία στο boot check δεν μπλοκάρει το deploy — το
-      // circuit breaker (T20) καλύπτει το runtime.
-      this.logger.warn(
-        `Ο έλεγχος μοντέλου στο boot απέτυχε (${(error as Error).message}). ` +
-          `Συνεχίζω χωρίς επιβεβαίωση ότι το "${slug}" υποστηρίζει structured outputs.`,
-      );
-      return;
+      return {
+        supported: false,
+        reason: 'unreachable',
+        detail:
+          `Ο έλεγχος του μοντέλου "${model}" δεν ολοκληρώθηκε: το OpenRouter δεν ` +
+          `απάντησε (${this.describe(error)}).`,
+      };
     }
 
-    const entry = entries.find((candidate) => candidate.id === slug);
+    const entry = entries.find((candidate) => candidate.id === model);
 
     if (!entry) {
-      throw new Error(
-        `Το μοντέλο "${slug}" (openRouterModel) δεν βρέθηκε στη λίστα μοντέλων του OpenRouter.`,
-      );
+      return {
+        supported: false,
+        reason: 'unknown-model',
+        detail: `Το μοντέλο "${model}" δεν βρέθηκε στη λίστα μοντέλων του OpenRouter.`,
+      };
     }
 
     if (!(entry.supported_parameters ?? []).includes('structured_outputs')) {
-      throw new Error(
-        `Το μοντέλο "${slug}" δεν υποστηρίζει structured_outputs. ` +
+      return {
+        supported: false,
+        reason: 'unsupported',
+        detail:
+          `Το μοντέλο "${model}" δεν υποστηρίζει structured_outputs. ` +
           'Θα αγνοούσε σιωπηλά το response_format, το zod validation θα αποτύγχανε ' +
           'και κάθε email θα κατέληγε σε NEEDS_REVIEW.',
-      );
+      };
     }
 
-    this.logger.log(
-      `Το μοντέλο "${slug}" επιβεβαιώθηκε ότι υποστηρίζει structured outputs.`,
-    );
+    return { supported: true };
   }
 
   async complete(request: CompletionRequest): Promise<CompletionResult> {

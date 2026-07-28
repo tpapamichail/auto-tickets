@@ -1,9 +1,5 @@
 import { z } from 'zod';
-import {
-  REQUIRED_SETTINGS,
-  SETTINGS_DEFINITION,
-  readSettingsFromEnv,
-} from './settings.schema';
+import { readSettingsFromEnv } from './settings.schema';
 
 /**
  * **Μόνο οι bootstrap μεταβλητές** (D17): ό,τι χρειάζεται για να σηκωθεί η
@@ -156,10 +152,15 @@ function formatProblems(problems: EnvProblem[]): string {
  * Το μήνυμα σφάλματος απαριθμεί ΟΛΑ τα λάθη ταυτόχρονα, όχι μόνο το πρώτο.
  *
  * Οι λειτουργικές ρυθμίσεις **δεν** επιστρέφονται (τις σερβίρει ο
- * `SettingsService` από τη Mongo με fallback στο env), αλλά εξακολουθούν να
- * επικυρώνονται εδώ και να απαιτούνται στο boot όπως πριν: η μετάβαση στην
- * κατάσταση `UNCONFIGURED` (D18), όπου η εφαρμογή σηκώνεται αρύθμιστη, είναι
- * το T29 — μία αλλαγή συμπεριφοράς ανά task.
+ * `SettingsService` από τη Mongo με fallback στο env) και **δεν απαιτούνται**
+ * πια στο boot (D18): η εφαρμογή σηκώνεται αρύθμιστη, το `/health/ready`
+ * απαντά 503 με τη λίστα των ελλείψεων και ο `ReadinessService` κρατά poller
+ * και worker σε παύση μέχρι να συμπληρωθούν. Ένα deployment χωρίς folder id
+ * δεν πρέπει να εμποδίζει την ίδια την εφαρμογή που θα το όριζε να σηκωθεί.
+ *
+ * Ό,τι **υπάρχει** στο env εξακολουθεί να επικυρώνεται εδώ: μια λειτουργική
+ * μεταβλητή με άκυρη τιμή (`POLL_PAGE_SIZE=abc`) είναι λάθος αρχείου, όχι
+ * ελλιπής ρύθμιση, και δεν εκφράζεται ως `ReadinessProblem`.
  */
 export function validateEnv(
   raw: Record<string, string | undefined>,
@@ -183,14 +184,6 @@ export function validateEnv(
       message: issue.message,
     })),
   );
-  for (const key of REQUIRED_SETTINGS) {
-    if (!(key in fromEnv.values)) {
-      problems.push({
-        path: SETTINGS_DEFINITION[key].env,
-        message: 'είναι υποχρεωτικό πεδίο',
-      });
-    }
-  }
 
   if (!bootstrap.success || problems.length > 0) {
     throw new Error(formatProblems(problems));

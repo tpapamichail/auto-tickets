@@ -14,6 +14,8 @@ import { SettingsService } from './../src/config/settings.service';
 interface HealthBody {
   status: string;
   details: Record<string, { status: string; message?: string }>;
+  /** Οι indicators που έπεσαν — υπάρχει μόνο σε 503. */
+  error?: Record<string, { status: string; message?: string }>;
 }
 
 const bodyOf = (response: { body: unknown }): HealthBody =>
@@ -57,15 +59,16 @@ describe('AppModule (e2e)', () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
-      // Από το T22 το `AppModule` φορτώνει και το `ClassificationModule`, του
-      // οποίου ο `OpenRouterClient` κάνει **live κλήση** στο OpenRouter στο
-      // `onModuleInit` (boot check του D10). Δύο λόγοι που δεν την θέλουμε
-      // εδώ: το test θα εξαρτιόταν από δίκτυο και από τρίτο API για να
-      // ελέγξει health endpoints, και θα έσκαγε ολόκληρο για λόγο άσχετο με
-      // ό,τι μετράει. Ο ίδιος ο έλεγχος καλύπτεται από το
-      // `openrouter.client.spec.ts` και παραμένει ενεργός στην παραγωγή.
+      // Ο έλεγχος του D10 δεν τρέχει πια στο boot (T29/D18) αλλά από το
+      // `/health/ready`, το οποίο **αυτό** το test χτυπά. Ο λόγος που τον
+      // αντικαθιστούμε μένει ο ίδιος: δεν θέλουμε τα health endpoints να
+      // εξαρτώνται από δίκτυο και από τρίτο API. Ο ίδιος ο έλεγχος καλύπτεται
+      // από το `openrouter.client.spec.ts` και παραμένει ενεργός στην παραγωγή.
       .overrideProvider(OpenRouterClient)
-      .useValue({})
+      .useValue({
+        verifyModelSupportsStructuredOutputs: () =>
+          Promise.resolve({ supported: true }),
+      })
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -124,11 +127,46 @@ describe('AppModule (e2e)', () => {
   });
 
   describe('GET /health/ready', () => {
-    it('απαντά 200 και επιβεβαιώνει ότι ο BullMQ worker τρέχει', async () => {
-      const response = await request(httpServer()).get('/health/ready');
+    /**
+     * Το Terminus βάζει τους indicators στο `details` όταν όλα είναι up και
+     * στο `error` όταν κάτι έπεσε — εδώ μας ενδιαφέρει η κατάσταση καθενός,
+     * όχι σε ποιο από τα δύο κλειδιά κατέληξε.
+     */
+    const indicatorsOf = (response: {
+      body: unknown;
+    }): Record<string, { status: string }> => ({
+      ...bodyOf(response).details,
+      ...(bodyOf(response).error ?? {}),
+    });
 
-      expect(response.status).toBe(200);
-      expect(bodyOf(response).details.triage_worker.status).toBe('up');
+    it('επιβεβαιώνει ότι Mongo, Redis και ο BullMQ worker είναι ζωντανά', async () => {
+      const indicators = indicatorsOf(
+        await request(httpServer()).get('/health/ready'),
+      );
+
+      expect(indicators.mongodb.status).toBe('up');
+      expect(indicators.redis.status).toBe('up');
+      expect(indicators.triage_worker.status).toBe('up');
+    });
+
+    /**
+     * D18: το readiness είναι 200 **μόνο** όταν το instance μπορεί όντως να
+     * δουλέψει μηνύματα — δηλαδή και οι ρυθμίσεις είναι στη θέση τους.
+     *
+     * Το test δεν προδικάζει την κατάσταση **αυτού** του περιβάλλοντος: αν το
+     * `.env`/η βάση δεν έχουν τις υποχρεωτικές λειτουργικές ρυθμίσεις, το
+     * σωστό αποτέλεσμα είναι 503 με τη λίστα τους — και αυτό ακριβώς ελέγχεται
+     * εδώ, ως **συνέπεια**. Η ίδια η κατάσταση `UNCONFIGURED` δοκιμάζεται
+     * ντετερμινιστικά στο `test/e2e/unconfigured.e2e-spec.ts`.
+     */
+    it('απαντά 200 ή 503 ανάλογα με το αν οι ρυθμίσεις είναι πλήρεις', async () => {
+      const response = await request(httpServer()).get('/health/ready');
+      const indicators = indicatorsOf(response);
+
+      expect(indicators.settings).toBeDefined();
+      expect(response.status).toBe(
+        indicators.settings.status === 'up' ? 200 : 503,
+      );
     });
   });
 

@@ -1,6 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ScheduleModule, SchedulerRegistry } from '@nestjs/schedule';
 
+import { ReadinessService } from '../config/readiness.service';
 import { SettingsService } from '../config/settings.service';
 import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
@@ -12,6 +14,17 @@ import { ClaimReaperService } from './claim-reaper.service';
 import { IngestionModule } from './ingestion.module';
 import { POLL_INTERVAL_NAME, PollerService } from './poller.service';
 import { WatermarkStore } from './watermark.store';
+
+/**
+ * Αδειάζει την ουρά των microtasks. Ο κύκλος έχει πολλά διαδοχικά `await`
+ * (ρυθμίσεις → gate ετοιμότητας → lock), και ένας μετρημένος αριθμός από
+ * `await Promise.resolve()` θα έσπαγε κάθε φορά που προστίθεται ένα ακόμη.
+ */
+const flushMicrotasks = async (times = 10): Promise<void> => {
+  for (let tick = 0; tick < times; tick += 1) {
+    await Promise.resolve();
+  }
+};
 
 /** Promise που το test ελέγχει πότε θα λυθεί — για κύκλους «εν εξελίξει». */
 const deferred = <T>(): {
@@ -67,6 +80,7 @@ describe('PollerService', () => {
   let addInterval: jest.Mock;
   let deleteInterval: jest.Mock;
   let doesExist: jest.Mock;
+  let isReady: jest.Mock<Promise<boolean>, []>;
 
   let settings: {
     pollIntervalSeconds: number;
@@ -112,6 +126,7 @@ describe('PollerService', () => {
     addInterval = jest.fn();
     deleteInterval = jest.fn();
     doesExist = jest.fn().mockReturnValue(true);
+    isReady = jest.fn(() => Promise.resolve(true));
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -133,6 +148,7 @@ describe('PollerService', () => {
           },
         },
         { provide: MetricsService, useValue: { recordPollCycle } },
+        { provide: ReadinessService, useValue: { isReady } },
         {
           provide: SchedulerRegistry,
           useValue: { addInterval, deleteInterval, doesExist },
@@ -173,6 +189,66 @@ describe('PollerService', () => {
       jest.advanceTimersByTime(POLL_INTERVAL_SECONDS * 1000 * 3);
 
       expect(listMessages).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * Το gate του D18: όσο λείπει έστω μία υποχρεωτική ρύθμιση, ο poller δεν
+   * σαρώνει. Η παύση **δεν είναι επιλογή του χρήστη** (αυτό είναι το
+   * `pollerEnabled`) αλλά συνέπεια κατάστασης, και αίρεται μόνη της.
+   */
+  describe('κατάσταση UNCONFIGURED (D18)', () => {
+    it('δεν κάνει καμία κλήση προς το Zoho όταν λείπουν ρυθμίσεις', async () => {
+      isReady.mockResolvedValue(false);
+
+      await service.pollOnce();
+
+      expect(listMessages).not.toHaveBeenCalled();
+    });
+
+    it('δεν πιάνει ούτε καν το lock — δεν μπλοκάρει τον στόλο για το τίποτα', async () => {
+      isReady.mockResolvedValue(false);
+
+      await service.pollOnce();
+
+      expect(acquireLock).not.toHaveBeenCalled();
+      expect(setWatermark).not.toHaveBeenCalled();
+    });
+
+    it('προειδοποιεί μία φορά ανά μετάβαση, όχι σε κάθε κύκλο', async () => {
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      isReady.mockResolvedValue(false);
+
+      await service.pollOnce();
+      await service.pollOnce();
+      await service.pollOnce();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('ξεχωρίζει το «λείπει ρύθμιση» από το «ο διαχειριστής το έσβησε»', async () => {
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      isReady.mockResolvedValue(false);
+
+      await service.pollOnce();
+
+      expect(String(warn.mock.calls[0][0])).toMatch(/ρυθμίσ/);
+      expect(String(warn.mock.calls[0][0])).not.toMatch(/pollerEnabled/);
+    });
+
+    it('ξαναρχίζει μόνος του μόλις συμπληρωθούν οι ρυθμίσεις — χωρίς restart', async () => {
+      isReady.mockResolvedValue(false);
+      await service.pollOnce();
+      expect(listMessages).not.toHaveBeenCalled();
+
+      isReady.mockResolvedValue(true);
+      await service.pollOnce();
+
+      expect(listMessages).toHaveBeenCalled();
     });
   });
 
@@ -439,9 +515,8 @@ describe('PollerService', () => {
       listMessages.mockReturnValue(pending.promise);
 
       const first = service.pollOnce();
-      // Δύο ticks: ο κύκλος διαβάζει πρώτα τις ρυθμίσεις και μετά ζητά lock.
-      await Promise.resolve();
-      await Promise.resolve();
+      // Ο κύκλος διαβάζει ρυθμίσεις, περνά το gate και μετά ζητά lock.
+      await flushMicrotasks();
 
       await service.pollOnce();
 
@@ -468,7 +543,7 @@ describe('PollerService', () => {
       await service.onModuleInit();
 
       jest.advanceTimersByTime(POLL_INTERVAL_SECONDS * 1000);
-      await Promise.resolve();
+      await flushMicrotasks();
 
       expect(acquireLock).toHaveBeenCalledTimes(1);
     });
@@ -514,7 +589,7 @@ describe('PollerService', () => {
       acquireLock.mockClear();
 
       jest.advanceTimersByTime(30 * 1000);
-      await Promise.resolve();
+      await flushMicrotasks();
 
       expect(acquireLock).toHaveBeenCalledTimes(1);
     });
@@ -558,8 +633,7 @@ describe('PollerService', () => {
       listMessages.mockReturnValue(pending.promise);
 
       const cycle = service.pollOnce();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
 
       await service.onModuleDestroy();
 

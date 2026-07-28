@@ -215,11 +215,27 @@ describe('validateEnv', () => {
     expect(() => validateEnv(env)).toThrow(/ZOHO_CLIENT_ID/);
   });
 
-  it('σκάει όταν λείπει το ZOHO_MAIL_SKIPPED_FOLDER_ID', () => {
+  /**
+   * D18: οι **λειτουργικές** ρυθμίσεις δεν απαιτούνται πια στο boot. Μέχρι το
+   * T28 το `validateEnv` τις απαιτούσε, οπότε ένα deployment χωρίς folder id
+   * δεν σηκωνόταν καθόλου — δηλαδή δεν σηκωνόταν ούτε το API που θα το
+   * όριζε. Η έλλειψη φαίνεται τώρα στο `/health/ready` και κρατά τον poller
+   * και τον worker σε παύση, χωρίς να ρίχνει τη διεργασία.
+   */
+  it('δεν σκάει όταν λείπει λειτουργική ρύθμιση — η εφαρμογή σηκώνεται αρύθμιστη', () => {
     const env = validEnv();
     delete env.ZOHO_MAIL_SKIPPED_FOLDER_ID;
+    delete env.ZOHO_MAIL_ACCOUNT_ID;
+    delete env.OPENROUTER_MODEL;
 
-    expect(() => validateEnv(env)).toThrow(/ZOHO_MAIL_SKIPPED_FOLDER_ID/);
+    expect(() => validateEnv(env)).not.toThrow();
+  });
+
+  it('εξακολουθεί να σκάει για **bootstrap** μεταβλητή που λείπει', () => {
+    const env = validEnv();
+    delete env.MONGO_URI;
+
+    expect(() => validateEnv(env)).toThrow(/MONGO_URI/);
   });
 
   it('σκάει όταν το TOKEN_ENCRYPTION_KEY δεν είναι hex 64 χαρακτήρων', () => {
