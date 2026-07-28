@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Queue } from 'bullmq';
 
-import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import {
   TRIAGE_QUEUE,
@@ -15,8 +15,9 @@ import { TRIAGE_JOB_ID_PREFIX } from './poller.service';
  * Μέγιστος αριθμός φορών που ο reaper ξανα-βάζει στην ουρά ένα CLAIMED
  * μήνυμα πριν το χαρακτηρίσει οριστικά FAILED.
  *
- * Η τιμή έρχεται από `CLAIM_REAPER_MAX_ATTEMPTS` (default 5) — τα thresholds
- * είναι env vars, όχι constants, ώστε να ρυθμίζονται χωρίς redeploy.
+ * Η τιμή έρχεται από το `claimReaperMaxAttempts` του `SettingsService`
+ * (default 5) — τα thresholds είναι ρυθμίσεις, όχι constants, ώστε να
+ * αλλάζουν χωρίς redeploy (D17).
  */
 
 /**
@@ -42,7 +43,7 @@ export class ClaimReaperService {
   constructor(
     private readonly processedMessages: ProcessedMessageRepository,
     @Inject(TRIAGE_QUEUE) private readonly queue: Queue<TriageJobData>,
-    private readonly config: AppConfigService,
+    private readonly settings: SettingsService,
   ) {}
 
   /**

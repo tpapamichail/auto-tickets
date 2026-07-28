@@ -34,11 +34,33 @@ services:
     # Δεσμεύεται μόνο στο loopback, δεν εκτίθεται στο δίκτυο.
     ports:
       - '127.0.0.1:27017:27017'
+    # Replica set ενός μέλους — όχι για αντίγραφα, αλλά επειδή οι
+    # multi-document transactions της Mongo απαιτούν replica set. Χωρίς αυτό,
+    # το SettingsRepository (T27) δεν μπορεί να γράψει ατομικά τη ρύθμιση και
+    # την εγγραφή ιστορικού της, και αναγκάζεται σε αντιστάθμιση με σειρά
+    # εγγραφών και κατώφλια ηλικίας.
+    command:
+      - mongod
+      - --replSet
+      - rs0
+      - --bind_ip_all
     volumes:
       - mongo-data:/data/db
+    # Το healthcheck κάνει και το initiate: το `--replSet` μόνο του αφήνει τον
+    # server σε κατάσταση που δεν δέχεται εγγραφές μέχρι να διαμορφωθεί το set.
+    # Το `rs.status()` πετά `NotYetInitialized` την πρώτη φορά — το catch το
+    # αρχικοποιεί, και από εκεί κι έπειτα η εντολή είναι απλός έλεγχος υγείας.
+    #
+    # Το μέλος δηλώνεται ως `localhost:27017` επειδή η εφαρμογή τρέχει στο host,
+    # όχι μέσα στο compose network: ο driver παίρνει τη διεύθυνση από το ίδιο το
+    # replica set, και το όνομα του container δεν επιλύεται έξω από το δίκτυο.
     healthcheck:
       test:
-        ['CMD-SHELL', 'mongosh --quiet --eval "db.adminCommand({ping:1}).ok"']
+        - CMD-SHELL
+        - >-
+          mongosh --quiet --eval 'try { rs.status().ok } catch (e) {
+          rs.initiate({ _id: "rs0", members: [{ _id: 0, host:
+          "localhost:27017" }] }).ok }'
       interval: 10s
       timeout: 5s
       retries: 5

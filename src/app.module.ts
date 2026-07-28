@@ -7,6 +7,7 @@ import { AdminModule } from './admin/admin.module';
 import { ClassificationModule } from './classification/classification.module';
 import { AppConfigService } from './config/app-config.service';
 import { ConfigModule } from './config/config.module';
+import { SettingsModule } from './config/settings.module';
 import { HealthModule } from './health/health.module';
 import { IngestionModule } from './ingestion/ingestion.module';
 import { MetricsModule } from './metrics/metrics.module';
@@ -111,7 +112,10 @@ export function buildPinoParams(config: LoggerConfig): Params {
 /**
  * Το root module — από το T22 και μετά, ολόκληρη η εφαρμογή.
  *
- * - `ConfigModule` — global, επικυρώνει το env στο boot.
+ * - `ConfigModule` — global, επικυρώνει το env στο boot (bootstrap μόνο, D17).
+ * - `SettingsModule` — global, οι λειτουργικές ρυθμίσεις από τη Mongo με
+ *   fallback στο env. Μπαίνει **μετά** το `PersistenceModule`, του οποίου το
+ *   `SettingsRepository` είναι η πηγή του.
  * - `LoggerModule` — pino με redaction (δες `PINO_REDACT_PATHS`).
  * - `MongooseModule.forRootAsync` — η **σύνδεση** στη Mongo. Το
  *   `MongooseCoreModule` είναι global, οπότε το `PersistenceModule` και ο
@@ -149,6 +153,7 @@ export function buildPinoParams(config: LoggerConfig): Params {
       useFactory: (config: AppConfigService) => ({ uri: config.mongoUri }),
     }),
     PersistenceModule,
+    SettingsModule,
     QueueModule,
     ZohoModule,
     ClassificationModule,

@@ -5,6 +5,8 @@ import request from 'supertest';
 
 import { BearerGuard } from '../admin/bearer.guard';
 import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { TriageQueueMetrics } from '../queue/queue.module';
 import { MetricsAuthGuard } from './metrics-auth.guard';
 import { MetricsController } from './metrics.controller';
@@ -12,19 +14,18 @@ import { MetricsService } from './metrics.service';
 
 const VALID_TOKEN = 'a'.repeat(48);
 
-type MetricsConfigStub = Pick<
-  AppConfigService,
-  'metricsRequireAuth' | 'adminBearerToken'
->;
+type MetricsConfigStub = Pick<AppConfigService, 'adminBearerToken'>;
 
 describe('MetricsController', () => {
   let app: INestApplication;
   const httpServer = (): Server => app.getHttpServer() as Server;
-  let configStub: { metricsRequireAuth: boolean; adminBearerToken: string };
+  let configStub: { adminBearerToken: string };
+  let settingsStub: { metricsRequireAuth: boolean };
   let queueMetrics: { getQueueDepth: jest.Mock };
 
   beforeEach(async () => {
-    configStub = { metricsRequireAuth: false, adminBearerToken: VALID_TOKEN };
+    configStub = { adminBearerToken: VALID_TOKEN };
+    settingsStub = { metricsRequireAuth: false };
     queueMetrics = { getQueueDepth: jest.fn().mockResolvedValue(0) };
 
     const moduleRef = await Test.createTestingModule({
@@ -36,6 +37,15 @@ describe('MetricsController', () => {
         {
           provide: AppConfigService,
           useValue: configStub as MetricsConfigStub,
+        },
+        {
+          provide: SettingsService,
+          useValue: {
+            // Κάθε αίτημα διαβάζει εκ νέου: η ρύθμιση ζει πια στη βάση και
+            // μπορεί να αλλάξει ανάμεσα σε δύο scrapes.
+            snapshot: (): Promise<SettingsSnapshot> =>
+              Promise.resolve(settingsStub as unknown as SettingsSnapshot),
+          },
         },
         { provide: TriageQueueMetrics, useValue: queueMetrics },
       ],
@@ -100,7 +110,7 @@ describe('MetricsController', () => {
 
   describe('GET /metrics — προστασία με METRICS_REQUIRE_AUTH', () => {
     it('με METRICS_REQUIRE_AUTH=false απαντά χωρίς token', async () => {
-      configStub.metricsRequireAuth = false;
+      settingsStub.metricsRequireAuth = false;
 
       const response = await request(httpServer()).get('/metrics');
 
@@ -108,7 +118,7 @@ describe('MetricsController', () => {
     });
 
     it('με METRICS_REQUIRE_AUTH=true και χωρίς token επιστρέφει 401', async () => {
-      configStub.metricsRequireAuth = true;
+      settingsStub.metricsRequireAuth = true;
 
       const response = await request(httpServer()).get('/metrics');
 
@@ -116,7 +126,7 @@ describe('MetricsController', () => {
     });
 
     it('με METRICS_REQUIRE_AUTH=true και λάθος token επιστρέφει 401', async () => {
-      configStub.metricsRequireAuth = true;
+      settingsStub.metricsRequireAuth = true;
 
       const response = await request(httpServer())
         .get('/metrics')
@@ -126,7 +136,7 @@ describe('MetricsController', () => {
     });
 
     it('με METRICS_REQUIRE_AUTH=true και σωστό token επιστρέφει 200', async () => {
-      configStub.metricsRequireAuth = true;
+      settingsStub.metricsRequireAuth = true;
 
       const response = await request(httpServer())
         .get('/metrics')
@@ -137,11 +147,22 @@ describe('MetricsController', () => {
     });
 
     it('δεν διαρρέει το αναμενόμενο token στο σώμα της απόρριψης', async () => {
-      configStub.metricsRequireAuth = true;
+      settingsStub.metricsRequireAuth = true;
 
       const response = await request(httpServer()).get('/metrics');
 
       expect(JSON.stringify(response.body)).not.toContain(VALID_TOKEN);
+    });
+
+    it('σέβεται την αλλαγή της ρύθμισης χωρίς restart', async () => {
+      settingsStub.metricsRequireAuth = false;
+      const before = await request(httpServer()).get('/metrics');
+
+      settingsStub.metricsRequireAuth = true;
+      const after = await request(httpServer()).get('/metrics');
+
+      expect(before.status).toBe(200);
+      expect(after.status).toBe(401);
     });
   });
 });

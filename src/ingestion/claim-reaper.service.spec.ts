@@ -16,7 +16,8 @@ import {
   ClaimInput,
   ProcessedMessageRepository,
 } from '../persistence/repositories/processed-message.repository';
-import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { TRIAGE_QUEUE, TRIAGE_QUEUE_NAME } from '../queue/queue.constants';
 import { ClaimReaperService } from './claim-reaper.service';
 
@@ -61,10 +62,13 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
       providers: [
         ClaimReaperService,
         {
-          provide: AppConfigService,
+          provide: SettingsService,
           useValue: {
-            claimReaperStaleMinutes: STALE_MINUTES,
-            claimReaperMaxAttempts: CLAIM_REAPER_MAX_ATTEMPTS,
+            snapshot: (): Promise<SettingsSnapshot> =>
+              Promise.resolve({
+                claimReaperStaleMinutes: STALE_MINUTES,
+                claimReaperMaxAttempts: CLAIM_REAPER_MAX_ATTEMPTS,
+              } as unknown as SettingsSnapshot),
           },
         },
         {
