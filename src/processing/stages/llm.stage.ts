@@ -1,16 +1,12 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 
 import { ClassificationSchema } from '../../classification/llm/classification.schema';
 import {
   LlmClassifierService,
   decideFromClassification,
 } from '../../classification/llm/classifier.service';
-// `import type` υποχρεωτικά: το `ConfidenceThresholds` εμφανίζεται σε
-// υπογραφή με decorator, και με `isolatedModules` + `emitDecoratorMetadata`
-// ο compiler απαιτεί να ξέρει ότι είναι μόνο τύπος (TS1272).
-import type { ConfidenceThresholds } from '../../classification/llm/classifier.service';
+import type { LlmClassifierSettings } from '../../classification/llm/classifier.service';
 import { PROMPT_VERSION } from '../../classification/llm/prompt';
-import { AppConfigService } from '../../config/app-config.service';
 import { MetricsService } from '../../metrics/metrics.service';
 import { ClassificationAuditRepository } from '../../persistence/repositories/classification-audit.repository';
 import { Decision, PipelineContext } from '../pipeline.types';
@@ -57,11 +53,18 @@ export class LlmStage {
     private readonly classifier: LlmClassifierService,
     private readonly metrics: MetricsService,
     private readonly audits: ClassificationAuditRepository,
-    @Inject(AppConfigService) private readonly config: ConfidenceThresholds,
   ) {}
 
-  async execute(ctx: PipelineContext): Promise<DecisionOutcome> {
-    const replayed = await this.replayStoredClassification(ctx);
+  /**
+   * Οι ρυθμίσεις έρχονται ως **παράμετρος** από την pipeline (D17): το ίδιο
+   * κατώφλι πρέπει να ισχύει και για την αρχική ταξινόμηση και για την
+   * επαναχρησιμοποίησή της σε επανάληψη του job.
+   */
+  async execute(
+    ctx: PipelineContext,
+    settings: LlmClassifierSettings,
+  ): Promise<DecisionOutcome> {
+    const replayed = await this.replayStoredClassification(ctx, settings);
 
     if (replayed !== null) {
       const outcome = decideFromLlm(replayed);
@@ -78,7 +81,7 @@ export class LlmStage {
       return outcome;
     }
 
-    const decision = await this.classifier.classify(ctx);
+    const decision = await this.classifier.classify(ctx, settings);
     const outcome = decideFromLlm(decision);
 
     this.trackCircuitBreaker(decision);
@@ -108,6 +111,7 @@ export class LlmStage {
    */
   private async replayStoredClassification(
     ctx: PipelineContext,
+    settings: LlmClassifierSettings,
   ): Promise<Decision | null> {
     let stored: Record<string, unknown> | null;
 
@@ -141,7 +145,7 @@ export class LlmStage {
       return null;
     }
 
-    return decideFromClassification(parsed.data, this.config);
+    return decideFromClassification(parsed.data, settings);
   }
 
   /**

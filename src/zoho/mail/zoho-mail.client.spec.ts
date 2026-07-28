@@ -6,6 +6,8 @@ import nock from 'nock';
 
 import { ZohoApiError } from '../../common/errors/domain-errors';
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import {
   ZohoMailApiEnvelope,
@@ -48,6 +50,13 @@ function authStub(): AuthStub {
  * (`sleep`/`random` stubs) ώστε τα 5 retries να μη στοιχίζουν
  * δευτερόλεπτα πραγματικού χρόνου.
  */
+/** Ο `SettingsService` ως stub: μόνο το `snapshot()` χρησιμοποιείται. */
+function settingsStub(values: Record<string, unknown>): SettingsService {
+  return {
+    snapshot: () => Promise.resolve(values as unknown as SettingsSnapshot),
+  } as unknown as SettingsService;
+}
+
 function createClient(auth: AuthStub = authStub()): {
   client: ZohoMailClient;
   auth: AuthStub;
@@ -67,12 +76,18 @@ function createClient(auth: AuthStub = authStub()): {
       }),
   } as unknown as ZohoHttpClientFactory;
 
+  // D17: το base url μένει bootstrap· το accountId είναι λειτουργική ρύθμιση.
   const config = {
     zohoMailBaseUrl: MAIL_HOST,
-    zohoMailAccountId: ACCOUNT_ID,
   } as unknown as AppConfigService;
 
-  return { client: new ZohoMailClient(factory, config), auth, delays };
+  const settings = settingsStub({ zohoMailAccountId: ACCOUNT_ID });
+
+  return {
+    client: new ZohoMailClient(factory, config, settings),
+    auth,
+    delays,
+  };
 }
 
 beforeAll(() => {
@@ -495,9 +510,8 @@ describe('ZohoMailClient — κληρονομεί τη συμπεριφορά re
 describe('ZohoMailClient — boot check φακέλων', () => {
   const FOLDERS = loadFixture<unknown>('folders.json');
 
-  function bootConfig(overrides: Record<string, unknown> = {}) {
+  function bootSettings(overrides: Record<string, unknown> = {}) {
     return {
-      zohoMailBaseUrl: MAIL_HOST,
       zohoMailAccountId: ACCOUNT_ID,
       zohoMailInboxFolderId: '4694303000000008014',
       zohoMailReviewFolderId: '4694303000010059001',
@@ -505,10 +519,10 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       zohoMailSkippedFolderId: '4694303000010059003',
       zohoVerifyFoldersOnBoot: true,
       ...overrides,
-    } as unknown as AppConfigService;
+    };
   }
 
-  function bootClient(config: AppConfigService): ZohoMailClient {
+  function bootClient(settings: Record<string, unknown>): ZohoMailClient {
     const factory = {
       create: (options: Parameters<ZohoHttpClientFactory['create']>[0]) =>
         new ZohoHttpClient(authStub(), {
@@ -519,7 +533,11 @@ describe('ZohoMailClient — boot check φακέλων', () => {
         }),
     } as unknown as ZohoHttpClientFactory;
 
-    return new ZohoMailClient(factory, config);
+    return new ZohoMailClient(
+      factory,
+      { zohoMailBaseUrl: MAIL_HOST } as unknown as AppConfigService,
+      settingsStub(settings),
+    );
   }
 
   it('περνά όταν και τα τέσσερα folder IDs υπάρχουν στον λογαριασμό', async () => {
@@ -528,7 +546,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(200, FOLDERS);
 
     await expect(
-      bootClient(bootConfig()).onModuleInit(),
+      bootClient(bootSettings()).onModuleInit(),
     ).resolves.toBeUndefined();
   });
 
@@ -538,7 +556,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(200, FOLDERS);
 
     const client = bootClient(
-      bootConfig({ zohoMailReviewFolderId: '9999999999999999999' }),
+      bootSettings({ zohoMailReviewFolderId: '9999999999999999999' }),
     );
 
     await expect(client.onModuleInit()).rejects.toThrow(/9999999999999999999/);
@@ -550,7 +568,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(200, FOLDERS);
 
     const client = bootClient(
-      bootConfig({ zohoMailTicketedFolderId: 'λάθος-id' }),
+      bootSettings({ zohoMailTicketedFolderId: 'λάθος-id' }),
     );
 
     await expect(client.onModuleInit()).rejects.toThrow(
@@ -564,7 +582,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(200, FOLDERS);
 
     const client = bootClient(
-      bootConfig({ zohoMailSkippedFolderId: '9999999999999999998' }),
+      bootSettings({ zohoMailSkippedFolderId: '9999999999999999998' }),
     );
 
     await expect(client.onModuleInit()).rejects.toThrow(
@@ -579,7 +597,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(503);
 
     await expect(
-      bootClient(bootConfig()).onModuleInit(),
+      bootClient(bootSettings()).onModuleInit(),
     ).resolves.toBeUndefined();
   });
 
@@ -589,7 +607,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(200, FOLDERS);
 
     await bootClient(
-      bootConfig({ zohoVerifyFoldersOnBoot: false }),
+      bootSettings({ zohoVerifyFoldersOnBoot: false }),
     ).onModuleInit();
 
     expect(scope.isDone()).toBe(false);

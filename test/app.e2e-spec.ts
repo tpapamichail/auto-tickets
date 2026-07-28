@@ -8,6 +8,7 @@ import { AppModule } from './../src/app.module';
 import { OpenRouterClient } from './../src/classification/llm/openrouter.client';
 import { TriageProcessor } from './../src/processing/triage.processor';
 import { AppConfigService } from './../src/config/app-config.service';
+import { SettingsService } from './../src/config/settings.service';
 
 /** Το σχήμα της απάντησης του Terminus, όσο χρειάζεται εδώ. */
 interface HealthBody {
@@ -32,6 +33,7 @@ describe('AppModule (e2e)', () => {
   let app: INestApplication<App>;
   const httpServer = (): Server => app.getHttpServer() as Server;
   let config: AppConfigService;
+  let settings: SettingsService;
 
   /**
    * Είχε ξεκινήσει ο BullMQ worker τη στιγμή που δηλώθηκε η pipeline;
@@ -70,16 +72,25 @@ describe('AppModule (e2e)', () => {
     await app.init();
 
     config = app.get(AppConfigService);
+    settings = app.get(SettingsService);
   }, 60_000);
 
   afterAll(async () => {
     await app.close();
   }, 30_000);
 
-  /** Χτυπά το `/metrics` με token μόνο όταν το config το απαιτεί. */
-  const requestMetrics = () => {
+  /**
+   * Το `metricsRequireAuth` είναι πλέον **λειτουργική** ρύθμιση (D17): έρχεται
+   * από τον `SettingsService` (Mongo → env → default), όχι από το
+   * `AppConfigService`. Το `ADMIN_BEARER_TOKEN` μένει bootstrap secret.
+   */
+  const metricsRequireAuth = async (): Promise<boolean> =>
+    (await settings.snapshot()).metricsRequireAuth;
+
+  /** Χτυπά το `/metrics` με token μόνο όταν η ρύθμιση το απαιτεί. */
+  const requestMetrics = async () => {
     const call = request(httpServer()).get('/metrics');
-    return config.metricsRequireAuth
+    return (await metricsRequireAuth())
       ? call.set('Authorization', `Bearer ${config.adminBearerToken}`)
       : call;
   };
@@ -146,8 +157,8 @@ describe('AppModule (e2e)', () => {
       expect(response.text).toMatch(/^triage_queue_depth \d+$/m);
     });
 
-    it('με METRICS_REQUIRE_AUTH=true απορρίπτει αίτημα χωρίς token', async () => {
-      if (!config.metricsRequireAuth) {
+    it('με metricsRequireAuth=true απορρίπτει αίτημα χωρίς token', async () => {
+      if (!(await metricsRequireAuth())) {
         // Το `.env` αυτού του περιβάλλοντος έχει την προστασία απενεργοποιημένη
         // — ο έλεγχος του 401 καλύπτεται από το unit test του controller.
         return;

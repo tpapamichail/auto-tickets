@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-import { AppConfigService } from '../../config/app-config.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
   AuditRecord,
@@ -26,6 +26,15 @@ interface CallOutcome {
   outputTokens: number;
   latencyMs: number;
 }
+
+/** Το υποσύνολο των ρυθμίσεων που διαβάζει ο classifier — τίποτα άλλο. */
+export type LlmClassifierSettings = Pick<
+  SettingsSnapshot,
+  | 'llmSupportConfidenceThreshold'
+  | 'llmNotSupportConfidenceThreshold'
+  | 'llmCircuitBreakerFailures'
+  | 'llmCircuitBreakerCooldownMs'
+>;
 
 const NO_CALL: CallOutcome = {
   rawResponse: '',
@@ -55,22 +64,39 @@ export class LlmClassifierService {
    */
   private readonly breaker: CircuitBreaker;
 
+  /**
+   * Οι ρυθμίσεις της **τρέχουσας** κλήσης. Ο breaker είναι σύγχρονος και
+   * μακρόβιος (η κατάστασή του ζει πέρα από ένα μήνυμα), οπότε δεν μπορεί να
+   * δεχτεί το snapshot ως παράμετρο· διαβάζει από εδώ τη στιγμή που χρειάζεται
+   * τα κατώφλια. `null` πριν την πρώτη κλήση — ο breaker το αντιμετωπίζει ως
+   * «άγνωστο κατώφλι» και δεν ανοίγει ποτέ, ποτέ δεν πετά.
+   */
+  private currentSettings: LlmClassifierSettings | null = null;
+
   constructor(
-    private readonly config: AppConfigService,
     private readonly client: OpenRouterClient,
     private readonly auditRepository: ClassificationAuditRepository,
     private readonly metrics: MetricsService,
   ) {
     this.breaker = new CircuitBreaker({
-      failureThreshold: () => this.config.llmCircuitBreakerFailures,
-      cooldownMs: () => this.config.llmCircuitBreakerCooldownMs,
+      failureThreshold: () => this.currentSettings?.llmCircuitBreakerFailures,
+      cooldownMs: () => this.currentSettings?.llmCircuitBreakerCooldownMs,
       logger: this.logger,
     });
   }
 
-  async classify(ctx: PipelineContext): Promise<Decision> {
+  /**
+   * Οι ρυθμίσεις έρχονται ως **παράμετρος** από το `llm` stage, που τις πήρε
+   * από το ένα snapshot του job (D17).
+   */
+  async classify(
+    ctx: PipelineContext,
+    settings: LlmClassifierSettings,
+  ): Promise<Decision> {
+    this.currentSettings = settings;
+
     try {
-      return await this.run(ctx);
+      return await this.run(ctx, settings);
     } catch (error) {
       // Δίχτυ ασφαλείας: εδώ φτάνει μόνο ό,τι δεν προβλέψαμε.
       this.logger.error(
@@ -80,7 +106,10 @@ export class LlmClassifierService {
     }
   }
 
-  private async run(ctx: PipelineContext): Promise<Decision> {
+  private async run(
+    ctx: PipelineContext,
+    settings: LlmClassifierSettings,
+  ): Promise<Decision> {
     const zohoMessageId = this.messageId(ctx);
     const redactedText = ctx?.redactedText;
 
@@ -173,15 +202,16 @@ export class LlmClassifierService {
     outcome.parsedResult = parsed.value;
     await this.writeAudit(zohoMessageId, redactedText, outcome);
 
-    return this.decide(zohoMessageId, parsed.value, outcome);
+    return this.decide(zohoMessageId, parsed.value, outcome, settings);
   }
 
   private decide(
     zohoMessageId: string,
     classification: ClassificationResult,
     outcome: CallOutcome,
+    settings: ConfidenceThresholds,
   ): Decision {
-    const decision = decideFromClassification(classification, this.config);
+    const decision = decideFromClassification(classification, settings);
 
     this.logger.log(
       `[${zohoMessageId}] LLM → ${decision.kind} ` +
@@ -242,9 +272,9 @@ export class LlmClassifierService {
   }
 }
 
-/** Το υποσύνολο του config που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη. */
+/** Το υποσύνολο των ρυθμίσεων που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη. */
 export type ConfidenceThresholds = Pick<
-  AppConfigService,
+  SettingsSnapshot,
   'llmSupportConfidenceThreshold' | 'llmNotSupportConfidenceThreshold'
 >;
 

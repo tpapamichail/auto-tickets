@@ -1,7 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { ScheduleModule, SchedulerRegistry } from '@nestjs/schedule';
 
-import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import { MailMessageSummary } from '../processing/pipeline.types';
@@ -67,7 +68,7 @@ describe('PollerService', () => {
   let deleteInterval: jest.Mock;
   let doesExist: jest.Mock;
 
-  let config: {
+  let settings: {
     pollIntervalSeconds: number;
     pollPageSize: number;
     pollMaxPages: number;
@@ -90,7 +91,7 @@ describe('PollerService', () => {
   beforeEach(async () => {
     jest.useFakeTimers({ now: NOW_MS });
 
-    config = {
+    settings = {
       pollIntervalSeconds: POLL_INTERVAL_SECONDS,
       pollPageSize: POLL_PAGE_SIZE,
       pollMaxPages: POLL_MAX_PAGES,
@@ -122,7 +123,15 @@ describe('PollerService', () => {
         },
         { provide: ProcessedMessageRepository, useValue: { claim } },
         { provide: TRIAGE_QUEUE, useValue: { add: queueAdd } },
-        { provide: AppConfigService, useValue: config },
+        {
+          // Οι ρυθμίσεις διαβάζονται ανά κύκλο: αλλαγή στη βάση πρέπει να
+          // πιάνει χωρίς restart (D17).
+          provide: SettingsService,
+          useValue: {
+            snapshot: () =>
+              Promise.resolve(settings as unknown as SettingsSnapshot),
+          },
+        },
         { provide: MetricsService, useValue: { recordPollCycle } },
         {
           provide: SchedulerRegistry,
@@ -140,8 +149,8 @@ describe('PollerService', () => {
   });
 
   describe('POLLER_ENABLED', () => {
-    it('δηλώνει τον κύκλο στον scheduler όταν ο poller είναι ενεργός', () => {
-      service.onModuleInit();
+    it('δηλώνει τον κύκλο στον scheduler όταν ο poller είναι ενεργός', async () => {
+      await service.onModuleInit();
 
       expect(addInterval).toHaveBeenCalledWith(
         POLL_INTERVAL_NAME,
@@ -149,18 +158,18 @@ describe('PollerService', () => {
       );
     });
 
-    it('δεν δηλώνει κανέναν κύκλο όταν ο poller είναι απενεργοποιημένος', () => {
-      config.pollerEnabled = false;
+    it('δεν δηλώνει κανέναν κύκλο όταν ο poller είναι απενεργοποιημένος', async () => {
+      settings.pollerEnabled = false;
 
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(addInterval).not.toHaveBeenCalled();
     });
 
-    it('δεν χτυπά το Zoho όταν ο poller είναι απενεργοποιημένος', () => {
-      config.pollerEnabled = false;
+    it('δεν χτυπά το Zoho όταν ο poller είναι απενεργοποιημένος', async () => {
+      settings.pollerEnabled = false;
 
-      service.onModuleInit();
+      await service.onModuleInit();
       jest.advanceTimersByTime(POLL_INTERVAL_SECONDS * 1000 * 3);
 
       expect(listMessages).not.toHaveBeenCalled();
@@ -375,7 +384,7 @@ describe('PollerService', () => {
 
   describe('όριο σελίδων', () => {
     it('προειδοποιεί όταν εξαντλήσει το POLL_MAX_PAGES χωρίς να πιάσει το watermark', async () => {
-      config.pollMaxPages = 2;
+      settings.pollMaxPages = 2;
       getWatermark.mockResolvedValue(
         new Date(NOW_MS - 10 * 24 * 60 * MINUTE_MS),
       );
@@ -394,7 +403,7 @@ describe('PollerService', () => {
     });
 
     it('δεν προειδοποιεί όταν το όριο σελίδων συνέπεσε με το τέλος του φακέλου', async () => {
-      config.pollMaxPages = 2;
+      settings.pollMaxPages = 2;
       getWatermark.mockResolvedValue(
         new Date(NOW_MS - 10 * 24 * 60 * MINUTE_MS),
       );
@@ -430,6 +439,8 @@ describe('PollerService', () => {
       listMessages.mockReturnValue(pending.promise);
 
       const first = service.pollOnce();
+      // Δύο ticks: ο κύκλος διαβάζει πρώτα τις ρυθμίσεις και μετά ζητά lock.
+      await Promise.resolve();
       await Promise.resolve();
 
       await service.pollOnce();
@@ -443,8 +454,8 @@ describe('PollerService', () => {
   });
 
   describe('χρονισμός κύκλου', () => {
-    it('καταχωρεί interval ίσο με POLL_INTERVAL_SECONDS στο boot', () => {
-      service.onModuleInit();
+    it('καταχωρεί interval ίσο με POLL_INTERVAL_SECONDS στο boot', async () => {
+      await service.onModuleInit();
 
       expect(addInterval).toHaveBeenCalledWith(
         POLL_INTERVAL_NAME,
@@ -454,7 +465,7 @@ describe('PollerService', () => {
     });
 
     it('τρέχει κύκλο όταν περάσει το POLL_INTERVAL_SECONDS', async () => {
-      service.onModuleInit();
+      await service.onModuleInit();
 
       jest.advanceTimersByTime(POLL_INTERVAL_SECONDS * 1000);
       await Promise.resolve();
@@ -480,9 +491,58 @@ describe('PollerService', () => {
     });
   });
 
+  describe('αλλαγή του POLL_INTERVAL_SECONDS εν λειτουργία', () => {
+    it('ξαναστήνει το interval όταν η ρύθμιση αλλάξει', async () => {
+      await service.onModuleInit();
+      addInterval.mockClear();
+
+      settings.pollIntervalSeconds = 30;
+      await service.pollOnce();
+
+      expect(deleteInterval).toHaveBeenCalledWith(POLL_INTERVAL_NAME);
+      expect(addInterval).toHaveBeenCalledWith(
+        POLL_INTERVAL_NAME,
+        expect.anything(),
+      );
+    });
+
+    it('ο νέος κύκλος τρέχει με τη νέα περίοδο', async () => {
+      await service.onModuleInit();
+
+      settings.pollIntervalSeconds = 30;
+      await service.pollOnce();
+      acquireLock.mockClear();
+
+      jest.advanceTimersByTime(30 * 1000);
+      await Promise.resolve();
+
+      expect(acquireLock).toHaveBeenCalledTimes(1);
+    });
+
+    it('δεν αγγίζει το interval όταν η ρύθμιση δεν άλλαξε', async () => {
+      await service.onModuleInit();
+      addInterval.mockClear();
+
+      await service.pollOnce();
+
+      expect(deleteInterval).not.toHaveBeenCalled();
+      expect(addInterval).not.toHaveBeenCalled();
+    });
+
+    it('δεν στήνει interval όταν ο poller δεν έχει ξεκινήσει καθόλου', async () => {
+      settings.pollerEnabled = false;
+      await service.onModuleInit();
+
+      settings.pollIntervalSeconds = 30;
+      await service.pollOnce();
+
+      expect(addInterval).not.toHaveBeenCalled();
+    });
+  });
+
   describe('graceful shutdown', () => {
     it('σταματά το interval και δεν ξεκινά νέο κύκλο', async () => {
-      service.onModuleInit();
+      await service.onModuleInit();
 
       await service.onModuleDestroy();
       await service.pollOnce();

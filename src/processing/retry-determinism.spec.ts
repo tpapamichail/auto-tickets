@@ -9,7 +9,8 @@ import {
   CompletionResult,
   OpenRouterClient,
 } from '../classification/llm/openrouter.client';
-import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
 import { PersistenceModule } from '../persistence/persistence.module';
 import { ClassificationAuditRepository } from '../persistence/repositories/classification-audit.repository';
@@ -113,13 +114,13 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
 
   /** Ολόκληρη η pipeline με πραγματικό classifier, repositories και Mongo. */
   function createHarness(): Harness {
-    const config = {
+    const settings = {
       llmSupportConfidenceThreshold: 0.7,
       llmNotSupportConfidenceThreshold: 0.7,
       llmCircuitBreakerFailures: 5,
       llmCircuitBreakerCooldownMs: 60_000,
       shadowMode: false,
-    } as unknown as AppConfigService;
+    } as unknown as SettingsSnapshot;
 
     const metrics = {
       recordLlm: jest.fn(),
@@ -135,7 +136,6 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
       .mockResolvedValue(completion(FLIPPED));
 
     const classifier = new LlmClassifierService(
-      config,
       { complete } as unknown as OpenRouterClient,
       audits,
       metrics,
@@ -173,10 +173,13 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
       fetchContent,
       normalize,
       rules,
-      new LlmStage(classifier, metrics, audits, config),
+      new LlmStage(classifier, metrics, audits),
       act,
       new FinalizeStage(processedMessages, act, metrics),
       metrics,
+      {
+        snapshot: () => Promise.resolve(settings),
+      } as unknown as SettingsService,
     );
 
     return { pipeline, complete, actExecute, moveForDecision, audits };

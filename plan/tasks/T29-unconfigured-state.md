@@ -84,7 +84,24 @@ isReady(): Promise<boolean>   // cached, φθηνό — το καλεί ο polle
 Και τα δύο gates αίρονται **μόνα τους** μόλις συμπληρωθούν οι ρυθμίσεις, χωρίς
 restart. Αυτό είναι το βασικό acceptance του task.
 
-### 4. Το `POLLER_ENABLED` παραμένει ξεχωριστό
+### 4. Το `MissingSettingError` δεν πρέπει να φτάνει ποτέ στο runtime
+
+Το T28 πρόσθεσε `requireSetting(snapshot, key)` και `MissingSettingError` στο
+`src/config/settings.types.ts`. Σήμερα δεν πετούν ποτέ, γιατί το `validateEnv`
+εξακολουθεί να απαιτεί τα required στο boot.
+
+**Εσύ αφαιρείς αυτή την απαίτηση** — άρα από εδώ και πέρα το `requireSetting`
+είναι το τελευταίο δίχτυ, όχι νεκρός κώδικας. Τα gates σου πρέπει να το
+προλαβαίνουν παντού: αν ένα μονοπάτι φτάσει σε `requireSetting` και πετάξει,
+είναι **δικό σου κενό**, όχι σωστή συμπεριφορά.
+
+Πέρνα από κάθε call site (`zoho-mail.client`, `zoho-desk.client`,
+`openrouter.client`, `act.stage`, `poller.service`) και βεβαιώσου ότι
+προστατεύεται είτε από το readiness gate είτε από τον έλεγχο του worker.
+Πρόσθεσε test που το κατοχυρώνει: με ελλιπείς ρυθμίσεις **κανένα**
+`MissingSettingError` δεν διαφεύγει προς τα logs ή προς την ουρά.
+
+### 5. Το `POLLER_ENABLED` παραμένει ξεχωριστό
 
 Είναι επιλογή του χρήστη· το `UNCONFIGURED` είναι συνέπεια κατάστασης (D18).
 Κράτα τα διακριτά στα logs και στις μετρικές — «ο διαχειριστής το έσβησε» και

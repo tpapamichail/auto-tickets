@@ -2,6 +2,8 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import nock from 'nock';
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { OpenRouterClient } from './openrouter.client';
 
 const HOST = 'https://openrouter.test';
@@ -10,28 +12,55 @@ const MODEL = 'vendor/model-x';
 
 type ConfigOverrides = Partial<Record<string, unknown>>;
 
-function configStub(overrides: ConfigOverrides = {}): AppConfigService {
-  return {
-    openRouterApiKey: 'test-key',
-    openRouterBaseUrl: `${HOST}${BASE_PATH}`,
-    openRouterModel: MODEL,
-    openRouterAppUrl: 'https://app.test',
-    openRouterAppTitle: 'zoho-triage',
-    openRouterTimeoutMs: 500,
-    openRouterMaxRetries: 2,
-    openRouterVerifyModelOnBoot: false,
-    openRouterEnablePromptCache: false,
-    ...overrides,
-  } as unknown as AppConfigService;
+/**
+ * Ο διαχωρισμός του D17 φαίνεται εδώ: κλειδί, base url και transport μένουν
+ * bootstrap (`AppConfigService`), ενώ μοντέλο, attribution και τα δύο flags
+ * είναι **λειτουργικές** ρυθμίσεις και έρχονται από τον `SettingsService`.
+ */
+const BOOTSTRAP_DEFAULTS: Record<string, unknown> = {
+  openRouterApiKey: 'test-key',
+  openRouterBaseUrl: `${HOST}${BASE_PATH}`,
+  openRouterTimeoutMs: 500,
+  openRouterMaxRetries: 2,
+};
+
+const SETTINGS_DEFAULTS: Record<string, unknown> = {
+  openRouterModel: MODEL,
+  openRouterAppUrl: 'https://app.test',
+  openRouterAppTitle: 'zoho-triage',
+  openRouterVerifyModelOnBoot: false,
+  openRouterEnablePromptCache: false,
+};
+
+function pick(
+  base: Record<string, unknown>,
+  overrides: ConfigOverrides,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = { ...base };
+  for (const key of Object.keys(base)) {
+    if (key in overrides) {
+      values[key] = overrides[key];
+    }
+  }
+  return values;
 }
 
 async function createClient(
   overrides: ConfigOverrides = {},
 ): Promise<OpenRouterClient> {
+  const settings = pick(SETTINGS_DEFAULTS, overrides) as SettingsSnapshot;
+
   const moduleRef = await Test.createTestingModule({
     providers: [
       OpenRouterClient,
-      { provide: AppConfigService, useValue: configStub(overrides) },
+      {
+        provide: AppConfigService,
+        useValue: pick(BOOTSTRAP_DEFAULTS, overrides),
+      },
+      {
+        provide: SettingsService,
+        useValue: { snapshot: () => Promise.resolve(settings) },
+      },
     ],
   }).compile();
 

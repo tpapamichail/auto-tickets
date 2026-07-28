@@ -1,12 +1,9 @@
 import { z } from 'zod';
 import {
   REQUIRED_SETTINGS,
-  SETTINGS_DEFAULTS,
   SETTINGS_DEFINITION,
-  SETTING_KEYS,
   readSettingsFromEnv,
 } from './settings.schema';
-import type { Settings, SettingKey } from './settings.schema';
 
 /**
  * **Μόνο οι bootstrap μεταβλητές** (D17): ό,τι χρειάζεται για να σηκωθεί η
@@ -115,19 +112,11 @@ export const envSchema = z.object({
 export type BootstrapEnv = z.infer<typeof envSchema>;
 
 /**
- * ΜΕΤΑΒΑΤΙΚΟ — φεύγει στο T28.
- *
- * Οι λειτουργικές ρυθμίσεις εξακολουθούν να εκτίθενται με τα ονόματα των env
- * μεταβλητών τους, ώστε το `AppConfigService` να δουλεύει αμετάβλητο μέχρι να
- * υπάρξει ο `SettingsService` που θα τις σερβίρει από τη Mongo. Οι ορισμοί
- * **δεν** διπλασιάζονται: ο τύπος και οι τιμές παράγονται από το
- * `SETTINGS_DEFINITION`.
+ * Ό,τι βλέπει το `AppConfigService` — **μόνο** bootstrap (D17). Οι
+ * λειτουργικές ρυθμίσεις δεν περνούν από εδώ: τις διαβάζει ο `SettingsService`
+ * κατευθείαν από το περιβάλλον, ως τελευταίο fallback μετά τη Mongo.
  */
-type OperationalEnv = {
-  [K in SettingKey as (typeof SETTINGS_DEFINITION)[K]['env']]: Settings[K];
-};
-
-export type EnvConfig = BootstrapEnv & OperationalEnv;
+export type EnvConfig = BootstrapEnv;
 
 /**
  * Μετατρέπει κενά strings ('') σε undefined ώστε προαιρετικές/με-default
@@ -161,23 +150,16 @@ function formatProblems(problems: EnvProblem[]): string {
   ].join('\n');
 }
 
-/** ΜΕΤΑΒΑΤΙΚΟ (T28): οι λειτουργικές τιμές με τα ονόματα του env. */
-function toEnvNames(settings: Settings): OperationalEnv {
-  const values: Record<string, unknown> = {};
-  for (const key of SETTING_KEYS) {
-    values[SETTINGS_DEFINITION[key].env] = settings[key];
-  }
-  return values as OperationalEnv;
-}
-
 /**
  * Validate-on-boot entrypoint — περνιέται ως `validate` στο
  * `ConfigModule.forRoot()`. Αν σκάσει, το Nest crash-άρει στο bootstrap.
  * Το μήνυμα σφάλματος απαριθμεί ΟΛΑ τα λάθη ταυτόχρονα, όχι μόνο το πρώτο.
  *
- * Οι λειτουργικές ρυθμίσεις περνούν από το `settings.schema.ts` και —μέχρι
- * το T28— εξακολουθούν να απαιτούνται στο boot όπως πριν· η μετάβαση στην
- * κατάσταση `UNCONFIGURED` (D18) είναι το T29.
+ * Οι λειτουργικές ρυθμίσεις **δεν** επιστρέφονται (τις σερβίρει ο
+ * `SettingsService` από τη Mongo με fallback στο env), αλλά εξακολουθούν να
+ * επικυρώνονται εδώ και να απαιτούνται στο boot όπως πριν: η μετάβαση στην
+ * κατάσταση `UNCONFIGURED` (D18), όπου η εφαρμογή σηκώνεται αρύθμιστη, είναι
+ * το T29 — μία αλλαγή συμπεριφοράς ανά task.
  */
 export function validateEnv(
   raw: Record<string, string | undefined>,
@@ -214,6 +196,5 @@ export function validateEnv(
     throw new Error(formatProblems(problems));
   }
 
-  const settings = { ...SETTINGS_DEFAULTS, ...fromEnv.values } as Settings;
-  return { ...bootstrap.data, ...toEnvNames(settings) };
+  return bootstrap.data;
 }

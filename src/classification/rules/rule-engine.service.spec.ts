@@ -1,6 +1,5 @@
 import { Test } from '@nestjs/testing';
 
-import { AppConfigService } from '../../config/app-config.service';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { ThreadTicketMap } from '../../persistence/schemas/thread-ticket-map.schema';
 import {
@@ -63,7 +62,7 @@ describe('parseHeaderBlock', () => {
 describe('RuleEngineService', () => {
   let service: RuleEngineService;
   let findByThreadId: jest.Mock<Promise<ThreadTicketMap | null>, [string]>;
-  let config: { blockedDomains: string[]; dropSenders: string[] };
+  let settings: { blockedDomains: string[]; dropSenders: string[] };
 
   const summary = (
     overrides: Partial<MailMessageSummary> = {},
@@ -96,7 +95,7 @@ describe('RuleEngineService', () => {
   beforeEach(async () => {
     findByThreadId = jest.fn<Promise<ThreadTicketMap | null>, [string]>();
     findByThreadId.mockResolvedValue(null);
-    config = {
+    settings = {
       blockedDomains: ['mailchimp.com', 'sendgrid.net'],
       dropSenders: ['noreply@', 'no-reply@', 'mailer-daemon@'],
     };
@@ -104,12 +103,18 @@ describe('RuleEngineService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         RuleEngineService,
-        { provide: AppConfigService, useValue: config },
         { provide: ThreadTicketMapRepository, useValue: { findByThreadId } },
       ],
     }).compile();
 
-    service = moduleRef.get(RuleEngineService);
+    const engine = moduleRef.get(RuleEngineService);
+
+    // Οι λίστες φτάνουν ως παράμετρος (D17 — ένα snapshot ανά job). Το
+    // wrapper τις περνά, ώστε τα tests να μιλούν για κανόνες και όχι για
+    // υπογραφές.
+    service = {
+      evaluate: (ctx) => engine.evaluate(ctx, settings),
+    } as RuleEngineService;
   });
 
   describe('κανόνας #1 — αυτόματα μηνύματα', () => {
@@ -244,7 +249,7 @@ describe('RuleEngineService', () => {
     });
 
     it('ταιριάζει ως prefix του local part όταν το pattern δεν έχει @', async () => {
-      config.dropSenders = ['bounce'];
+      settings.dropSenders = ['bounce'];
 
       const outcome = await service.evaluate(
         context({
@@ -260,7 +265,7 @@ describe('RuleEngineService', () => {
     });
 
     it('ΔΕΝ κάνει SKIP κανέναν αποστολέα όταν η λίστα είναι κενή', async () => {
-      config.dropSenders = [];
+      settings.dropSenders = [];
 
       const outcome = await service.evaluate(
         context({ summary: summary({ fromAddress: 'noreply@shop.example' }) }),
@@ -316,7 +321,7 @@ describe('RuleEngineService', () => {
     });
 
     it('ΔΕΝ μπλοκάρει κανένα μήνυμα όταν τα BLOCKED_DOMAINS είναι κενά', async () => {
-      config.blockedDomains = [];
+      settings.blockedDomains = [];
 
       const outcome = await service.evaluate(
         context({

@@ -109,7 +109,7 @@ export class SettingsService {
     opts: { expectedVersion: number; changedBy: string },
   ): Promise<SettingsSnapshot> {
     const stored = await this.repository.save({
-      values: values as Record<string, unknown>,
+      values,
       expectedVersion: opts.expectedVersion,
       changedBy: opts.changedBy,
     });
@@ -224,7 +224,9 @@ export class SettingsService {
 
 /** Οι λίστες παγώνουν κι αυτές: immutable snapshot σημαίνει σε κάθε βάθος. */
 function freezeValue(value: unknown): unknown {
-  return Array.isArray(value) ? Object.freeze([...value]) : value;
+  return Array.isArray(value)
+    ? Object.freeze([...(value as unknown[])])
+    : value;
 }
 
 /** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά connection string. */

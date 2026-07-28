@@ -5,6 +5,8 @@ import { Logger } from '@nestjs/common';
 import nock from 'nock';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ZohoApiError } from '../../common/errors/domain-errors';
 import {
   ZohoHttpClient,
@@ -75,12 +77,18 @@ function createHarness(): Harness {
       } as ConstructorParameters<typeof ZohoHttpClient>[1]),
   } as unknown as ZohoHttpClientFactory;
 
+  // D17: το base url μένει bootstrap (region)· το orgId είναι λειτουργική
+  // ρύθμιση και διαβάζεται ανά κλήση.
   const config = {
     zohoDeskBaseUrl: DESK_HOST,
-    zohoDeskOrgId: ORG_ID,
   } as unknown as AppConfigService;
 
-  const client = new ZohoDeskClient(factory, config);
+  const settings = {
+    snapshot: () =>
+      Promise.resolve({ zohoDeskOrgId: ORG_ID } as unknown as SettingsSnapshot),
+  } as unknown as SettingsService;
+
+  const client = new ZohoDeskClient(factory, config, settings);
 
   return { client, auth, delays };
 }

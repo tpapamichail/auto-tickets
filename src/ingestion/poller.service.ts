@@ -8,7 +8,9 @@ import {
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Queue } from 'bullmq';
 
-import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
+import { requireSetting } from '../config/settings.types';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import { MailMessageSummary } from '../processing/pipeline.types';
@@ -40,6 +42,11 @@ export const TRIAGE_JOB_ID_PREFIX = 'mail-';
 
 const MINUTE_MS = 60_000;
 
+/** Πόσο κρατά το lock ένας κύκλος, με βάση την τρέχουσα περίοδο σάρωσης. */
+function lockTtlMs(intervalSeconds: number): number {
+  return intervalSeconds * LOCK_TTL_INTERVALS * 1000;
+}
+
 /**
  * Ο poller του Zoho Mail (T13).
  *
@@ -49,13 +56,19 @@ const MINUTE_MS = 60_000;
  * ένα μήνυμα (το claim είναι idempotent) παρά μηδέν φορές.
  *
  * **Χρονισμός.** Το `@Cron` του `@nestjs/schedule` δέχεται μόνο σταθερά στο
- * decorator, ενώ το `POLL_INTERVAL_SECONDS` είναι env var — δεν υπάρχει τρόπος
+ * decorator, ενώ το `pollIntervalSeconds` είναι ρύθμιση — δεν υπάρχει τρόπος
  * να μπει εκεί χωρίς να γίνει η περίοδος hardcoded (ή να στρογγυλοποιηθεί σε
  * cron expression, που δεν εκφράζει π.χ. 90 δευτερόλεπτα). Γι' αυτό ο κύκλος
  * δηλώνεται δυναμικά στο `onModuleInit` ως `setInterval` καταχωρημένο στο
- * `SchedulerRegistry`: κρατά την τιμή του config, παραμένει ορατό/διαχειρίσιμο
- * από το Nest και καθαρίζεται ντετερμινιστικά στο shutdown. Ο `ClaimReaper`
- * (T14) μένει σε `@Cron` γιατί εκεί η περίοδος **είναι** σταθερή.
+ * `SchedulerRegistry`: παραμένει ορατό/διαχειρίσιμο από το Nest και
+ * καθαρίζεται ντετερμινιστικά στο shutdown. Ο `ClaimReaper` (T14) μένει σε
+ * `@Cron` γιατί εκεί η περίοδος **είναι** σταθερή.
+ *
+ * **Η περίοδος αλλάζει runtime** (D17): το `setInterval` παγώνει την τιμή που
+ * είχε τη στιγμή που στήθηκε, οπότε κάθε κύκλος συγκρίνει τη ρύθμιση με την
+ * ενεργή περίοδο και ξαναστήνει το interval όταν διαφέρουν. Χωρίς αυτό η
+ * ρύθμιση θα φαινόταν αποθηκευμένη αλλά δεν θα ίσχυε μέχρι το επόμενο
+ * restart — χειρότερο από το να μην υπήρχε.
  *
  * Ο `pollOnce()` είναι public ώστε τα tests (και μελλοντικά ένα admin
  * endpoint) να τρέχουν έναν κύκλο χωρίς να περιμένουν τον scheduler.
@@ -78,34 +91,75 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
   /** Το token του lock όσο τρέχει κύκλος — το χρειάζεται το shutdown. */
   private lockToken: string | null = null;
 
+  /**
+   * Η περίοδος του **ενεργού** `setInterval`, σε δευτερόλεπτα. `null` όταν
+   * δεν έχει στηθεί κανένα (poller απενεργοποιημένος) — τότε καμία αλλαγή
+   * ρύθμισης δεν στήνει interval από το πουθενά.
+   */
+  private activeIntervalSeconds: number | null = null;
+
   constructor(
     private readonly mail: ZohoMailClient,
     private readonly watermarks: WatermarkStore,
     private readonly processedMessages: ProcessedMessageRepository,
     @Inject(TRIAGE_QUEUE) private readonly queue: Queue<TriageJobData>,
-    private readonly config: AppConfigService,
+    private readonly settings: SettingsService,
     private readonly metrics: MetricsService,
     private readonly scheduler: SchedulerRegistry,
   ) {}
 
-  onModuleInit(): void {
-    // `POLLER_ENABLED=false` σημαίνει «το instance δεν σαρώνει εισερχόμενα»:
+  async onModuleInit(): Promise<void> {
+    const settings = await this.settings.snapshot();
+
+    // `pollerEnabled=false` σημαίνει «το instance δεν σαρώνει εισερχόμενα»:
     // ο worker, ο reaper και τα endpoints δουλεύουν κανονικά. Χρήσιμο σε e2e
     // και σε τοπικό τρέξιμο χωρίς έγκυρα credentials Zoho — αλλιώς το boot και
     // μόνο αρκεί για να χτυπηθεί το πραγματικό API.
-    if (!this.config.pollerEnabled) {
+    if (!settings.pollerEnabled) {
       this.logger.warn(
-        'Ο poller είναι απενεργοποιημένος (POLLER_ENABLED=false) — ' +
+        'Ο poller είναι απενεργοποιημένος (pollerEnabled=false) — ' +
           'κανένας κύκλος σάρωσης δεν θα τρέξει.',
       );
       return;
     }
 
+    this.scheduleCycle(settings.pollIntervalSeconds);
+  }
+
+  /** Στήνει το `setInterval` και θυμάται την περίοδό του. */
+  private scheduleCycle(intervalSeconds: number): void {
     const interval = setInterval(() => {
       void this.pollOnce();
-    }, this.config.pollIntervalSeconds * 1000);
+    }, intervalSeconds * 1000);
 
     this.scheduler.addInterval(POLL_INTERVAL_NAME, interval);
+    this.activeIntervalSeconds = intervalSeconds;
+  }
+
+  /**
+   * Ξαναστήνει τον κύκλο όταν η ρύθμιση διαφέρει από την ενεργή περίοδο.
+   *
+   * Δεν στήνει interval από το μηδέν: αν ο poller ξεκίνησε απενεργοποιημένος,
+   * μια αλλαγή περιόδου δεν είναι εντολή να αρχίσει να σαρώνει.
+   */
+  private reschedule(intervalSeconds: number): void {
+    if (
+      this.activeIntervalSeconds === null ||
+      this.activeIntervalSeconds === intervalSeconds
+    ) {
+      return;
+    }
+
+    this.logger.log(
+      `Η συχνότητα σάρωσης άλλαξε από ${this.activeIntervalSeconds}s σε ` +
+        `${intervalSeconds}s — ο κύκλος ξαναστήνεται.`,
+    );
+
+    if (this.scheduler.doesExist('interval', POLL_INTERVAL_NAME)) {
+      this.scheduler.deleteInterval(POLL_INTERVAL_NAME);
+    }
+
+    this.scheduleCycle(intervalSeconds);
   }
 
   /**
@@ -117,6 +171,7 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
    */
   async onModuleDestroy(): Promise<void> {
     this.isShuttingDown = true;
+    this.activeIntervalSeconds = null;
 
     if (this.scheduler.doesExist('interval', POLL_INTERVAL_NAME)) {
       this.scheduler.deleteInterval(POLL_INTERVAL_NAME);
@@ -150,9 +205,16 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
 
     this.isRunning = true;
     try {
+      // Ένα snapshot ανά κύκλο (D17): interval, paging και folder πρέπει να
+      // προέρχονται από την ίδια έκδοση ρυθμίσεων.
+      const settings = await this.settings.snapshot();
+      this.reschedule(settings.pollIntervalSeconds);
+
       // `debug` και όχι `warn`: σε στόλο με πολλά instances το κλειδωμένο
       // lock είναι η **κανονική** κατάσταση, όχι πρόβλημα.
-      const token = await this.watermarks.acquireLock(this.lockTtlMs);
+      const token = await this.watermarks.acquireLock(
+        lockTtlMs(settings.pollIntervalSeconds),
+      );
       if (token === null) {
         this.logger.debug(
           'Ο κύκλος poll παραλείπεται: το lock το κρατά άλλο instance.',
@@ -163,7 +225,7 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
       this.lockToken = token;
       const startedAt = Date.now();
       try {
-        await this.runCycle();
+        await this.runCycle(settings);
       } catch (error) {
         // Το watermark **δεν** έχει προχωρήσει (το `setWatermark` είναι το
         // τελευταίο βήμα του `runCycle`), άρα τίποτα δεν χάνεται.
@@ -181,16 +243,12 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private get lockTtlMs(): number {
-    return this.config.pollIntervalSeconds * LOCK_TTL_INTERVALS * 1000;
-  }
-
   /**
    * Client-side paging πάνω στο `messages/view` (D8): το Zoho δεν δέχεται
    * φίλτρο `receivedTime >`, οπότε διαβάζουμε φθίνουσα και σταματάμε μόνοι
    * μας στο κατώφλι.
    */
-  private async runCycle(): Promise<void> {
+  private async runCycle(settings: SettingsSnapshot): Promise<void> {
     const watermark = await this.watermarks.getWatermark();
 
     // Το overlap το εφαρμόζει ο caller — το `WatermarkStore` (T12) επιστρέφει
@@ -200,11 +258,12 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
       watermark === null
         ? null
         : new Date(
-            watermark.getTime() - this.config.pollOverlapMinutes * MINUTE_MS,
+            watermark.getTime() - settings.pollOverlapMinutes * MINUTE_MS,
           );
 
-    const pageSize = this.config.pollPageSize;
-    const maxPages = this.config.pollMaxPages;
+    const pageSize = settings.pollPageSize;
+    const maxPages = settings.pollMaxPages;
+    const folderId = requireSetting(settings, 'zohoMailInboxFolderId');
 
     let start = 1;
     let pages = 0;
@@ -216,7 +275,7 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
 
     for (;;) {
       const page = await this.mail.listMessages({
-        folderId: this.config.zohoMailInboxFolderId,
+        folderId,
         start,
         limit: pageSize,
       });
@@ -250,7 +309,7 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
           break;
         }
 
-        if (await this.claimAndEnqueue(message)) {
+        if (await this.claimAndEnqueue(message, settings)) {
           enqueued += 1;
         }
       }
@@ -316,7 +375,10 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
    * `false` = το έχει ήδη πιάσει κάποιος· σιωπηλό skip, όχι log γραμμή ανά
    * μήνυμα (με overlap 10' αυτό είναι η συνήθης περίπτωση).
    */
-  private async claimAndEnqueue(message: MailMessageSummary): Promise<boolean> {
+  private async claimAndEnqueue(
+    message: MailMessageSummary,
+    settings: SettingsSnapshot,
+  ): Promise<boolean> {
     // Χωρίς `zohoThreadId`: το Zoho δεν το δίνει στο `messages/view`. Το
     // συμπληρώνει το `fetch-content` stage από τα RFC 5322 headers, πριν
     // τρέξει ο rule engine που το χρειάζεται (rule #3).
@@ -326,7 +388,7 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
       fromAddress: message.fromAddress,
       subject: message.subject,
       receivedTime: message.receivedTime,
-      shadowMode: this.config.shadowMode,
+      shadowMode: settings.shadowMode,
     });
 
     if (!claimed) {

@@ -1,5 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
@@ -86,6 +88,7 @@ export class TriagePipeline implements OnModuleInit {
     private readonly act: ActStage,
     private readonly finalize: FinalizeStage,
     private readonly metrics: MetricsService,
+    private readonly settings: SettingsService,
   ) {}
 
   onModuleInit(): void {
@@ -111,37 +114,49 @@ export class TriagePipeline implements OnModuleInit {
       summary: toSummary(record),
     };
 
+    // **Ένα** immutable snapshot για ολόκληρο το job (D17). Οι ρυθμίσεις
+    // αλλάζουν πλέον runtime· χωρίς αυτό, ένα μήνυμα θα μπορούσε να περάσει το
+    // `llm` stage με το παλιό κατώφλι και το `act` stage με το νέο, δηλαδή να
+    // ταξινομηθεί σύμφωνα με ρύθμιση που δεν υπήρξε ποτέ.
+    //
+    // Μέχρι το T30 το snapshot ταξιδεύει ως **παράμετρος** των stages· τότε θα
+    // μπει στο `PipelineContext` και θα φύγει από τις υπογραφές.
+    const settings = await this.settings.snapshot();
+
     try {
-      await this.execute(ctx);
+      await this.execute(ctx, settings);
     } catch (error) {
       await this.markNeedsReview(ctx, error);
       throw error instanceof StageError ? error.cause : error;
     }
   }
 
-  private async execute(ctx: PipelineContext): Promise<void> {
+  private async execute(
+    ctx: PipelineContext,
+    settings: SettingsSnapshot,
+  ): Promise<void> {
     const content = await stage('fetchContent', () =>
       this.fetchContent.execute(ctx),
     );
 
     await stage('normalize', () =>
-      Promise.resolve(this.normalize.execute(ctx, content)),
+      Promise.resolve(this.normalize.execute(ctx, content, settings)),
     );
 
     // Πρώτο match κερδίζει: αν ο κανόνας αποφάσισε, **καμία** κλήση στο LLM.
-    const ruled = await stage('rules', () => this.rules.execute(ctx));
+    const ruled = await stage('rules', () => this.rules.execute(ctx, settings));
     const outcome: DecisionOutcome =
-      ruled ?? (await stage('llm', () => this.llm.execute(ctx)));
+      ruled ?? (await stage('llm', () => this.llm.execute(ctx, settings)));
 
     ctx.decision = outcome.decision;
     ctx.decisionPath = outcome.decisionPath;
 
     const actResult = await stage('act', () =>
-      this.act.execute(ctx, outcome.decision),
+      this.act.execute(ctx, outcome.decision, settings),
     );
 
     await stage('finalize', () =>
-      this.finalize.execute(ctx, outcome, actResult),
+      this.finalize.execute(ctx, outcome, actResult, settings),
     );
 
     this.logger.log(

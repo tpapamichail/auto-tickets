@@ -1,11 +1,12 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 
 import {
   sanitizeSingleLine,
   sanitizeSubject,
   sanitizeSummary,
 } from '../../common/text/sanitizer';
-import { AppConfigService } from '../../config/app-config.service';
+import { requireSetting } from '../../config/settings.types';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { CreateContactInput } from '../../zoho/desk/dto/contact.dto';
 import { ZohoDeskClient } from '../../zoho/desk/zoho-desk.client';
@@ -17,9 +18,9 @@ import {
   PipelineContext,
 } from '../pipeline.types';
 
-/** Το υποσύνολο του config που χρειάζεται το stage — τίποτα άλλο. */
-export type ActStageConfig = Pick<
-  AppConfigService,
+/** Το υποσύνολο των ρυθμίσεων που χρειάζεται το stage — τίποτα άλλο. */
+export type ActStageSettings = Pick<
+  SettingsSnapshot,
   | 'shadowMode'
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoMailReviewFolderId'
@@ -127,22 +128,31 @@ export class ActStage {
   private readonly logger = new Logger(ActStage.name);
 
   constructor(
-    @Inject(AppConfigService) private readonly config: ActStageConfig,
     private readonly desk: ZohoDeskClient,
     private readonly mail: ZohoMailClient,
     private readonly threadTicketMap: ThreadTicketMapRepository,
   ) {}
 
-  async execute(ctx: PipelineContext, decision: Decision): Promise<ActResult> {
+  /**
+   * Οι ρυθμίσεις έρχονται ως **παράμετρος**: η pipeline παίρνει ένα immutable
+   * snapshot ανά job και το περνά εδώ (D17). Ένα `await settings.snapshot()`
+   * μέσα στο stage θα επέτρεπε στο `SHADOW_MODE` να αλλάξει ανάμεσα στην
+   * εκτέλεση της απόφασης και στη μετακίνηση του email.
+   */
+  async execute(
+    ctx: PipelineContext,
+    decision: Decision,
+    settings: ActStageSettings,
+  ): Promise<ActResult> {
     // ── Ο shadow guard. Ένα σημείο, στην κορυφή, χωρίς εξαιρέσεις. ──
-    if (this.isShadowMode()) {
+    if (this.isShadowMode(settings)) {
       this.log(ctx, `shadow mode — καμία ενέργεια για ${decision.kind}`);
       return { executed: false, wouldBe: decision };
     }
 
     switch (decision.kind) {
       case 'CREATE_TICKET':
-        return this.createTicket(ctx, decision.classification);
+        return this.createTicket(ctx, decision.classification, settings);
       case 'APPEND_TO_TICKET':
         return this.appendToTicket(ctx, decision.deskTicketId);
       // Καμία ενέργεια προς τα έξω: το μόνο που χρειάζονται είναι μετακίνηση,
@@ -175,23 +185,24 @@ export class ActStage {
   async moveForDecision(
     ctx: PipelineContext,
     decision: Decision,
+    settings: ActStageSettings,
   ): Promise<MoveResult> {
-    if (this.isShadowMode()) {
+    if (this.isShadowMode(settings)) {
       this.log(ctx, `shadow mode — καμία μετακίνηση για ${decision.kind}`);
       return { moved: false };
     }
 
     switch (decision.kind) {
       case 'NEEDS_REVIEW':
-        return this.move(ctx, 'review');
+        return this.move(ctx, 'review', settings);
       case 'SKIP':
-        return this.move(ctx, 'skipped');
+        return this.move(ctx, 'skipped', settings);
       // Κάθε μήνυμα καταλήγει σε φάκελο, ώστε το inbox να αδειάζει — το ότι
       // υπάρχει ήδη αντίγραφο στο Desk δεν είναι πια λόγος να μείνει στη θέση
       // του.
       case 'CREATE_TICKET':
       case 'APPEND_TO_TICKET':
-        return this.move(ctx, 'ticketed');
+        return this.move(ctx, 'ticketed', settings);
       default:
         return assertNever(decision);
     }
@@ -202,12 +213,20 @@ export class ActStage {
   private async createTicket(
     ctx: PipelineContext,
     classification: ClassificationResult,
+    settings: ActStageSettings,
   ): Promise<ActResult> {
+    // Πριν από κάθε I/O: χωρίς department το ticket δεν έχει πού να πάει, και
+    // κενό id θα το απέρριπτε το Desk αφού είχε ήδη δημιουργηθεί η επαφή.
+    const departmentId = requireSetting(
+      settings,
+      'zohoDeskDefaultDepartmentId',
+    );
+
     const contactId = await this.resolveContactId(ctx.summary);
 
     const ticket = await this.desk.createTicket({
-      // D3 — ένα department, από config· δεν το αποφασίζει το LLM.
-      departmentId: this.config.zohoDeskDefaultDepartmentId,
+      // D3 — ένα department, από τις ρυθμίσεις· δεν το αποφασίζει το LLM.
+      departmentId,
       contactId,
       subject: sanitizeSubject(classification.suggestedSubject),
       description: buildDescription(ctx, classification),
@@ -336,8 +355,9 @@ export class ActStage {
   private async move(
     ctx: PipelineContext,
     target: 'review' | 'ticketed' | 'skipped',
+    settings: ActStageSettings,
   ): Promise<MoveResult> {
-    const folderId = this.folderId(target);
+    const folderId = this.folderId(target, settings);
 
     if (folderId === null) {
       this.logger.error(
@@ -362,17 +382,20 @@ export class ActStage {
     return { moved: true, folderId };
   }
 
-  /** `null` όταν το id λείπει, είναι κενό ή ο getter πετάει. */
-  private folderId(target: 'review' | 'ticketed' | 'skipped'): string | null {
+  /** `null` όταν το id λείπει, είναι κενό ή η ανάγνωση πετάει. */
+  private folderId(
+    target: 'review' | 'ticketed' | 'skipped',
+    settings: ActStageSettings,
+  ): string | null {
     try {
-      const value = ((): string => {
+      const value = ((): string | undefined => {
         switch (target) {
           case 'review':
-            return this.config.zohoMailReviewFolderId;
+            return settings.zohoMailReviewFolderId;
           case 'ticketed':
-            return this.config.zohoMailTicketedFolderId;
+            return settings.zohoMailTicketedFolderId;
           case 'skipped':
-            return this.config.zohoMailSkippedFolderId;
+            return settings.zohoMailSkippedFolderId;
         }
       })();
 
@@ -385,17 +408,17 @@ export class ActStage {
   // ── Υποδομή ──────────────────────────────────────────────────
 
   /**
-   * **Fail safe.** Αν το `SHADOW_MODE` δεν διαβάζεται (config που πετάει, env
-   * που δεν φορτώθηκε) ή δεν είναι boolean, το stage θεωρεί ότι είμαστε σε
-   * shadow mode. Άγνωστη ρύθμιση δεν επιτρέπεται ποτέ να καταλήξει σε
-   * πραγματικές εγγραφές προς το Desk.
+   * **Fail safe.** Αν το `shadowMode` δεν διαβάζεται (snapshot που πετάει,
+   * ρυθμίσεις που δεν φορτώθηκαν) ή δεν είναι boolean, το stage θεωρεί ότι
+   * είμαστε σε shadow mode. Άγνωστη ρύθμιση δεν επιτρέπεται ποτέ να
+   * καταλήξει σε πραγματικές εγγραφές προς το Desk.
    */
-  private isShadowMode(): boolean {
+  private isShadowMode(settings: ActStageSettings): boolean {
     try {
-      return this.config.shadowMode !== false;
+      return settings.shadowMode !== false;
     } catch {
       this.logger.error(
-        'Το SHADOW_MODE δεν διαβάζεται — το act stage μένει σε shadow mode.',
+        'Το shadowMode δεν διαβάζεται — το act stage μένει σε shadow mode.',
       );
       return true;
     }

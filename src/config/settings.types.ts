@@ -88,3 +88,42 @@ export function missingRequiredKeys(snapshot: SettingsSnapshot): SettingKey[] {
     return typeof value !== 'string' || value.trim() === '';
   });
 }
+
+/**
+ * Απόπειρα χρήσης υποχρεωτικής ρύθμισης που δεν έχει οριστεί (D18).
+ *
+ * Μέχρι το D17 αυτό ήταν αδύνατο: το boot απαιτούσε τις τιμές και κρασάριζε
+ * χωρίς αυτές. Τώρα η εφαρμογή σηκώνεται αρύθμιστη, οπότε το σφάλμα
+ * μετακινείται στο σημείο χρήσης — ρητά και με όνομα, αντί για κενό
+ * `destfolderId` που το Zoho θα δεχόταν σιωπηλά.
+ */
+export class MissingSettingError extends Error {
+  constructor(readonly setting: SettingKey) {
+    super(
+      `Η υποχρεωτική ρύθμιση "${setting}" (${SETTINGS_DEFINITION[setting].env}) ` +
+        'δεν έχει οριστεί — όρισέ την από το API ρυθμίσεων ή στο .env.',
+    );
+    this.name = 'MissingSettingError';
+  }
+}
+
+/**
+ * Η τιμή μιας υποχρεωτικής ρύθμισης, ή `MissingSettingError`.
+ *
+ * Ούτε `!` ούτε κενό string: και τα δύο μεταθέτουν την αποτυχία σε ένα
+ * σημείο μακριά από την αιτία της — μια κλήση προς το Zoho με κενό id.
+ */
+export function requireSetting<K extends RequiredSettingKey>(
+  // Δέχεται και υποσύνολα του snapshot (`Pick<...>`): τα stages και οι
+  // clients δηλώνουν μόνο τις ρυθμίσεις που όντως διαβάζουν.
+  snapshot: Partial<Record<K, string | undefined>>,
+  key: K,
+): string {
+  const value = (snapshot as Record<string, unknown>)[key];
+
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new MissingSettingError(key);
+  }
+
+  return value;
+}

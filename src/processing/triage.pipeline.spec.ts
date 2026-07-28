@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 
 import { Classification } from '../classification/llm/classification.schema';
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
 import {
   ProcessedMessageRepository,
@@ -57,16 +59,26 @@ function claimRecord(): ProcessedMessage {
   };
 }
 
+/** Το snapshot που η pipeline παίρνει μία φορά ανά job (D17). */
+const SETTINGS = { shadowMode: true } as unknown as SettingsSnapshot;
+
 interface Harness {
   pipeline: TriagePipeline;
   calls: string[];
+  snapshot: jest.Mock<Promise<SettingsSnapshot>, []>;
   findByMessageId: jest.Mock<Promise<ProcessedMessage | null>, [string]>;
   markStatus: jest.Mock<Promise<void>, [string, StatusPatch]>;
   fetch: jest.Mock<Promise<string>, [PipelineContext]>;
-  normalize: jest.Mock<void, [PipelineContext, string]>;
-  rules: jest.Mock<Promise<DecisionOutcome | null>, [PipelineContext]>;
-  llm: jest.Mock<Promise<DecisionOutcome>, [PipelineContext]>;
-  act: jest.Mock<Promise<ActResult>, [PipelineContext, Decision]>;
+  normalize: jest.Mock<void, [PipelineContext, string, SettingsSnapshot]>;
+  rules: jest.Mock<
+    Promise<DecisionOutcome | null>,
+    [PipelineContext, SettingsSnapshot]
+  >;
+  llm: jest.Mock<Promise<DecisionOutcome>, [PipelineContext, SettingsSnapshot]>;
+  act: jest.Mock<
+    Promise<ActResult>,
+    [PipelineContext, Decision, SettingsSnapshot]
+  >;
   finalize: jest.Mock<
     Promise<void>,
     [PipelineContext, DecisionOutcome, ActResult]
@@ -98,27 +110,36 @@ function createHarness(
     return Promise.resolve('<p>Γεια σας</p>');
   });
 
-  const normalize = jest.fn<void, [PipelineContext, string]>((ctx) => {
-    calls.push('normalize');
-    ctx.bodyText = 'Γεια σας';
-    ctx.redactedText = 'Γεια σας';
-  });
-
-  const rules = jest.fn<Promise<DecisionOutcome | null>, [PipelineContext]>(
-    () => {
-      calls.push('rules');
-      return Promise.resolve(
-        overrides.ruleOutcome === undefined ? null : overrides.ruleOutcome,
-      );
+  const normalize = jest.fn<void, [PipelineContext, string, SettingsSnapshot]>(
+    (ctx) => {
+      calls.push('normalize');
+      ctx.bodyText = 'Γεια σας';
+      ctx.redactedText = 'Γεια σας';
     },
   );
 
-  const llm = jest.fn<Promise<DecisionOutcome>, [PipelineContext]>(() => {
+  const rules = jest.fn<
+    Promise<DecisionOutcome | null>,
+    [PipelineContext, SettingsSnapshot]
+  >(() => {
+    calls.push('rules');
+    return Promise.resolve(
+      overrides.ruleOutcome === undefined ? null : overrides.ruleOutcome,
+    );
+  });
+
+  const llm = jest.fn<
+    Promise<DecisionOutcome>,
+    [PipelineContext, SettingsSnapshot]
+  >(() => {
     calls.push('llm');
     return Promise.resolve(CREATE_TICKET);
   });
 
-  const act = jest.fn<Promise<ActResult>, [PipelineContext, Decision]>(() => {
+  const act = jest.fn<
+    Promise<ActResult>,
+    [PipelineContext, Decision, SettingsSnapshot]
+  >(() => {
     calls.push('act');
     return Promise.resolve({
       executed: false,
@@ -136,6 +157,9 @@ function createHarness(
 
   const recordFailure = jest.fn<void, [string]>();
   const setPipeline = jest.fn<void, [TriageJobHandler]>();
+  const snapshot = jest.fn<Promise<SettingsSnapshot>, []>(() =>
+    Promise.resolve(SETTINGS),
+  );
 
   const pipeline = new TriagePipeline(
     { setPipeline } as unknown as TriageProcessor,
@@ -147,11 +171,13 @@ function createHarness(
     { execute: act } as unknown as ActStage,
     { execute: finalize } as unknown as FinalizeStage,
     { recordFailure } as unknown as MetricsService,
+    { snapshot } as unknown as SettingsService,
   );
 
   return {
     pipeline,
     calls,
+    snapshot,
     findByMessageId,
     markStatus,
     fetch,
@@ -384,5 +410,30 @@ describe('TriagePipeline — logs', () => {
       expect(JSON.stringify(call)).toContain('msg-1');
       expect(JSON.stringify(call)).not.toContain('μυστικό περιεχόμενο');
     }
+  });
+});
+
+describe('TriagePipeline — ένα snapshot ρυθμίσεων ανά job (D17)', () => {
+  it('διαβάζει τις ρυθμίσεις μία φορά και τις περνά σε κάθε stage', async () => {
+    const harness = createHarness();
+
+    await harness.pipeline.run('msg-1');
+
+    // Μία ανάγνωση: αλλιώς ένα μήνυμα θα μπορούσε να περάσει το llm stage με
+    // το παλιό κατώφλι και το act stage με το νέο — ταξινόμηση που δεν
+    // αντιστοιχεί σε καμία ρύθμιση που υπήρξε ποτέ.
+    expect(harness.snapshot).toHaveBeenCalledTimes(1);
+    expect(harness.normalize).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(String),
+      SETTINGS,
+    );
+    expect(harness.rules).toHaveBeenCalledWith(expect.anything(), SETTINGS);
+    expect(harness.llm).toHaveBeenCalledWith(expect.anything(), SETTINGS);
+    expect(harness.act).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      SETTINGS,
+    );
   });
 });

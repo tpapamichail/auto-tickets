@@ -3,9 +3,11 @@ import { envSchema, validateEnv } from './env.schema';
 /**
  * Πλήρες, έγκυρο env — όλες οι μεταβλητές του .env.example.
  *
- * Από το T26 το `envSchema` κρατά **μόνο** τις bootstrap μεταβλητές (D17)·
- * τις λειτουργικές τις επικυρώνει το `settings.schema.ts`. Το `validateEnv`
- * τις ενώνει, ώστε το `AppConfigService` να μείνει αμετάβλητο μέχρι το T28.
+ * Το `envSchema` κρατά **μόνο** τις bootstrap μεταβλητές (D17)· τις
+ * λειτουργικές τις επικυρώνει το `settings.schema.ts` και τις σερβίρει ο
+ * `SettingsService` (T28). Το `validateEnv` εξακολουθεί να τις **ελέγχει** στο
+ * boot, αλλά δεν τις επιστρέφει: οι τιμές τους δεν περνούν από το
+ * `AppConfigService`.
  */
 function validEnv(): Record<string, string> {
   return {
@@ -113,32 +115,30 @@ describe('validateEnv', () => {
     expect(typeof config.PORT).toBe('number');
 
     expect(config.REDIS_TLS).toBe(false);
-    expect(config.SHADOW_MODE).toBe(true);
-    expect(config.OPENROUTER_VERIFY_MODEL_ON_BOOT).toBe(true);
-    expect(config.OPENROUTER_ENABLE_PROMPT_CACHE).toBe(false);
-    expect(config.METRICS_REQUIRE_AUTH).toBe(true);
-
-    expect(config.LLM_SUPPORT_CONFIDENCE_THRESHOLD).toBe(0.75);
-    expect(config.LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD).toBe(0.85);
-
-    expect(config.BLOCKED_DOMAINS).toEqual(['blocked-a.com', 'blocked-b.com']);
-    expect(config.DROP_SENDERS).toEqual([
-      'noreply@',
-      'no-reply@',
-      'mailer-daemon@',
-      'postmaster@',
-      'bounce@',
-    ]);
+    expect(config.QUEUE_CONCURRENCY).toBe(3);
+    expect(config.OPENROUTER_MAX_RETRIES).toBe(2);
 
     expect(config.TOKEN_ENCRYPTION_KEY).toBe('a'.repeat(64));
   });
 
-  it('δίνει default 5 στο CLAIM_REAPER_MAX_ATTEMPTS και απορρίπτει μη θετικό', () => {
-    expect(validateEnv(validEnv()).CLAIM_REAPER_MAX_ATTEMPTS).toBe(5);
-    expect(
-      validateEnv({ ...validEnv(), CLAIM_REAPER_MAX_ATTEMPTS: '3' })
-        .CLAIM_REAPER_MAX_ATTEMPTS,
-    ).toBe(3);
+  /**
+   * Ο διαχωρισμός του D17 φαίνεται στην **επιστρεφόμενη τιμή**: οι
+   * λειτουργικές ρυθμίσεις επικυρώνονται εδώ αλλά δεν διαρρέουν στο
+   * `AppConfigService` — τις σερβίρει ο `SettingsService` από τη Mongo, με το
+   * env ως fallback.
+   */
+  it('επιστρέφει μόνο bootstrap μεταβλητές — καμία λειτουργική ρύθμιση', () => {
+    const config = validateEnv(validEnv());
+
+    expect(Object.keys(config).sort()).toEqual(
+      Object.keys(envSchema.shape).sort(),
+    );
+    expect(config).not.toHaveProperty('SHADOW_MODE');
+    expect(config).not.toHaveProperty('OPENROUTER_MODEL');
+    expect(config).not.toHaveProperty('BLOCKED_DOMAINS');
+  });
+
+  it('απορρίπτει μη θετικό CLAIM_REAPER_MAX_ATTEMPTS', () => {
     expect(() =>
       validateEnv({ ...validEnv(), CLAIM_REAPER_MAX_ATTEMPTS: '0' }),
     ).toThrow(/CLAIM_REAPER_MAX_ATTEMPTS/);
@@ -173,37 +173,39 @@ describe('validateEnv', () => {
     }
   });
 
+  /**
+   * Μόνο τα bootstrap defaults ελέγχονται εδώ. Τα defaults των λειτουργικών
+   * ρυθμίσεων (`OPENROUTER_APP_TITLE`, `BLOCKED_DOMAINS`, `SHADOW_MODE`, …)
+   * ανήκουν στο `settings.schema.spec.ts` — μία πηγή αλήθειας, ένας έλεγχος.
+   */
   it('εφαρμόζει τα σωστά defaults όταν παραλείπονται προαιρετικές μεταβλητές', () => {
     const env = validEnv();
     delete env.PORT;
+    delete env.REDIS_PASSWORD;
     delete env.OPENROUTER_APP_URL;
     delete env.OPENROUTER_APP_TITLE;
     delete env.BLOCKED_DOMAINS;
-    delete env.REDIS_PASSWORD;
     delete env.SHADOW_MODE;
 
     const config = validateEnv(env);
 
     expect(config.PORT).toBe(3000);
-    expect(config.OPENROUTER_APP_URL).toBeUndefined();
-    expect(config.OPENROUTER_APP_TITLE).toBe('zoho-triage');
-    expect(config.BLOCKED_DOMAINS).toEqual([]);
     expect(config.REDIS_PASSWORD).toBe('');
-    expect(config.SHADOW_MODE).toBe(true);
+    expect(config.QUEUE_CONCURRENCY).toBe(3);
   });
 
-  it('ενεργοποιεί τον poller όταν λείπει το POLLER_ENABLED', () => {
+  it('δέχεται env χωρίς POLLER_ENABLED — η ρύθμιση έχει default και δεν είναι υποχρεωτική', () => {
     const env = validEnv();
     delete env.POLLER_ENABLED;
 
-    expect(validateEnv(env).POLLER_ENABLED).toBe(true);
+    expect(() => validateEnv(env)).not.toThrow();
   });
 
-  it('επιτρέπει να απενεργοποιηθεί ο poller ρητά', () => {
+  it('απορρίπτει POLLER_ENABLED που δεν είναι true/false', () => {
     const env = validEnv();
-    env.POLLER_ENABLED = 'false';
+    env.POLLER_ENABLED = 'ναι';
 
-    expect(validateEnv(env).POLLER_ENABLED).toBe(false);
+    expect(() => validateEnv(env)).toThrow(/POLLER_ENABLED/);
   });
 
   it('σκάει όταν λείπει υποχρεωτική μεταβλητή χωρίς default (π.χ. ZOHO_CLIENT_ID)', () => {

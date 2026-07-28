@@ -7,7 +7,8 @@ import { Connection } from 'mongoose';
 import { Classification } from '../../src/classification/llm/classification.schema';
 import { LlmClassifierService } from '../../src/classification/llm/classifier.service';
 import { RuleEngineService } from '../../src/classification/rules/rule-engine.service';
-import { AppConfigService } from '../../src/config/app-config.service';
+import { SettingsService } from '../../src/config/settings.service';
+import type { SettingsSnapshot } from '../../src/config/settings.types';
 import { MetricsService } from '../../src/metrics/metrics.service';
 import { PersistenceModule } from '../../src/persistence/persistence.module';
 import { ProcessedMessageRepository } from '../../src/persistence/repositories/processed-message.repository';
@@ -72,8 +73,14 @@ const REVIEW_FOLDER_ID = 'folder-review';
 const TICKETED_FOLDER_ID = 'folder-ticketed';
 const SKIPPED_FOLDER_ID = 'folder-skipped';
 
-/** Μεταβλητό stub του config — κάθε test ρυθμίζει μόνο ό,τι το αφορά. */
-interface ConfigStub {
+/**
+ * Μεταβλητό stub των ρυθμίσεων — κάθε test ορίζει μόνο ό,τι το αφορά.
+ *
+ * Οι λειτουργικές ρυθμίσεις του job. Το e2e τις δίνει απευθείας ως snapshot —
+ * η αλυσίδα Mongo → env → default δοκιμάζεται στο `settings.service.spec.ts`·
+ * εδώ ελέγχεται η **συμπεριφορά** της pipeline με δεδομένες ρυθμίσεις (D17).
+ */
+interface SettingsStub {
   maxContentChars: number;
   shadowMode: boolean;
   blockedDomains: string[];
@@ -93,7 +100,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
   let processedMessages: ProcessedMessageRepository;
   let threadTicketMap: ThreadTicketMapRepository;
 
-  let config: ConfigStub;
+  let settings: SettingsStub;
 
   let getContent: jest.Mock<Promise<string>, [string]>;
   let getOriginalMessage: jest.Mock<Promise<string>, [string]>;
@@ -110,7 +117,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
   beforeAll(async () => {
     mongod = await MongoMemoryServer.create();
 
-    config = {
+    settings = {
       maxContentChars: FIXTURE_MAX_CONTENT_CHARS,
       shadowMode: true,
       blockedDomains: [...FIXTURE_CONFIG.blockedDomains],
@@ -169,7 +176,13 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
         RuleEngineService,
         TriagePipeline,
         MetricsService,
-        { provide: AppConfigService, useValue: config },
+        {
+          provide: SettingsService,
+          useValue: {
+            snapshot: () =>
+              Promise.resolve(settings as unknown as SettingsSnapshot),
+          },
+        },
         { provide: TriageProcessor, useValue: { setPipeline: jest.fn() } },
         {
           provide: ZohoMailClient,
@@ -211,12 +224,12 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     jest.restoreAllMocks();
     jest.clearAllMocks();
 
-    config.shadowMode = true;
-    config.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
-    config.dropSenders = [...FIXTURE_CONFIG.dropSenders];
-    config.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
-    config.zohoMailTicketedFolderId = TICKETED_FOLDER_ID;
-    config.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
+    settings.shadowMode = true;
+    settings.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
+    settings.dropSenders = [...FIXTURE_CONFIG.dropSenders];
+    settings.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
+    settings.zohoMailTicketedFolderId = TICKETED_FOLDER_ID;
+    settings.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
     seenByLlm = [];
 
     if (connection.db) {
@@ -231,10 +244,10 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     fixture: EmailFixture,
     messageId: string,
   ): Promise<ProcessedMessage> => {
-    config.blockedDomains = [
+    settings.blockedDomains = [
       ...(fixture.config?.blockedDomains ?? FIXTURE_CONFIG.blockedDomains),
     ];
-    config.dropSenders = [
+    settings.dropSenders = [
       ...(fixture.config?.dropSenders ?? FIXTURE_CONFIG.dropSenders),
     ];
 
@@ -259,7 +272,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       fromAddress: fixture.from,
       subject: fixture.subject,
       receivedTime: new Date('2026-07-27T10:00:00.000Z'),
-      shadowMode: config.shadowMode,
+      shadowMode: settings.shadowMode,
     });
 
     getContent.mockResolvedValue(fixtureBody(fixture));
@@ -354,7 +367,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     )!;
 
     beforeEach(() => {
-      config.shadowMode = false;
+      settings.shadowMode = false;
     });
 
     it('στέλνει στο Desk το πλήρες κείμενο και στο LLM το λογοκριμένο', async () => {

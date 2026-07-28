@@ -1,6 +1,6 @@
 # T28 — `SettingsService`: Mongo → env → default
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: T26, T27
     blocks: T29, T30, T31

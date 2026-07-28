@@ -1,11 +1,13 @@
 import { Logger } from '@nestjs/common';
 
 import { LlmClassifierService } from '../../classification/llm/classifier.service';
+import type { LlmClassifierSettings } from '../../classification/llm/classifier.service';
 import { PROMPT_VERSION } from '../../classification/llm/prompt';
 import { MetricsService } from '../../metrics/metrics.service';
 import { ClassificationAuditRepository } from '../../persistence/repositories/classification-audit.repository';
 import { Classification } from '../../classification/llm/classification.schema';
 import { Decision, PipelineContext } from '../pipeline.types';
+import { DecisionOutcome } from './decide.stage';
 import { LlmStage } from './llm.stage';
 
 const CLASSIFICATION: Classification = {
@@ -38,9 +40,18 @@ function context(): PipelineContext {
 /** Το κατώφλι είναι το ίδιο και για τις δύο κατευθύνσεις στα tests. */
 const THRESHOLD = 0.7;
 
+/** Τα κατώφλια που η pipeline περνά στο stage (D17). */
+const SETTINGS = {
+  llmSupportConfidenceThreshold: THRESHOLD,
+  llmNotSupportConfidenceThreshold: THRESHOLD,
+} as unknown as LlmClassifierSettings;
+
 interface StageHarness {
-  stage: LlmStage;
-  classify: jest.Mock<Promise<Decision>, [PipelineContext]>;
+  stage: { execute: (ctx: PipelineContext) => Promise<DecisionOutcome> };
+  classify: jest.Mock<
+    Promise<Decision>,
+    [PipelineContext, LlmClassifierSettings]
+  >;
   setCircuitBreakerOpen: jest.Mock<void, [boolean]>;
   findLatestClassification: jest.Mock<
     Promise<Record<string, unknown> | null>,
@@ -52,27 +63,26 @@ function createStage(
   decision: Decision,
   stored: Record<string, unknown> | null = null,
 ): StageHarness {
-  const classify = jest.fn<Promise<Decision>, [PipelineContext]>(() =>
-    Promise.resolve(decision),
-  );
+  const classify = jest.fn<
+    Promise<Decision>,
+    [PipelineContext, LlmClassifierSettings]
+  >(() => Promise.resolve(decision));
   const setCircuitBreakerOpen = jest.fn<void, [boolean]>();
   const findLatestClassification = jest.fn<
     Promise<Record<string, unknown> | null>,
     [string, string]
   >(() => Promise.resolve(stored));
 
+  const stage = new LlmStage(
+    { classify } as unknown as LlmClassifierService,
+    { setCircuitBreakerOpen } as unknown as MetricsService,
+    {
+      findLatestClassification,
+    } as unknown as ClassificationAuditRepository,
+  );
+
   return {
-    stage: new LlmStage(
-      { classify } as unknown as LlmClassifierService,
-      { setCircuitBreakerOpen } as unknown as MetricsService,
-      {
-        findLatestClassification,
-      } as unknown as ClassificationAuditRepository,
-      {
-        llmSupportConfidenceThreshold: THRESHOLD,
-        llmNotSupportConfidenceThreshold: THRESHOLD,
-      },
-    ),
+    stage: { execute: (ctx) => stage.execute(ctx, SETTINGS) },
     classify,
     setCircuitBreakerOpen,
     findLatestClassification,
@@ -125,7 +135,7 @@ describe('LlmStage', () => {
     expect(outcome.decisionPath).toBe('FALLBACK');
   });
 
-  it('περνά το context στον classifier αυτούσιο', async () => {
+  it('περνά το context αυτούσιο και τις ρυθμίσεις στον classifier', async () => {
     const { stage, classify } = createStage({
       kind: 'CREATE_TICKET',
       classification: CLASSIFICATION,
@@ -134,7 +144,7 @@ describe('LlmStage', () => {
 
     await stage.execute(ctx);
 
-    expect(classify).toHaveBeenCalledWith(ctx);
+    expect(classify).toHaveBeenCalledWith(ctx, SETTINGS);
   });
 
   it('σημειώνει το circuit breaker ως ανοιχτό στις μετρικές', async () => {

@@ -11,7 +11,7 @@ import { normalize } from '../../common/text/normalizer';
 import { redact } from '../../common/text/redactor';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { ThreadTicketMap } from '../../persistence/schemas/thread-ticket-map.schema';
-import { AppConfigService } from '../../config/app-config.service';
+import type { RuleEngineSettings } from './rule-engine.service';
 import { PipelineContext } from '../../processing/pipeline.types';
 import { parseHeaderBlock } from './auto-submitted.rule';
 import { RuleEngineService, RuleOutcome } from './rule-engine.service';
@@ -46,7 +46,7 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
         },
   );
 
-  const config = {
+  const settings: RuleEngineSettings = {
     blockedDomains: [
       ...(fixture.config?.blockedDomains ?? FIXTURE_CONFIG.blockedDomains),
     ],
@@ -58,7 +58,6 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       RuleEngineService,
-      { provide: AppConfigService, useValue: config },
       { provide: ThreadTicketMapRepository, useValue: { findByThreadId } },
     ],
   }).compile();
@@ -85,7 +84,7 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
   };
 
   return {
-    outcome: await service.evaluate(ctx),
+    outcome: await service.evaluate(ctx, settings),
     normalizedText: normalized.text,
     wasTruncated: normalized.wasTruncated,
     redactedText: redacted.text,

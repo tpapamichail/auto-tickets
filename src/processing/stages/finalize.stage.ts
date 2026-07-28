@@ -4,6 +4,7 @@ import { MetricsService } from '../../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../../persistence/repositories/processed-message.repository';
 import { Decision, PipelineContext } from '../pipeline.types';
 import { ActResult, ActStage } from './act.stage';
+import type { ActStageSettings } from './act.stage';
 import { DecisionOutcome, statusFor } from './decide.stage';
 
 /**
@@ -44,6 +45,7 @@ export class FinalizeStage {
     ctx: PipelineContext,
     outcome: DecisionOutcome,
     actResult: ActResult,
+    settings: ActStageSettings,
   ): Promise<void> {
     // Σε shadow mode η αλήθεια είναι το `wouldBe` του act stage — εκεί
     // ξέρουμε τι *θα* γινόταν. Το `?? outcome.decision` καλύπτει το θεωρητικό
@@ -96,7 +98,9 @@ export class FinalizeStage {
     this.metrics.recordMessage(decision.kind, outcome.decisionPath, shadowMode);
 
     // ── Βήμα 2: μετακίνηση. Ό,τι κι αν γίνει εδώ, το status μένει. ──
-    await this.move(ctx, decision);
+    // Το snapshot απλώς προωθείται: το finalize δεν διαβάζει καμία ρύθμιση
+    // μόνο του, τις χρειάζεται το `moveForDecision` του act stage.
+    await this.move(ctx, decision, settings);
   }
 
   /**
@@ -105,9 +109,13 @@ export class FinalizeStage {
    * ήδη μη μοιραία· το `try/catch` εδώ καλύπτει το ενδεχόμενο να αλλάξει αυτό
    * κάποτε, ώστε η εγγυημένη συμπεριφορά να μην εξαρτάται από άλλο αρχείο.
    */
-  private async move(ctx: PipelineContext, decision: Decision): Promise<void> {
+  private async move(
+    ctx: PipelineContext,
+    decision: Decision,
+    settings: ActStageSettings,
+  ): Promise<void> {
     try {
-      const result = await this.act.moveForDecision(ctx, decision);
+      const result = await this.act.moveForDecision(ctx, decision, settings);
 
       if (result.warning !== undefined) {
         this.logger.warn(

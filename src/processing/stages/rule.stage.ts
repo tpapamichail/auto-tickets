@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { RuleEngineService } from '../../classification/rules/rule-engine.service';
+import type { RuleEngineSettings } from '../../classification/rules/rule-engine.service';
 import { PipelineContext } from '../pipeline.types';
 import { DecisionOutcome, decideFromRule } from './decide.stage';
 
@@ -23,8 +24,11 @@ export class RuleStage {
 
   constructor(private readonly engine: RuleEngineService) {}
 
-  async execute(ctx: PipelineContext): Promise<DecisionOutcome | null> {
-    const outcome = await this.engine.evaluate(ctx);
+  async execute(
+    ctx: PipelineContext,
+    settings: RuleEngineSettings,
+  ): Promise<DecisionOutcome | null> {
+    const outcome = await this.engine.evaluate(ctx, settings);
 
     if (outcome === null) {
       this.logger.log(

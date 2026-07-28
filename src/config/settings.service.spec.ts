@@ -62,7 +62,9 @@ describe('SettingsService', () => {
     warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
 
     repository = {
-      load: jest.fn<Promise<StoredSettings | null>, []>().mockResolvedValue(null),
+      load: jest
+        .fn<Promise<StoredSettings | null>, []>()
+        .mockResolvedValue(null),
       save: jest.fn(),
       history: jest.fn(),
     };
@@ -331,9 +333,7 @@ describe('SettingsService', () => {
       repository.load.mockResolvedValue(storedSettings({ pollPageSize: 7 }));
       await service.snapshot();
 
-      repository.save.mockRejectedValue(
-        new SettingsVersionConflictError(1, 2),
-      );
+      repository.save.mockRejectedValue(new SettingsVersionConflictError(1, 2));
 
       await expect(
         service.update(

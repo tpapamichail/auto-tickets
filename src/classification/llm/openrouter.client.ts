@@ -1,6 +1,9 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import OpenAI from 'openai';
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import { requireSetting } from '../../config/settings.types';
+import type { SettingsSnapshot } from '../../config/settings.types';
 
 interface OpenRouterModelEntry {
   id?: string;
@@ -27,6 +30,16 @@ export interface CompletionResult {
   latencyMs: number;
 }
 
+/**
+ * Ο διαχωρισμός του D17 μέσα σε έναν client: το κλειδί, το base url και το
+ * transport (timeout, retries) είναι **bootstrap** και μπαίνουν στην κατασκευή
+ * του SDK· το μοντέλο, το attribution και τα δύο flags είναι **λειτουργικές**
+ * ρυθμίσεις και διαβάζονται ανά κλήση.
+ *
+ * Γι' αυτό τα attribution headers δεν είναι πια `defaultHeaders` του SDK αλλά
+ * per-request: αλλιώς μια αλλαγή του `OPENROUTER_APP_TITLE` από το UI δεν θα
+ * ίσχυε ποτέ χωρίς restart.
+ */
 @Injectable()
 export class OpenRouterClient implements OnModuleInit {
   private static readonly BACKOFF_BASE_MS = 200;
@@ -34,34 +47,39 @@ export class OpenRouterClient implements OnModuleInit {
   private readonly logger = new Logger(OpenRouterClient.name);
   private readonly client: OpenAI;
 
-  constructor(private readonly config: AppConfigService) {
+  constructor(
+    private readonly config: AppConfigService,
+    private readonly settings: SettingsService,
+  ) {
     this.client = new OpenAI({
       apiKey: config.openRouterApiKey,
       baseURL: config.openRouterBaseUrl,
       timeout: config.openRouterTimeoutMs,
       maxRetries: 0,
-      defaultHeaders: {
-        ...(config.openRouterAppUrl
-          ? { 'HTTP-Referer': config.openRouterAppUrl }
-          : {}),
-        'X-Title': config.openRouterAppTitle,
-      },
     });
   }
 
   /**
    * Ο έλεγχος τρέχει στο boot του Nest. Αν πετάξει, το `app.init()`
    * αποτυγχάνει και η διεργασία δεν σηκώνεται — αυτό είναι το «crash».
+   *
+   * **Παραμένει crash-on-boot σε αυτό το task.** Η μετατροπή του σε readiness
+   * gate (D18: η εφαρμογή σηκώνεται αρύθμιστη και το `/health/ready` απαντά
+   * 503) είναι το T29 — μία αλλαγή συμπεριφοράς ανά task.
    */
   async onModuleInit(): Promise<void> {
-    if (!this.config.openRouterVerifyModelOnBoot) {
+    const settings = await this.settings.snapshot();
+
+    if (!settings.openRouterVerifyModelOnBoot) {
       return;
     }
-    await this.verifyModelSupportsStructuredOutputs();
+    await this.verifyModelSupportsStructuredOutputs(settings);
   }
 
-  private async verifyModelSupportsStructuredOutputs(): Promise<void> {
-    const slug = this.config.openRouterModel;
+  private async verifyModelSupportsStructuredOutputs(
+    settings: SettingsSnapshot,
+  ): Promise<void> {
+    const slug = requireSetting(settings, 'openRouterModel');
     let entries: OpenRouterModelEntry[];
 
     try {
@@ -90,7 +108,7 @@ export class OpenRouterClient implements OnModuleInit {
 
     if (!entry) {
       throw new Error(
-        `Το μοντέλο "${slug}" (OPENROUTER_MODEL) δεν βρέθηκε στη λίστα μοντέλων του OpenRouter.`,
+        `Το μοντέλο "${slug}" (openRouterModel) δεν βρέθηκε στη λίστα μοντέλων του OpenRouter.`,
       );
     }
 
@@ -108,23 +126,29 @@ export class OpenRouterClient implements OnModuleInit {
   }
 
   async complete(request: CompletionRequest): Promise<CompletionResult> {
+    // Ένα snapshot ανά κλήση: μοντέλο, prompt cache και attribution πρέπει να
+    // προέρχονται από την ίδια έκδοση ρυθμίσεων.
+    const settings = await this.settings.snapshot();
     const startedAt = Date.now();
     const response = await this.withRetries(() =>
-      this.client.chat.completions.create({
-        model: this.config.openRouterModel,
-        messages: [
-          this.systemMessage(request.system),
-          { role: 'user', content: request.user },
-        ],
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: request.schemaName ?? 'classification',
-            strict: true,
-            schema: request.jsonSchema as Record<string, unknown>,
+      this.client.chat.completions.create(
+        {
+          model: requireSetting(settings, 'openRouterModel'),
+          messages: [
+            this.systemMessage(request.system, settings),
+            { role: 'user', content: request.user },
+          ],
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: request.schemaName ?? 'classification',
+              strict: true,
+              schema: request.jsonSchema as Record<string, unknown>,
+            },
           },
         },
-      }),
+        { headers: attributionHeaders(settings) },
+      ),
     );
 
     const latencyMs = Date.now() - startedAt;
@@ -154,8 +178,9 @@ export class OpenRouterClient implements OnModuleInit {
    */
   private systemMessage(
     system: string,
+    settings: SettingsSnapshot,
   ): OpenAI.Chat.Completions.ChatCompletionSystemMessageParam {
-    if (!this.config.openRouterEnablePromptCache) {
+    if (!settings.openRouterEnablePromptCache) {
       return { role: 'system', content: system };
     }
 
@@ -215,4 +240,20 @@ export class OpenRouterClient implements OnModuleInit {
       ? `HTTP ${status}`
       : ((error as Error).name ?? 'unknown error');
   }
+}
+
+/**
+ * Τα headers attribution του OpenRouter (φαίνονται στο dashboard του). Ταξιδεύουν
+ * ανά αίτημα και όχι ως `defaultHeaders` του SDK, ώστε η αλλαγή τους από το UI
+ * να ισχύει χωρίς restart.
+ */
+function attributionHeaders(
+  settings: SettingsSnapshot,
+): Record<string, string> {
+  return {
+    ...(settings.openRouterAppUrl
+      ? { 'HTTP-Referer': settings.openRouterAppUrl }
+      : {}),
+    'X-Title': settings.openRouterAppTitle,
+  };
 }

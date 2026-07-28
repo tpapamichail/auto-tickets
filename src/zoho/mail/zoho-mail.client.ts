@@ -1,6 +1,10 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { SETTINGS_DEFINITION } from '../../config/settings.schema';
+import type { SettingKey } from '../../config/settings.schema';
+import { SettingsService } from '../../config/settings.service';
+import { requireSetting } from '../../config/settings.types';
 import { MailMessageSummary } from '../../processing/pipeline.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import { MailFolder } from './dto/mail-folder.dto';
@@ -31,17 +35,27 @@ const MOVE_MESSAGE_MODE = 'moveMessage';
 export class ZohoMailClient implements OnModuleInit {
   private readonly logger = new Logger(ZohoMailClient.name);
   private readonly http: ZohoHttpClient;
-  private readonly accountId: string;
 
   constructor(
     factory: ZohoHttpClientFactory,
-    private readonly config: AppConfigService,
+    config: AppConfigService,
+    private readonly settings: SettingsService,
   ) {
+    // Το base url είναι bootstrap (region, D17/D1) — μπαίνει μία φορά στην
+    // κατασκευή. Το `accountId` είναι λειτουργική ρύθμιση και διαβάζεται ανά
+    // κλήση: αλλαγή λογαριασμού από το UI πρέπει να ισχύει χωρίς restart.
     this.http = factory.create({
       service: 'MAIL',
       baseUrl: config.zohoMailBaseUrl,
     });
-    this.accountId = config.zohoMailAccountId;
+  }
+
+  /**
+   * Το accountId της **τρέχουσας** κλήσης. Λείπει → `MissingSettingError`
+   * αντί για path `/api/accounts/undefined/...` που θα γύριζε ακατανόητο 404.
+   */
+  private async accountId(): Promise<string> {
+    return requireSetting(await this.settings.snapshot(), 'zohoMailAccountId');
   }
 
   /**
@@ -58,19 +72,23 @@ export class ZohoMailClient implements OnModuleInit {
    * το deploy.
    */
   async onModuleInit(): Promise<void> {
-    if (!this.config.zohoVerifyFoldersOnBoot) {
+    const settings = await this.settings.snapshot();
+
+    if (!settings.zohoVerifyFoldersOnBoot) {
       this.logger.warn(
-        'Ο έλεγχος φακέλων στο boot είναι απενεργοποιημένος (ZOHO_VERIFY_FOLDERS_ON_BOOT=false).',
+        'Ο έλεγχος φακέλων στο boot είναι απενεργοποιημένος (zohoVerifyFoldersOnBoot=false).',
       );
       return;
     }
 
-    const expected: readonly (readonly [string, string])[] = [
-      ['ZOHO_MAIL_INBOX_FOLDER_ID', this.config.zohoMailInboxFolderId],
-      ['ZOHO_MAIL_REVIEW_FOLDER_ID', this.config.zohoMailReviewFolderId],
-      ['ZOHO_MAIL_TICKETED_FOLDER_ID', this.config.zohoMailTicketedFolderId],
-      ['ZOHO_MAIL_SKIPPED_FOLDER_ID', this.config.zohoMailSkippedFolderId],
-    ];
+    const expected: readonly (readonly [string, string | undefined])[] = (
+      [
+        'zohoMailInboxFolderId',
+        'zohoMailReviewFolderId',
+        'zohoMailTicketedFolderId',
+        'zohoMailSkippedFolderId',
+      ] as const
+    ).map((key) => [settingLabel(key), settings[key]] as const);
 
     let folders: MailFolder[];
     try {
@@ -85,10 +103,14 @@ export class ZohoMailClient implements OnModuleInit {
     }
 
     const known = new Set(folders.map((folder) => folder.folderId));
-    const missing = expected.filter(([, id]) => !known.has(id));
+    const missing = expected.filter(
+      ([, id]) => id === undefined || !known.has(id),
+    );
 
     if (missing.length > 0) {
-      const detail = missing.map(([name, id]) => `${name}="${id}"`).join(', ');
+      const detail = missing
+        .map(([name, id]) => `${name}="${id ?? ''}"`)
+        .join(', ');
       throw new Error(
         `Τα παρακάτω folder IDs δεν υπάρχουν στον λογαριασμό Zoho Mail: ${detail}. ` +
           'Τρέξε `pnpm zoho:discover --folder <όνομα>` για να βρεις το σωστό ID, ή ' +
@@ -111,7 +133,7 @@ export class ZohoMailClient implements OnModuleInit {
       ZohoMailApiEnvelope<ZohoMailMessageWire[]>
     >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/messages/view`,
+      path: `/api/accounts/${await this.accountId()}/messages/view`,
       query: {
         folderId: params.folderId,
         start: params.start,
@@ -136,7 +158,7 @@ export class ZohoMailClient implements OnModuleInit {
     >({
       method: 'GET',
       path:
-        `/api/accounts/${this.accountId}/folders/${folderId}` +
+        `/api/accounts/${await this.accountId()}/folders/${folderId}` +
         `/messages/${messageId}/content`,
     });
 
@@ -164,7 +186,7 @@ export class ZohoMailClient implements OnModuleInit {
       ZohoMailApiEnvelope<ZohoMailContentWire>
     >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/messages/${messageId}/originalmessage`,
+      path: `/api/accounts/${await this.accountId()}/messages/${messageId}/originalmessage`,
     });
 
     return response.data?.content ?? '';
@@ -174,7 +196,7 @@ export class ZohoMailClient implements OnModuleInit {
   async moveToFolder(messageId: string, folderId: string): Promise<void> {
     await this.http.send({
       method: 'PUT',
-      path: `/api/accounts/${this.accountId}/updatemessage`,
+      path: `/api/accounts/${await this.accountId()}/updatemessage`,
       body: {
         mode: MOVE_MESSAGE_MODE,
         messageId: [messageId],
@@ -189,11 +211,20 @@ export class ZohoMailClient implements OnModuleInit {
       ZohoMailApiEnvelope<ZohoMailFolderWire[]>
     >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/folders`,
+      path: `/api/accounts/${await this.accountId()}/folders`,
     });
 
     return (response.data ?? []).map(toMailFolder);
   }
+}
+
+/**
+ * `zohoMailReviewFolderId (ZOHO_MAIL_REVIEW_FOLDER_ID)`. Και τα δύο ονόματα
+ * μπαίνουν στο μήνυμα: η ρύθμιση αλλάζει πια είτε από το API είτε από το
+ * `.env`, και ο διαχειριστής πρέπει να ξέρει και τα δύο σημεία.
+ */
+function settingLabel(key: SettingKey): string {
+  return `${key} (${SETTINGS_DEFINITION[key].env})`;
 }
 
 /**

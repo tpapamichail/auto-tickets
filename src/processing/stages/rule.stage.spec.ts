@@ -4,6 +4,7 @@ import {
   RuleEngineService,
   RuleOutcome,
 } from '../../classification/rules/rule-engine.service';
+import type { RuleEngineSettings } from '../../classification/rules/rule-engine.service';
 import { PipelineContext } from '../pipeline.types';
 import { RuleStage } from './rule.stage';
 
@@ -23,16 +24,27 @@ function context(): PipelineContext {
   };
 }
 
+/** Οι λίστες που η pipeline περνά στο stage (D17). */
+const SETTINGS: RuleEngineSettings = { blockedDomains: [], dropSenders: [] };
+
 function createStage(outcome: RuleOutcome | null): {
-  stage: RuleStage;
-  evaluate: jest.Mock<Promise<RuleOutcome | null>, [PipelineContext]>;
+  stage: {
+    execute: (ctx: PipelineContext) => ReturnType<RuleStage['execute']>;
+  };
+  evaluate: jest.Mock<
+    Promise<RuleOutcome | null>,
+    [PipelineContext, RuleEngineSettings]
+  >;
 } {
-  const evaluate = jest.fn<Promise<RuleOutcome | null>, [PipelineContext]>(() =>
-    Promise.resolve(outcome),
-  );
+  const evaluate = jest.fn<
+    Promise<RuleOutcome | null>,
+    [PipelineContext, RuleEngineSettings]
+  >(() => Promise.resolve(outcome));
+
+  const stage = new RuleStage({ evaluate } as unknown as RuleEngineService);
 
   return {
-    stage: new RuleStage({ evaluate } as unknown as RuleEngineService),
+    stage: { execute: (ctx) => stage.execute(ctx, SETTINGS) },
     evaluate,
   };
 }
@@ -75,13 +87,13 @@ describe('RuleStage', () => {
     });
   });
 
-  it('περνά ολόκληρο το context στον rule engine', async () => {
+  it('περνά ολόκληρο το context και τις ρυθμίσεις στον rule engine', async () => {
     const { stage, evaluate } = createStage(null);
     const ctx = context();
 
     await stage.execute(ctx);
 
-    expect(evaluate).toHaveBeenCalledWith(ctx);
+    expect(evaluate).toHaveBeenCalledWith(ctx, SETTINGS);
   });
 
   it('δεν γράφει ποτέ περιεχόμενο email στα logs', async () => {
