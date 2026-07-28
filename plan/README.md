@@ -70,6 +70,17 @@ graph TD
   T22 --> T25[T25 README + runbook]
 ```
 
+### Φάση 8 — ρυθμίσεις στη βάση (D17, D18)
+
+```mermaid
+graph TD
+  T26[T26 settings schema] --> T27[T27 persistence]
+  T27 --> T28[T28 SettingsService]
+  T28 --> T29[T29 UNCONFIGURED]
+  T28 --> T30[T30 snapshot ανά job]
+  T29 --> T31[T31 admin API]
+```
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -85,6 +96,11 @@ graph TD
 | **6** | T13, T21 | 2 παράλληλα |
 | **7** | T22 | Ενοποίηση pipeline |
 | **8** | T25 | Τεκμηρίωση, μετά το πράσινο E2E |
+| **9** | T26 | Ο διαχωρισμός bootstrap ↔ λειτουργικών· όλα κρέμονται από αυτόν |
+| **10** | T27 | Mongo |
+| **11** | T28 | Ο service — αγγίζει ~13 καταναλωτές, μόνος του |
+| **12** | T29, T30 | 2 παράλληλα. Χωρίς επικάλυψη αρχείων: `config/`+`health/`+gates ↔ `processing/` |
+| **13** | T31 | Admin API — πατά στους ελέγχους του T29 |
 
 > Το T16 (rule engine) εξαρτάται από T02/T03/T04/T06 — όλα έτοιμα στο τέλος
 > του wave 3, γι' αυτό μπαίνει στο wave 4 παρότι ανήκει στη «Φάση 4».
@@ -119,6 +135,12 @@ graph TD
 | T23 | Admin shadow-report endpoint | 6 | T02, T06 |
 | T24 | Health, metrics, graceful shutdown | 7 | T02, T11 |
 | T25 | README & runbook | 7 | T22 |
+| T26 | Settings schema — bootstrap ↔ λειτουργικές | 8 | — |
+| T27 | `app_settings` + `settings_history` | 8 | T26 |
+| T28 | `SettingsService` — Mongo → env → default | 8 | T26, T27 |
+| T29 | Κατάσταση `UNCONFIGURED` + readiness | 8 | T28 |
+| T30 | Snapshot ρυθμίσεων ανά job | 8 | T28 |
+| T31 | Admin API: ρυθμίσεις + discovery | 8 | T28, T29 |
 
 ## Ανοιχτά blockers
 
@@ -161,6 +183,15 @@ node scripts/zoho-discover.mjs --diff demo.json production.json
 2. Μην αγγίξεις αρχεία εκτός της λίστας `files` του task σου.
 3. Το task τελειώνει με **πράσινα tests**, όχι με «γράφτηκε ο κώδικας».
 4. Μην υλοποιήσεις τίποτα από τα non-goals (ενότητα 9 του meta-prompt):
-   web UI, multi-tenancy, απαντήσεις σε πελάτες, attachments, Docker/K8s,
-   CI, επιπλέον caching.
+   multi-tenancy, απαντήσεις σε πελάτες, attachments, Docker/K8s, CI,
+   επιπλέον caching.
+
+   > **Αναθεώρηση με τη Φάση 8.** Το «web UI» έπαψε να είναι non-goal: το
+   > UI έρχεται σε επόμενη φάση, σε Nuxt monorepo. Η Φάση 8 χτίζει **μόνο**
+   > το API πάνω στο οποίο θα πατήσει — κανένα task της δεν γράφει frontend.
+   > Το «επιπλέον caching» δεν καλύπτει το TTL cache του `SettingsService`,
+   > που είναι ρητή απόφαση (D17).
+   >
+   > Το multi-tenancy **παραμένει** non-goal: η αποθήκευση ρυθμίσεων είναι
+   > single-tenant by design (ένα singleton document).
 5. Σε κάθε αμφιβολία για συμπεριφορά: **`NEEDS_REVIEW`, ποτέ σιωπηλή απόρριψη.**
