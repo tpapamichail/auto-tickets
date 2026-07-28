@@ -156,6 +156,21 @@ threads. **Κανένα ticket δεν δημιουργείται χωρίς κρ
 Τίμημα: το LLM γίνεται single point of failure για κάθε ticket. Καλύπτεται
 από το circuit breaker → `NEEDS_REVIEW`, ποτέ σιωπηλή απόρριψη.
 
+**Από πού έρχεται το `zohoThreadId`** (διόρθωση 2026-07-28): **όχι από το
+Zoho.** Κανένα endpoint του Mail δεν επιστρέφει threadId — ούτε το
+`messages/view`, ούτε το message details, και το `threadView=true`
+απορρίπτεται με `EXTRA_PARAM_FOUND`. Το κλειδί παράγεται από τα RFC 5322
+headers στο `fetch-content` stage, που ήδη κατεβάζει το `originalmessage` για
+τον κανόνα #1: `References` (το **πρώτο** id, δηλαδή η ρίζα) → `In-Reply-To` →
+`Message-ID` → το `messageId` του Zoho ως έσχατο fallback. Δες
+`src/processing/thread-key.ts`.
+
+Συνέπεια για το claim: το `processed_messages.zohoThreadId` είναι **κενό**
+μέχρι το `finalize`, γιατί ο poller κάνει claim πριν κατέβουν τα headers.
+Το fallback στο `messageId` κρατά κάθε μήνυμα χωρίς headers σε δικό του νήμα —
+το χειρότερο γίνεται νέο ticket αντί για append, ποτέ συγχώνευση άσχετων
+συζητήσεων.
+
 ## D6 — `containsCredentials` → tag μόνο
 
 Tag `contains-credentials`. Το priority μένει αυτό που έκρινε το LLM.

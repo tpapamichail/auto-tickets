@@ -60,13 +60,13 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'folder-inbox',
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
       fromName: 'Μαρία Παπαδοπούλου',
     },
+    threadId: 'thr-1',
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
     ...overrides,
@@ -316,7 +316,6 @@ describe('ActStage — CREATE_TICKET, επαφή', () => {
     const ctx = context();
     const summary: MailMessageSummary = {
       messageId: ctx.summary.messageId,
-      threadId: ctx.summary.threadId,
       folderId: ctx.summary.folderId,
       fromAddress: ctx.summary.fromAddress,
       subject: ctx.summary.subject,
@@ -512,6 +511,26 @@ describe('ActStage — CREATE_TICKET, thread_ticket_map', () => {
       contactId: CONTACT.id,
     });
     expect(result.deskTicketId).toBe(TICKET.id);
+  });
+
+  /**
+   * Κενό κλειδί στο `thread_ticket_map` θα ταίριαζε με κάθε επόμενο μήνυμα
+   * που επίσης δεν έχει νήμα — δηλαδή θα κολλούσε άσχετες συζητήσεις στο ίδιο
+   * ticket. Το messageId είναι μοναδικό, οπότε το χειρότερο γίνεται «κανένα
+   * ταίριασμα ποτέ».
+   */
+  it('πέφτει στο messageId όταν το threadId λείπει, ποτέ κενό κλειδί', async () => {
+    const harness = await createHarness();
+    const ctx = context();
+    delete ctx.threadId;
+
+    await harness.stage.execute(ctx, createTicketDecision());
+
+    expect(harness.threadTicketMap.upsert).toHaveBeenCalledWith({
+      zohoThreadId: 'msg-1',
+      deskTicketId: TICKET.id,
+      contactId: CONTACT.id,
+    });
   });
 
   it('επιστρέφει επιτυχία με το ticketId όταν αποτύχει η εγγραφή του map', async () => {

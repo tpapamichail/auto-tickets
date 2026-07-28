@@ -26,14 +26,16 @@ export interface ZohoMailApiEnvelope<T> {
 }
 
 /**
- * Ένα στοιχείο του `GET /messages/view`. **Υπόθεση σχήματος** (καμία
- * επιβεβαίωση από `.zoho-discovery/`): `receivedTime` ως epoch millis σε
- * string, `fromAddress` πιθανώς `"Όνομα" <email>`, `hasAttachment` ως
- * string `"true"`/`"false"`.
+ * Ένα στοιχείο του `GET /messages/view`. Σχήμα **επιβεβαιωμένο** ζωντανά
+ * (2026-07-28): `receivedTime` epoch millis σε string, `fromAddress` ως
+ * `"Όνομα" <email>`, `hasAttachment` string `"true"`/`"false"`.
+ *
+ * **Δεν υπάρχει `threadId`** — ούτε εδώ, ούτε στο message details, και το
+ * `threadView=true` απορρίπτεται με `EXTRA_PARAM_FOUND`. Το νήμα προκύπτει
+ * από τα RFC 5322 headers· δες `processing/thread-key.ts`.
  */
 export interface ZohoMailMessageWire {
   readonly messageId: string;
-  readonly threadId: string;
   readonly folderId: string;
   readonly fromAddress: string;
   readonly subject: string;
@@ -44,6 +46,18 @@ export interface ZohoMailMessageWire {
   readonly hasAttachment?: string;
   readonly size?: string;
   readonly status?: string;
+}
+
+/**
+ * Το `data` του `GET /folders/{folderId}/messages/{id}/content`.
+ *
+ * **Αντικείμενο, όχι string** (επιβεβαιωμένο ζωντανά, 2026-07-28): το κείμενο
+ * είναι στο `content`. Αν διαβαστεί το `data` ως κείμενο, το λάθος δεν φαίνεται
+ * εδώ αλλά δύο stages παρακάτω, ως `text.replace is not a function`.
+ */
+export interface ZohoMailContentWire {
+  readonly messageId: string;
+  readonly content?: string;
 }
 
 /**

@@ -192,11 +192,15 @@ async function stage<T>(
  * claim, και μια δεύτερη κλήση στο Zoho μόνο γι' αυτά θα διπλασίαζε το κόστος
  * ανά μήνυμα. Συνέπεια: η επαφή στο Desk φτιάχνεται με το local part του
  * email (δες `act.stage.ts`) και δεν μπαίνει tag συνημμένων.
+ *
+ * Ούτε το νήμα έρχεται από εδώ: το `zohoThreadId` της εγγραφής είναι κενό
+ * μέχρι το `finalize`, γιατί το Zoho δεν το δίνει στο `messages/view`. Το
+ * υπολογίζει ξανά το `fetch-content` stage σε κάθε απόπειρα — ντετερμινιστικά,
+ * από τα ίδια headers.
  */
 function toSummary(record: ProcessedMessage): MailMessageSummary {
   return {
     messageId: record.zohoMessageId,
-    threadId: record.zohoThreadId,
     folderId: record.folderId,
     fromAddress: record.fromAddress,
     subject: record.subject,

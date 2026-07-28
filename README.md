@@ -289,15 +289,31 @@ shadow mode:
    είναι τα **default** του Zoho Desk, όχι το σχήμα της Pointer — άρα το D4 δεν
    επιβεβαιώνεται ούτε καταρρίπτεται μέχρι να παρθεί snapshot από το
    `660405058`.
-3. **Τα σχήματα απάντησης του Zoho Mail API δεν έχουν επιβεβαιωθεί από
-   πραγματική κλήση.** Μόνο το `/folders` έχει δοκιμαστεί ζωντανά· τα
-   `messages/view`, `/content`, `/originalmessage` και `updatemessage` είναι
-   υλοποιημένα από την τεκμηρίωση και καλυμμένα με mocked tests. Είναι το
-   μεγαλύτερο γνωστό ρίσκο του πρώτου deploy: πρώτο τρέξιμο **πάντα** με
-   `SHADOW_MODE=true` και έλεγχο του shadow report.
+3. **Το `updatemessage` δεν έχει επιβεβαιωθεί από πραγματική κλήση.** Είναι το
+   μόνο endpoint που απομένει: υλοποιημένο από την τεκμηρίωση, καλυμμένο μόνο
+   με mocked tests, και το μοναδικό που **γράφει** (μετακίνηση email). Πρώτο
+   τρέξιμο εκτός shadow mode **πάντα** με έλεγχο ότι τα email όντως
+   μετακινούνται σε `Review`/`Processed`.
 
-Δύο κενά που **έκλεισαν** — αν συναντήσεις παλιότερη περιγραφή τους αλλού:
+Κενά που **έκλεισαν** — αν συναντήσεις παλιότερη περιγραφή τους αλλού:
 
+- **Τα σχήματα του Mail API επιβεβαιώθηκαν ζωντανά** (2026-07-28) και έβγαλαν
+  **τέσσερα** σφάλματα, όλα διορθωμένα. Κοινή ρίζα: τα fixtures ήταν γραμμένα
+  από την τεκμηρίωση, οπότε τα mocked tests επιβεβαίωναν λάθος σχήμα.
+  - Το `messages/view` **δεν επιστρέφει `threadId`** — σε κανένα endpoint. Το
+    κλειδί νήματος παράγεται πλέον από τα RFC 5322 headers (δες D5 και
+    `src/processing/thread-key.ts`).
+  - Το content endpoint θέλει **folderId στο path**:
+    `/folders/{folderId}/messages/{id}/content`. Χωρίς αυτό απαντά 404. Το
+    `originalmessage` αντίθετα δουλεύει **χωρίς** folderId.
+  - Το `data` του content είναι **αντικείμενο** `{messageId, content}`, όχι
+    string. Διαβασμένο ως string, έσκαγε δύο stages παρακάτω με
+    `text.replace is not a function`.
+  - Το `originalmessage` απαντά **`application/json`**, όχι `message/rfc822`.
+    Ήταν το χειρότερο από τα τέσσερα γιατί **δεν έσκαγε**: ο header parser
+    διάβαζε το JSON σαν headers (`{"status"` ως όνομα header), δεν έβρισκε ποτέ
+    `Auto-Submitted` ή `Message-ID`, και ο **κανόνας #1 σιωπηλά δεν έπιανε
+    τίποτα** — κάθε auto-reply περνούσε στο LLM.
 - Οι φάκελοι `Review` (`/Review`) και `Processed` (`/Processed`) **υπάρχουν**
   πλέον στον λογαριασμό και τα IDs τους είναι στο `.env`. Δημιουργήθηκαν με
   `pnpm zoho:discover --create-folders` (D15) — το app δεν δημιουργεί ποτέ

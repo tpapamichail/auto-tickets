@@ -9,6 +9,7 @@ import { AppConfigService } from '../../config/app-config.service';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import {
   ZohoMailApiEnvelope,
+  ZohoMailContentWire,
   ZohoMailFolderWire,
   ZohoMailMessageWire,
 } from './dto/zoho-mail-wire.dto';
@@ -111,10 +112,35 @@ describe('ZohoMailClient — listMessages', () => {
     expect(result).toHaveLength(3);
     expect(result[0]).toMatchObject({
       messageId: '4694303000000123456',
-      threadId: '4694303000000123450',
       folderId: '4694303000000008014',
       subject: 'Πρόβλημα με την παραγγελία μου',
     });
+  });
+
+  /**
+   * Το `messages/view` δεν στέλνει threadId — το fixture το είχε επειδή ήταν
+   * γραμμένο από την τεκμηρίωση, και γι' αυτό το bug πέρασε απαρατήρητο μέχρι
+   * το πρώτο ζωντανό τρέξιμο. Το νήμα βγαίνει από τα RFC 5322 headers.
+   */
+  it('δεν επινοεί threadId — το Zoho δεν στέλνει τέτοιο πεδίο', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/view`)
+      .query(true)
+      .reply(
+        200,
+        loadFixture<ZohoMailApiEnvelope<ZohoMailMessageWire[]>>(
+          'messages-view.json',
+        ),
+      );
+
+    const { client } = createClient();
+    const result = await client.listMessages({
+      folderId: '4694303000000008014',
+      start: 0,
+      limit: 50,
+    });
+
+    expect(result[0]).not.toHaveProperty('threadId');
   });
 
   it('σέβεται τα start/limit στα query params του αιτήματος', async () => {
@@ -257,30 +283,101 @@ describe('ZohoMailClient — listMessages', () => {
 });
 
 describe('ZohoMailClient — getContent', () => {
-  it('επιστρέφει το data του content endpoint', async () => {
-    const fixture = loadFixture<ZohoMailApiEnvelope<string>>(
+  /**
+   * Το content endpoint θέλει **και** folderId στο path. Χωρίς αυτό το Zoho
+   * απαντά 404 (επιβεβαιωμένο ζωντανά, 2026-07-28).
+   */
+  it('βγάζει το κείμενο από το data.content, όχι από το ίδιο το data', async () => {
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailContentWire>>(
       'message-content.json',
     );
     nock(MAIL_HOST)
-      .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/content`)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders/F1/messages/M1/content`)
       .reply(200, fixture);
 
     const { client } = createClient();
 
-    await expect(client.getContent('M1')).resolves.toBe(fixture.data);
+    const content = await client.getContent('M1', 'F1');
+
+    expect(content).toBe(fixture.data.content);
+    expect(typeof content).toBe('string');
+  });
+
+  it('δεν χτυπά το path χωρίς folderId — εκεί το Zoho απαντά 404', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/content`)
+      .reply(404, { data: { errorCode: 'URL_NOT_FOUND' } });
+    const scope = nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders/F1/messages/M1/content`)
+      .reply(200, { data: { messageId: 'M1', content: 'ok' } });
+
+    const { client } = createClient();
+
+    await expect(client.getContent('M1', 'F1')).resolves.toBe('ok');
+    expect(scope.isDone()).toBe(true);
+  });
+
+  /**
+   * Ο normalizer καλεί `text.replace` — ένα αντικείμενο εδώ σκάει με
+   * `text.replace is not a function` στο επόμενο stage, μακριά από την αιτία.
+   */
+  it('επιστρέφει κενό string όταν λείπει το content, ποτέ αντικείμενο', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders/F1/messages/M1/content`)
+      .reply(200, { data: { messageId: 'M1' } });
+
+    const { client } = createClient();
+
+    await expect(client.getContent('M1', 'F1')).resolves.toBe('');
   });
 });
 
 describe('ZohoMailClient — getOriginalMessage', () => {
   it('επιστρέφει το raw RFC822 σώμα αυτούσιο, χωρίς parsing', async () => {
-    const rawMessage = loadFixture<string>('original-message.json');
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailContentWire>>(
+      'original-message.json',
+    );
     nock(MAIL_HOST)
       .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/originalmessage`)
-      .reply(200, rawMessage, { 'content-type': 'message/rfc822' });
+      .reply(200, fixture, { 'content-type': 'application/json' });
 
     const { client } = createClient();
 
-    await expect(client.getOriginalMessage('M1')).resolves.toBe(rawMessage);
+    await expect(client.getOriginalMessage('M1')).resolves.toBe(
+      fixture.data.content,
+    );
+  });
+
+  /**
+   * Το endpoint απαντά **JSON**, όχι `message/rfc822` (επιβεβαιωμένο ζωντανά,
+   * 2026-07-28). Αν επιστραφεί το ωμό σώμα, ο header parser «διαβάζει» το JSON
+   * σαν headers: βγάζει `{"status"` ως όνομα header, δεν βρίσκει ποτέ
+   * `Auto-Submitted` ούτε `Message-ID`, και ο κανόνας #1 σιωπηλά δεν πιάνει
+   * τίποτα. Καμία εξαίρεση — απλώς λάθος αποφάσεις.
+   */
+  it('δεν επιστρέφει ποτέ το JSON envelope ως RFC822', async () => {
+    const fixture = loadFixture<ZohoMailApiEnvelope<ZohoMailContentWire>>(
+      'original-message.json',
+    );
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/originalmessage`)
+      .reply(200, fixture, { 'content-type': 'application/json' });
+
+    const { client } = createClient();
+    const raw = await client.getOriginalMessage('M1');
+
+    expect(raw).not.toContain('"status"');
+    expect(raw).toMatch(/^From: /);
+  });
+
+  it('επιστρέφει κενό string όταν λείπει το content', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/messages/M1/originalmessage`)
+      .reply(200, { data: { messageId: 'M1' } });
+
+    const { client } = createClient();
+
+    await expect(client.getOriginalMessage('M1')).resolves.toBe('');
   });
 });
 

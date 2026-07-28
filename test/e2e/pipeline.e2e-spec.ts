@@ -234,6 +234,11 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       ...(fixture.config?.dropSenders ?? FIXTURE_CONFIG.dropSenders),
     ];
 
+    // Το `threadId` του fixture είναι το κλειδί που **περιμένουμε** να παράξει
+    // το fetch-content stage από τα RFC 5322 headers (References →
+    // In-Reply-To → Message-ID). Δεν το δίνει το Zoho και δεν μπαίνει στο
+    // claim· αν η παραγωγή του αλλάξει, το mapping εδώ αστοχεί και ο κανόνας
+    // #3 δεν ταιριάζει — που είναι ακριβώς το σενάριο που θέλουμε να πιάνουμε.
     const threadId = fixture.threadId ?? `thread-${messageId}`;
 
     if (fixture.threadTicketId !== undefined) {
@@ -246,7 +251,6 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
 
     await processedMessages.claim({
       zohoMessageId: messageId,
-      zohoThreadId: threadId,
       folderId: 'inbox',
       fromAddress: fixture.from,
       subject: fixture.subject,
@@ -364,10 +368,18 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       expect(stored.shadowMode).toBe(false);
     });
 
+    /**
+     * Το κλειδί είναι το `Message-ID` του μηνύματος — όχι κάποιο id του Zoho,
+     * που δεν υπάρχει. Την άλλη άκρη του κανόνα #3 την κλειδώνει το σενάριο
+     * 08 του corpus: εκεί το fixture απαντά με `References:
+     * <fixture-01@pelatis.example>` και ταιριάζει με το ticket του 01.
+     */
     it('γράφει το thread_ticket_map ώστε η επόμενη απάντηση να γίνει σχόλιο', async () => {
       await runFixture(supportRequest, 'live-2');
 
-      const mapped = await threadTicketMap.findByThreadId('thread-live-2');
+      const mapped = await threadTicketMap.findByThreadId(
+        'fixture-12@pelatis.example',
+      );
 
       expect(mapped?.deskTicketId).toBe('ticket-new');
     });
@@ -421,7 +433,6 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     it('βάζει NEEDS_REVIEW —όχι FAILED, όχι SKIPPED— όταν σκάσει stage', async () => {
       await processedMessages.claim({
         zohoMessageId: 'err-1',
-        zohoThreadId: 'thread-err-1',
         folderId: 'inbox',
         fromAddress: supportRequest.from,
         subject: supportRequest.subject,
@@ -442,7 +453,6 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     it('συνεχίζει κανονικά όταν λείπουν μόνο τα headers', async () => {
       await processedMessages.claim({
         zohoMessageId: 'err-2',
-        zohoThreadId: 'thread-err-2',
         folderId: 'inbox',
         fromAddress: supportRequest.from,
         subject: supportRequest.subject,

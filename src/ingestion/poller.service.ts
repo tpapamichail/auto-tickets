@@ -311,9 +311,11 @@ export class PollerService implements OnModuleInit, OnModuleDestroy {
    * μήνυμα (με overlap 10' αυτό είναι η συνήθης περίπτωση).
    */
   private async claimAndEnqueue(message: MailMessageSummary): Promise<boolean> {
+    // Χωρίς `zohoThreadId`: το Zoho δεν το δίνει στο `messages/view`. Το
+    // συμπληρώνει το `fetch-content` stage από τα RFC 5322 headers, πριν
+    // τρέξει ο rule engine που το χρειάζεται (rule #3).
     const claimed = await this.processedMessages.claim({
       zohoMessageId: message.messageId,
-      zohoThreadId: message.threadId,
       folderId: message.folderId,
       fromAddress: message.fromAddress,
       subject: message.subject,

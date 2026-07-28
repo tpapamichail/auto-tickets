@@ -69,7 +69,6 @@ describe('RuleEngineService', () => {
     overrides: Partial<MailMessageSummary> = {},
   ): MailMessageSummary => ({
     messageId: 'msg-1',
-    threadId: 'thread-1',
     folderId: 'folder-1',
     fromAddress: 'buyer@example.com',
     subject: 'Ενδιαφέρομαι για φιλοξενία',
@@ -82,6 +81,8 @@ describe('RuleEngineService', () => {
   ): PipelineContext => ({
     zohoMessageId: 'msg-1',
     summary: summary(),
+    // Το βάζει το fetch-content stage από τα headers, όχι το Zoho.
+    threadId: 'thread-1',
     rawHeaders: {},
     ...overrides,
   });

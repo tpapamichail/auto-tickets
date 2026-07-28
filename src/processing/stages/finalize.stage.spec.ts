@@ -32,12 +32,12 @@ function context(): PipelineContext {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'inbox',
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    threadId: 'thr-1',
     bodyText: 'Το μυστικό περιεχόμενο του πελάτη',
   };
 }
@@ -108,6 +108,7 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
       deskTicketId: 'ticket-99',
       shadowMode: false,
       lastError: null,
+      zohoThreadId: 'thr-1',
     });
   });
 
@@ -298,5 +299,39 @@ describe('FinalizeStage — μετρικές και logs', () => {
       expect(JSON.stringify(call)).not.toContain('μυστικό περιεχόμενο');
       expect(JSON.stringify(call)).toContain('msg-1');
     }
+  });
+
+  /**
+   * Το claim δεν ξέρει το νήμα — το Zoho δεν δίνει threadId. Χωρίς αυτή την
+   * εγγραφή το `processed_messages.zohoThreadId` θα έμενε για πάντα κενό.
+   */
+  it('γράφει το threadId που βρήκε το fetch stage', async () => {
+    const { stage, markStatus } = createHarness();
+
+    await stage.execute(context(), outcome(CREATE_TICKET), {
+      executed: true,
+      deskTicketId: 'ticket-99',
+    });
+
+    expect(markStatus).toHaveBeenCalledWith(
+      'msg-1',
+      expect.objectContaining({ zohoThreadId: 'thr-1' }),
+    );
+  });
+
+  it('γράφει null όταν το threadId λείπει, αντί για undefined', async () => {
+    const { stage, markStatus } = createHarness();
+    const ctx = context();
+    delete ctx.threadId;
+
+    await stage.execute(ctx, outcome(CREATE_TICKET), {
+      executed: true,
+      deskTicketId: 'ticket-99',
+    });
+
+    expect(markStatus).toHaveBeenCalledWith(
+      'msg-1',
+      expect.objectContaining({ zohoThreadId: null }),
+    );
   });
 });

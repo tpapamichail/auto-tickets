@@ -14,7 +14,6 @@ const MONGO_DUPLICATE_KEY_ERROR_CODE = 11000;
 
 export interface ClaimInput {
   zohoMessageId: string;
-  zohoThreadId: string;
   folderId: string;
   fromAddress: string;
   subject: string;
@@ -25,6 +24,11 @@ export interface ClaimInput {
 export interface StatusPatch {
   status: ProcessedMessageStatus;
   decisionPath?: DecisionPath;
+  /**
+   * Το νήμα το ξέρει μόνο η pipeline: το claim γίνεται πριν κατέβουν τα RFC
+   * 5322 headers, και το Zoho δεν δίνει threadId στο `messages/view`.
+   */
+  zohoThreadId?: string | null;
   decision?: ClassificationResult | null;
   deskTicketId?: string | null;
   lastError?: string | null;

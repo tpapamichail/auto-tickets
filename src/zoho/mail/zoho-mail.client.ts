@@ -6,6 +6,7 @@ import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import { MailFolder } from './dto/mail-folder.dto';
 import {
   ZohoMailApiEnvelope,
+  ZohoMailContentWire,
   ZohoMailFolderWire,
   ZohoMailMessageWire,
 } from './dto/zoho-mail-wire.dto';
@@ -120,25 +121,52 @@ export class ZohoMailClient implements OnModuleInit {
     return (response.data ?? []).map(toMailMessageSummary);
   }
 
-  /** `GET /messages/{id}/content` — το (HTML) περιεχόμενο του μηνύματος. */
-  async getContent(messageId: string): Promise<string> {
-    const response = await this.http.json<ZohoMailApiEnvelope<string>>({
+  /**
+   * `GET /folders/{folderId}/messages/{id}/content` — το (HTML) περιεχόμενο.
+   *
+   * Το `folderId` είναι **υποχρεωτικό** στο path: η παραλλαγή
+   * `/messages/{id}/content` απαντά 404 (επιβεβαιωμένο ζωντανά, 2026-07-28).
+   * Το `originalmessage` παρακάτω δουλεύει και χωρίς — μην «διορθώσεις» το ένα
+   * κατ' εικόνα του άλλου.
+   */
+  async getContent(messageId: string, folderId: string): Promise<string> {
+    const response = await this.http.json<
+      ZohoMailApiEnvelope<ZohoMailContentWire>
+    >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/messages/${messageId}/content`,
+      path:
+        `/api/accounts/${this.accountId}/folders/${folderId}` +
+        `/messages/${messageId}/content`,
     });
 
-    return response.data;
+    // Το `data` είναι **αντικείμενο** `{messageId, content}` — όχι το κείμενο.
+    // Χωρίς αυτό το unwrap ο normalizer σκάει με `text.replace is not a
+    // function`, δύο stages μακριά από την αιτία.
+    return response.data?.content ?? '';
   }
 
   /**
-   * `GET /messages/{id}/originalmessage` — raw RFC822. Το parsing των
-   * headers **δεν** γίνεται εδώ· ο client μένει χαζός.
+   * `GET /messages/{id}/originalmessage` — το raw RFC822 του μηνύματος.
+   *
+   * Το endpoint απαντά **JSON** (`application/json`), όχι `message/rfc822`:
+   * το RFC822 είναι μέσα στο `data.content`. Διαβασμένο ως ωμό κείμενο, ο
+   * header parser «βλέπει» το JSON σαν headers — `{"status"` γίνεται όνομα
+   * header, το `Auto-Submitted` δεν βρίσκεται ποτέ και ο κανόνας #1 σιωπηλά
+   * δεν πιάνει τίποτα. Καμία εξαίρεση, μόνο λάθος αποφάσεις.
+   *
+   * Σε αντίθεση με το `getContent`, εδώ **δεν** χρειάζεται folderId στο path.
+   *
+   * Το parsing των headers δεν γίνεται εδώ· ο client μένει χαζός.
    */
-  getOriginalMessage(messageId: string): Promise<string> {
-    return this.http.text({
+  async getOriginalMessage(messageId: string): Promise<string> {
+    const response = await this.http.json<
+      ZohoMailApiEnvelope<ZohoMailContentWire>
+    >({
       method: 'GET',
       path: `/api/accounts/${this.accountId}/messages/${messageId}/originalmessage`,
     });
+
+    return response.data?.content ?? '';
   }
 
   /** `PUT /updatemessage` σε mode `moveMessage`. */
@@ -177,7 +205,6 @@ function toMailMessageSummary(wire: ZohoMailMessageWire): MailMessageSummary {
 
   const summary: MailMessageSummary = {
     messageId: wire.messageId,
-    threadId: wire.threadId,
     folderId: wire.folderId,
     fromAddress: address,
     subject: wire.subject,

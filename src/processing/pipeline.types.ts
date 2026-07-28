@@ -113,7 +113,6 @@ export type NeedsReviewReason = (typeof NEEDS_REVIEW_REASONS)[number];
  */
 export interface MailMessageSummary {
   readonly messageId: string;
-  readonly threadId: string;
   readonly folderId: string;
   readonly fromAddress: string;
   readonly subject: string;
@@ -168,6 +167,13 @@ export interface PipelineContext {
   summary: MailMessageSummary;
   /** Headers από `GET /messages/{id}/originalmessage` (D7), lowercase κλειδιά. */
   rawHeaders?: Record<string, string>;
+  /**
+   * Το κλειδί νήματος (rule #3). **Δεν** έρχεται από το Zoho — κανένα endpoint
+   * του Mail δεν επιστρέφει threadId — αλλά παράγεται από τα RFC 5322 headers
+   * στο `fetch-content` stage, που τρέχει πριν τον rule engine. Δες
+   * `thread-key.ts`.
+   */
+  threadId?: string;
   /** Πλήρες κανονικοποιημένο κείμενο — πάει στο Desk. */
   bodyText?: string;
   /** Κείμενο μετά τον redactor — **μόνο** αυτό πάει στο LLM. */

@@ -72,12 +72,12 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
     zohoMessageId: fixture.file,
     summary: {
       messageId: fixture.file,
-      threadId: fixture.threadId ?? 'thread-1',
       folderId: 'folder-inbox',
       fromAddress: fixture.from,
       subject: fixture.subject,
       receivedTime: new Date('2026-07-27T10:00:00.000Z'),
     },
+    threadId: fixture.threadId ?? 'thread-1',
     rawHeaders: parseHeaderBlock(fixture.headers),
     bodyText: normalized.text,
     redactedText: redacted.text,

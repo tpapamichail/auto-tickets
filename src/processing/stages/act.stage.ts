@@ -252,7 +252,9 @@ export class ActStage {
   ): Promise<ActWarning[]> {
     try {
       await this.threadTicketMap.upsert({
-        zohoThreadId: ctx.summary.threadId,
+        // Ποτέ κενό: κενό κλειδί θα ταίριαζε με κάθε άλλο μήνυμα χωρίς νήμα
+        // και θα κολλούσε άσχετες συζητήσεις στο ίδιο ticket.
+        zohoThreadId: ctx.threadId ?? ctx.zohoMessageId,
         deskTicketId,
         contactId,
       });

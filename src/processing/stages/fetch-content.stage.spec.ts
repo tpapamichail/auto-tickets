@@ -16,7 +16,7 @@ const RAW_MESSAGE = [
 ].join('\r\n');
 
 interface MailMocks {
-  getContent: jest.Mock<Promise<string>, [string]>;
+  getContent: jest.Mock<Promise<string>, [string, string]>;
   getOriginalMessage: jest.Mock<Promise<string>, [string]>;
 }
 
@@ -25,7 +25,6 @@ function context(): PipelineContext {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'inbox',
       fromAddress: 'maria@example.com',
       subject: 'Out of office',
@@ -39,7 +38,7 @@ function createStage(overrides: Partial<MailMocks> = {}): {
   mail: MailMocks;
 } {
   const mail: MailMocks = {
-    getContent: jest.fn<Promise<string>, [string]>(() =>
+    getContent: jest.fn<Promise<string>, [string, string]>(() =>
       Promise.resolve('<p>Γεια σας</p>'),
     ),
     getOriginalMessage: jest.fn<Promise<string>, [string]>(() =>
@@ -70,7 +69,7 @@ describe('FetchContentStage', () => {
 
     const content = await stage.execute(context());
 
-    expect(mail.getContent).toHaveBeenCalledWith('msg-1');
+    expect(mail.getContent).toHaveBeenCalledWith('msg-1', 'inbox');
     expect(content).toBe('<p>Γεια σας</p>');
   });
 
@@ -136,6 +135,46 @@ describe('FetchContentStage', () => {
     });
 
     await expect(stage.execute(context())).rejects.toThrow('zoho κάτω');
+  });
+
+  it('βγάζει το threadId από τα headers — το Zoho δεν το δίνει', async () => {
+    const { stage } = createStage({
+      getOriginalMessage: jest
+        .fn()
+        .mockResolvedValue(
+          ['References: <root@a.com> <second@b.com>', '', 'σώμα'].join('\r\n'),
+        ),
+    });
+    const ctx = context();
+
+    await stage.execute(ctx);
+
+    expect(ctx.threadId).toBe('root@a.com');
+  });
+
+  it('πέφτει στο messageId του Zoho όταν λείπουν τα headers', async () => {
+    const { stage } = createStage({
+      getOriginalMessage: jest.fn().mockRejectedValue(new Error('zoho κάτω')),
+    });
+    const ctx = context();
+
+    await stage.execute(ctx);
+
+    // Ποτέ κενό: κενό threadId θα ένωνε άσχετες συζητήσεις στο rule #3.
+    expect(ctx.threadId).toBe('msg-1');
+  });
+
+  it('πέφτει στο messageId όταν το email δεν έχει κανένα message id header', async () => {
+    const { stage } = createStage({
+      getOriginalMessage: jest
+        .fn()
+        .mockResolvedValue(['Subject: χωρίς ids', '', 'σώμα'].join('\r\n')),
+    });
+    const ctx = context();
+
+    await stage.execute(ctx);
+
+    expect(ctx.threadId).toBe('msg-1');
   });
 
   it('δεν γράφει ποτέ περιεχόμενο email στα logs', async () => {

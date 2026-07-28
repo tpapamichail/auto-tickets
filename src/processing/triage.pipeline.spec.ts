@@ -243,7 +243,6 @@ describe('TriagePipeline — context', () => {
       zohoMessageId: 'msg-1',
       summary: {
         messageId: 'msg-1',
-        threadId: 'thr-1',
         folderId: 'inbox',
         fromAddress: 'pelatis@example.com',
         subject: 'Δεν μπαίνω στο cPanel',

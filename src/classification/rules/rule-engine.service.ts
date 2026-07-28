@@ -59,8 +59,11 @@ export class RuleEngineService {
       return dropSender;
     }
 
+    // Το `threadId` το γεμίζει το `fetch-content` stage από τα RFC 5322
+    // headers — το Zoho δεν το δίνει. Κενό (stage που δεν έτρεξε) σημαίνει
+    // «κανένα ταίριασμα», όχι σφάλμα: δες `evaluateThreadMatch`.
     const threadMatch = await evaluateThreadMatch(
-      ctx.summary.threadId,
+      ctx.threadId ?? '',
       (threadId) => this.threadTicketMap.findByThreadId(threadId),
     );
     if (threadMatch !== null) {

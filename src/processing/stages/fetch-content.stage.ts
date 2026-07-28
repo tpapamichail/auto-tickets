@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { parseHeaderBlock } from '../../classification/rules/auto-submitted.rule';
 import { ZohoMailClient } from '../../zoho/mail/zoho-mail.client';
 import { PipelineContext } from '../pipeline.types';
+import { threadKeyFromHeaders } from '../thread-key';
 
 /**
  * Πρώτο stage: φέρνει από το Zoho Mail ό,τι δεν χωρά στο job (που κουβαλά
@@ -32,9 +33,13 @@ export class FetchContentStage {
 
   async execute(ctx: PipelineContext): Promise<string> {
     const messageId = ctx.summary.messageId;
-    const content = await this.mail.getContent(messageId);
+    const content = await this.mail.getContent(messageId, ctx.summary.folderId);
 
     await this.fillHeaders(ctx, messageId);
+
+    // Το threadId μπαίνει **πάντα**, ακόμη κι όταν τα headers λείπουν: ο rule
+    // engine το διαβάζει αμέσως μετά και κενό κλειδί δεν επιτρέπεται.
+    ctx.threadId = threadKeyFromHeaders(ctx.rawHeaders, messageId);
 
     this.logger.log(
       `[${ctx.zohoMessageId}] fetchContent: bytes=${content.length} ` +

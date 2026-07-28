@@ -3,7 +3,7 @@
   "headers": "From: Μαρία Ιωάννου <maria@pelatis.example>\r\nTo: support@example.com\r\nSubject: Re: Δεν ανοίγει το panel\r\nIn-Reply-To: <fixture-01@pelatis.example>\r\nReferences: <fixture-01@pelatis.example>\r\nMessage-ID: <fixture-08@pelatis.example>\r\n\r\nσώμα",
   "from": "maria@pelatis.example",
   "subject": "Re: Δεν ανοίγει το panel",
-  "threadId": "thread-panel-500",
+  "threadId": "fixture-01@pelatis.example",
   "threadTicketId": "ticket-4711",
   "bodyText": "Ευχαριστώ για την απάντηση, το πρόβλημα παραμένει και σήμερα το πρωί.\n\nΣτις Δευ, 27 Ιουλ 2026 στις 10:30, Support <support@example.com> έγραψε:\n> Δοκιμάστε να καθαρίσετε την cache του browser.\n>> Αρχικό μήνυμα",
   "expected": {

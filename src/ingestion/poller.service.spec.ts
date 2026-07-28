@@ -40,7 +40,6 @@ const LOCK_TOKEN = 'lock-token-1';
 /** Ένα summary· `index` 0 = το νεότερο μήνυμα του φακέλου. */
 const summaryAt = (index: number, receivedTime: Date): MailMessageSummary => ({
   messageId: `msg-${index}`,
-  threadId: `thread-${index}`,
   folderId: INBOX_FOLDER_ID,
   fromAddress: `buyer${index}@example.com`,
   subject: 'Ενδιαφέρομαι για το όχημα',
@@ -210,9 +209,10 @@ describe('PollerService', () => {
 
       await service.pollOnce();
 
+      // Χωρίς zohoThreadId: το Zoho δεν το δίνει στο messages/view — το
+      // συμπληρώνει το fetch-content stage από τα RFC 5322 headers.
       expect(claim).toHaveBeenCalledWith({
         zohoMessageId: 'msg-0',
-        zohoThreadId: 'thread-0',
         folderId: INBOX_FOLDER_ID,
         fromAddress: 'buyer0@example.com',
         subject: 'Ενδιαφέρομαι για το όχημα',

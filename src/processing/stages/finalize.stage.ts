@@ -57,6 +57,8 @@ export class FinalizeStage {
     await this.processedMessages.markStatus(ctx.zohoMessageId, {
       status,
       decisionPath: outcome.decisionPath,
+      // Το claim δεν το ήξερε — το βρήκε το fetch stage από τα headers.
+      zohoThreadId: ctx.threadId ?? null,
       // Το πεδίο `decision` του `processed_messages` κρατά την **ταξινόμηση**
       // του LLM, που υπάρχει μόνο στο `CREATE_TICKET`. Σε κάθε άλλη έκβαση
       // γράφεται ρητό `null` αντί να μείνει ό,τι είχε προηγούμενη απόπειρα.

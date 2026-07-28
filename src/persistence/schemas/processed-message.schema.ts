@@ -27,8 +27,12 @@ export class ProcessedMessage {
   @Prop({ type: String, required: true })
   zohoMessageId!: string;
 
-  @Prop({ type: String, required: true })
-  zohoThreadId!: string;
+  /**
+   * Κενό στο claim: το Zoho δεν επιστρέφει threadId στο `messages/view`.
+   * Γεμίζει στο `fetch-content` stage από τα RFC 5322 headers.
+   */
+  @Prop({ type: String, required: false, default: null })
+  zohoThreadId!: string | null;
 
   @Prop({ type: String, required: true })
   folderId!: string;
