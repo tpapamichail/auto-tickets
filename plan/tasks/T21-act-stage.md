@@ -47,11 +47,11 @@ finalize, T22).
    - `tags`: `[category]` (D4) + `contains-credentials` αν
      `containsCredentials === true` (D6 — **tag μόνο, το priority δεν αλλάζει**)
 3. `threadTicketMapRepo.upsert({ zohoThreadId, deskTicketId, contactId })`.
-4. `moveToFolder(messageId, ZOHO_MAIL_PROCESSED_FOLDER_ID)` (D16 — κάθε
+4. `moveToFolder(messageId, ZOHO_MAIL_TICKETED_FOLDER_ID)` (D16 — κάθε
    μήνυμα καταλήγει σε φάκελο, το inbox αδειάζει).
 
 **`APPEND_TO_TICKET`** → `addComment(deskTicketId, body)`, μετά
-`moveToFolder(messageId, ZOHO_MAIL_PROCESSED_FOLDER_ID)` (D16).
+`moveToFolder(messageId, ZOHO_MAIL_TICKETED_FOLDER_ID)` (D16).
 
 **`NEEDS_REVIEW`** → `moveToFolder(messageId, ZOHO_MAIL_REVIEW_FOLDER_ID)`.
 **Καμία** ενέργεια στο Desk.

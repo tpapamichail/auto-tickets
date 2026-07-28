@@ -28,7 +28,7 @@ import { ActResult, ActStage, DESCRIPTION_FALLBACK } from './act.stage';
 
 const DEPARTMENT_ID = 'dept-1';
 const REVIEW_FOLDER_ID = 'folder-review';
-const PROCESSED_FOLDER_ID = 'folder-processed';
+const TICKETED_FOLDER_ID = 'folder-ticketed';
 const SKIPPED_FOLDER_ID = 'folder-skipped';
 
 /** Το πλήρες κείμενο — πάει στο Desk. */
@@ -104,7 +104,7 @@ function configStub(overrides: ConfigOverrides = {}): AppConfigService {
     shadowMode: false,
     zohoDeskDefaultDepartmentId: DEPARTMENT_ID,
     zohoMailReviewFolderId: REVIEW_FOLDER_ID,
-    zohoMailProcessedFolderId: PROCESSED_FOLDER_ID,
+    zohoMailTicketedFolderId: TICKETED_FOLDER_ID,
     zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
   };
 
@@ -716,8 +716,7 @@ describe('ActStage — moveForDecision', () => {
   /**
    * Πριν, ό,τι έγινε ticket δεν μετακινούνταν πουθενά — υπήρχε ήδη αντίγραφο
    * στο Desk. Ο χρήστης το άλλαξε: κάθε μήνυμα πρέπει να καταλήγει σε
-   * φάκελο, ώστε το inbox να αδειάζει. Το `Processed` άλλαξε νόημα: από
-   * «καμία μετακίνηση» σε «κατέληξε σε ticket».
+   * φάκελο, ώστε το inbox να αδειάζει.
    */
   it.each([
     [
@@ -729,7 +728,7 @@ describe('ActStage — moveForDecision', () => {
       { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
     ],
   ] as const)(
-    'μετακινεί στον φάκελο processed όταν το αίτημα έγινε ticket (%s)',
+    'μετακινεί στον φάκελο ticketed όταν το αίτημα έγινε ticket (%s)',
     async (_kind, decision) => {
       const harness = await createHarness();
 
@@ -737,9 +736,9 @@ describe('ActStage — moveForDecision', () => {
 
       expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
         'msg-1',
-        PROCESSED_FOLDER_ID,
+        TICKETED_FOLDER_ID,
       );
-      expect(result).toEqual({ moved: true, folderId: PROCESSED_FOLDER_ID });
+      expect(result).toEqual({ moved: true, folderId: TICKETED_FOLDER_ID });
     },
   );
 
@@ -752,8 +751,8 @@ describe('ActStage — moveForDecision', () => {
     expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
   });
 
-  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος processed', async () => {
-    const harness = await createHarness({ zohoMailProcessedFolderId: '' });
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος ticketed', async () => {
+    const harness = await createHarness({ zohoMailTicketedFolderId: '' });
 
     const result = await harness.stage.moveForDecision(
       context(),

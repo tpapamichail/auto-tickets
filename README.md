@@ -74,7 +74,7 @@ flowchart TD
 
 Μετά το `finalize`: `NEEDS_REVIEW` → φάκελος **Review**, `SKIP` → φάκελος
 **Skipped**, ό,τι έγινε ticket (`CREATE_TICKET`/`APPEND_TO_TICKET`) → φάκελος
-**Processed**. Κάθε μήνυμα καταλήγει σε φάκελο — το inbox αδειάζει (D16).
+**Ticketed**. Κάθε μήνυμα καταλήγει σε φάκελο — το inbox αδειάζει (D16).
 
 ## Προαπαιτούμενα
 
@@ -195,7 +195,7 @@ node scripts/zoho-discover.mjs --diff <παλιό.json> <νέο.json>
 
 ### 6. Δημιουργία των φακέλων εργασίας
 
-Ο λογαριασμός δεν έχει `Review`/`Processed`/`Skipped`. Τους δημιουργεί **το
+Ο λογαριασμός δεν έχει `Review`/`Ticketed`/`Skipped`. Τους δημιουργεί **το
 script**, idempotent (D15, D16):
 
 ```bash
@@ -203,7 +203,7 @@ pnpm zoho:discover --create-folders
 ```
 
 Μετά, βάλε τα `folderId` που τυπώθηκαν στα `ZOHO_MAIL_REVIEW_FOLDER_ID`,
-`ZOHO_MAIL_PROCESSED_FOLDER_ID` και `ZOHO_MAIL_SKIPPED_FOLDER_ID`.
+`ZOHO_MAIL_TICKETED_FOLDER_ID` και `ZOHO_MAIL_SKIPPED_FOLDER_ID`.
 
 ### 7. OpenRouter
 
@@ -293,12 +293,14 @@ shadow mode:
    μόνο endpoint που απομένει: υλοποιημένο από την τεκμηρίωση, καλυμμένο μόνο
    με mocked tests, και το μοναδικό που **γράφει** (μετακίνηση email). Πρώτο
    τρέξιμο εκτός shadow mode **πάντα** με έλεγχο ότι τα email όντως
-   μετακινούνται σε `Review`/`Processed`/`Skipped`.
-4. **Ο φάκελος `Skipped` δεν υπάρχει ακόμα στον λογαριασμό.** Το D16 αλλάζει
-   την αντιστοίχιση απόφασης→φάκελος, αλλά ο φάκελος πρέπει να δημιουργηθεί
-   πρώτα: `pnpm zoho:discover --create-folders` (idempotent — δεν πειράζει τα
-   ήδη υπάρχοντα `Review`/`Processed`) και μετά συμπλήρωσε το
-   `ZOHO_MAIL_SKIPPED_FOLDER_ID`.
+   μετακινούνται σε `Review`/`Ticketed`/`Skipped`.
+4. **Οι φάκελοι `Ticketed` και `Skipped` δεν υπάρχουν ακόμα στον λογαριασμό.**
+   Το D16 αλλάζει την αντιστοίχιση απόφασης→φάκελος (και μετονομάζει τον
+   προορισμό των tickets σε `Ticketed`, δες D16), αλλά και οι δύο φάκελοι
+   πρέπει να δημιουργηθούν πρώτα: `pnpm zoho:discover --create-folders`
+   (idempotent — δεν πειράζει τον ήδη υπάρχοντα `Review`, ούτε τον παλιό
+   `Processed`, που δεν τον διαχειρίζεται πια το script) και μετά συμπλήρωσε
+   τα `ZOHO_MAIL_TICKETED_FOLDER_ID` και `ZOHO_MAIL_SKIPPED_FOLDER_ID`.
 
 Κενά που **έκλεισαν** — αν συναντήσεις παλιότερη περιγραφή τους αλλού:
 
@@ -319,11 +321,15 @@ shadow mode:
     διάβαζε το JSON σαν headers (`{"status"` ως όνομα header), δεν έβρισκε ποτέ
     `Auto-Submitted` ή `Message-ID`, και ο **κανόνας #1 σιωπηλά δεν έπιανε
     τίποτα** — κάθε auto-reply περνούσε στο LLM.
-- Οι φάκελοι `Review` (`/Review`) και `Processed` (`/Processed`) **υπάρχουν**
-  πλέον στον λογαριασμό και τα IDs τους είναι στο `.env`. Δημιουργήθηκαν με
-  `pnpm zoho:discover --create-folders` (D15) — το app δεν δημιουργεί ποτέ
-  φακέλους. Ο τρίτος φάκελος εργασίας, `Skipped` (D16), προστέθηκε αργότερα
-  και δεν έχει δημιουργηθεί ακόμα — δες το κενό #4 παραπάνω.
+- Ο φάκελος `Review` (`/Review`) **υπάρχει** πλέον στον λογαριασμό και το ID
+  του είναι στο `.env`. Δημιουργήθηκε με `pnpm zoho:discover --create-folders`
+  (D15) — το app δεν δημιουργεί ποτέ φακέλους. Ο τότε δεύτερος φάκελος,
+  `Processed`, δημιουργήθηκε μαζί του, αλλά το D16 αντικατέστησε τον
+  προορισμό των tickets με τον `Ticketed` — νέο όνομα, ίδια θέση στην pipeline
+  (δες D16 για το γιατί). Ο παλιός `Processed` μένει στον λογαριασμό, ανέπαφος
+  και αδιαχείριστος πια από το script. Οι δύο φάκελοι εργασίας που απομένουν
+  να δημιουργηθούν, `Ticketed` και `Skipped` (D16), δεν έχουν δημιουργηθεί
+  ακόμα — δες το κενό #4 παραπάνω.
 - Ο **boot check των folder IDs υπάρχει**: το `ZohoMailClient` καλεί
   `listFolders()` στο boot και επικυρώνει και τα **τέσσερα**
   `ZOHO_MAIL_*_FOLDER_ID` (D15, D16). Στο log φαίνεται ως `Επιβεβαιώθηκαν 4
@@ -454,7 +460,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `ZOHO_MAIL_ACCOUNT_ID` | Ο λογαριασμός που σαρώνεται. `pnpm zoho:discover`. | — | **ναι** |
 | `ZOHO_MAIL_INBOX_FOLDER_ID` | Ο φάκελος που σαρώνει ο poller. | — | **ναι** |
 | `ZOHO_MAIL_REVIEW_FOLDER_ID` | Προορισμός των `NEEDS_REVIEW`. Δημιουργείται με `--create-folders` (D15). | — | **ναι** |
-| `ZOHO_MAIL_PROCESSED_FOLDER_ID` | Προορισμός των `CREATE_TICKET`/`APPEND_TO_TICKET` — έγιναν ticket (D16). Ίδια διαδικασία δημιουργίας. | — | **ναι** |
+| `ZOHO_MAIL_TICKETED_FOLDER_ID` | Προορισμός των `CREATE_TICKET`/`APPEND_TO_TICKET` — έγιναν ticket, φάκελος `Ticketed` (D16). Ίδια διαδικασία δημιουργίας. | — | **ναι** |
 | `ZOHO_MAIL_SKIPPED_FOLDER_ID` | Προορισμός των `SKIP` (D16). Δημιουργείται με `--create-folders`. | — | **ναι** |
 | `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το boot επικυρώνει ότι τα **τέσσερα** folder IDs υπάρχουν όντως (D15, D16)· ανύπαρκτο ID ρίχνει την εκκίνηση, αποτυχία δικτύου μόνο warning. | `true` | — |
 

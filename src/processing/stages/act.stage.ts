@@ -23,7 +23,7 @@ export type ActStageConfig = Pick<
   | 'shadowMode'
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoMailReviewFolderId'
-  | 'zohoMailProcessedFolderId'
+  | 'zohoMailTicketedFolderId'
   | 'zohoMailSkippedFolderId'
 >;
 
@@ -89,7 +89,7 @@ export interface ActResult {
  * Το αποτέλεσμα της **μετακίνησης**, που είναι ξεχωριστό βήμα από την
  * εκτέλεση της απόφασης (δες `moveForDecision`). `moved: false` χωρίς
  * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — αποκλειστικά shadow
- * mode πλέον: και οι τέσσερις αποφάσεις καταλήγουν κάπου (review, processed
+ * mode πλέον: και οι τέσσερις αποφάσεις καταλήγουν κάπου (review, ticketed
  * ή skipped) όταν το shadow mode είναι κλειστό.
  */
 export interface MoveResult {
@@ -188,11 +188,10 @@ export class ActStage {
         return this.move(ctx, 'skipped');
       // Κάθε μήνυμα καταλήγει σε φάκελο, ώστε το inbox να αδειάζει — το ότι
       // υπάρχει ήδη αντίγραφο στο Desk δεν είναι πια λόγος να μείνει στη θέση
-      // του. Το «Processed» σημαίνει πλέον «κατέληξε σε ticket», όχι «καμία
-      // μετακίνηση».
+      // του.
       case 'CREATE_TICKET':
       case 'APPEND_TO_TICKET':
-        return this.move(ctx, 'processed');
+        return this.move(ctx, 'ticketed');
       default:
         return assertNever(decision);
     }
@@ -320,7 +319,7 @@ export class ActStage {
   /**
    * Μετακίνηση του email σε φάκελο ανάλογα με την απόφαση — αυτή η μέθοδος
    * δεν κάνει ποτέ **καμία** ενέργεια στο Desk, ό,τι κι αν προηγήθηκε στο
-   * `execute()`. Κάθε μήνυμα καταλήγει κάπου (review/processed/skipped),
+   * `execute()`. Κάθε μήνυμα καταλήγει κάπου (review/ticketed/skipped),
    * ώστε το inbox να αδειάζει· δεν υπάρχει πια απόφαση που να αφήνει το
    * μήνυμα εκεί που ήταν εκτός από τις δύο αστοχίες παρακάτω.
    *
@@ -336,7 +335,7 @@ export class ActStage {
    */
   private async move(
     ctx: PipelineContext,
-    target: 'review' | 'processed' | 'skipped',
+    target: 'review' | 'ticketed' | 'skipped',
   ): Promise<MoveResult> {
     const folderId = this.folderId(target);
 
@@ -364,14 +363,14 @@ export class ActStage {
   }
 
   /** `null` όταν το id λείπει, είναι κενό ή ο getter πετάει. */
-  private folderId(target: 'review' | 'processed' | 'skipped'): string | null {
+  private folderId(target: 'review' | 'ticketed' | 'skipped'): string | null {
     try {
       const value = ((): string => {
         switch (target) {
           case 'review':
             return this.config.zohoMailReviewFolderId;
-          case 'processed':
-            return this.config.zohoMailProcessedFolderId;
+          case 'ticketed':
+            return this.config.zohoMailTicketedFolderId;
           case 'skipped':
             return this.config.zohoMailSkippedFolderId;
         }

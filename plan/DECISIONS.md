@@ -246,17 +246,32 @@ container (δες `docker-compose.yml`).
 
 | Απόφαση | Φάκελος | Μεταβλητή |
 |---|---|---|
-| `CREATE_TICKET` | Processed | `ZOHO_MAIL_PROCESSED_FOLDER_ID` |
-| `APPEND_TO_TICKET` | Processed | `ZOHO_MAIL_PROCESSED_FOLDER_ID` |
+| `CREATE_TICKET` | Ticketed | `ZOHO_MAIL_TICKETED_FOLDER_ID` |
+| `APPEND_TO_TICKET` | Ticketed | `ZOHO_MAIL_TICKETED_FOLDER_ID` |
 | `SKIP` | Skipped | `ZOHO_MAIL_SKIPPED_FOLDER_ID` (**νέα**) |
 | `NEEDS_REVIEW` | Review | `ZOHO_MAIL_REVIEW_FOLDER_ID` |
 
-Το `Processed` αλλάζει νόημα: πριν σήμαινε «δεν άφησε ίχνος πουθενά» (μόνο τα
-`SKIP` κατέληγαν εκεί), τώρα σημαίνει «κατέληξε σε ticket». Ιστορικά μηνύματα
-σε εκείνον τον φάκελο, από πριν το D16, έχουν την **παλιά** σημασία —
-μην τα διαβάσεις σαν tickets.
+Ο φάκελος-προορισμός λέγεται **`Ticketed`**, όχι `Processed`. Το `Processed`
+περιέγραφε μια *ενέργεια* του συστήματος, ενώ τα αδέλφια του — `Skipped`,
+`Review` — περιγράφουν *εκβάσεις*· και κυριολεκτικά τα skipped και τα review
+μηνύματα είναι κι αυτά «processed» (το σύστημα τα έχει ήδη χειριστεί), οπότε
+το όνομα δεν ξεχώριζε τίποτα. Το `Ticketed` ταυτίζεται επιπλέον **ακριβώς** με
+την τιμή `TICKETED` του `ProcessedMessageStatus`, ώστε status στη Mongo και
+φάκελος στο Zoho να λένε το ίδιο πράγμα με το ίδιο όνομα:
 
-Ο `SKIP` αποκτά δικό του φάκελο αντί να μοιράζεται το `Processed`, ώστε ένας
+| status στη Mongo | φάκελος |
+|---|---|
+| `TICKETED` | `/Ticketed` |
+| `SKIPPED` | `/Skipped` |
+| `NEEDS_REVIEW` | `/Review` |
+
+Όφελος της μετονομασίας: επειδή ο `Ticketed` είναι φάκελος που δεν υπήρχε πριν,
+δεν ξαναχρησιμοποιεί όνομα που είχε ήδη άλλη σημασία — άρα δεν υπάρχει
+διφορούμενο να τεκμηριωθεί. Ο παλιός φάκελος `Processed` μένει ανέπαφος στον
+λογαριασμό ως αρχείο της προηγούμενης εποχής· το script δεν τον διαχειρίζεται
+πια, και δεν χρειάζεται καμία προειδοποίηση ότι άλλαξε νόημα.
+
+Ο `SKIP` αποκτά δικό του φάκελο αντί να μοιράζεται τον `Ticketed`, ώστε ένας
 agent να μπορεί να ξεχωρίσει με μια ματιά «έγινε ticket» από «απορρίφθηκε ως
 θόρυβο» χωρίς να ανοίξει το Desk.
 
@@ -265,6 +280,4 @@ agent να μπορεί να ξεχωρίσει με μια ματιά «έγι�
 επικυρώνει στο boot ότι το `ZOHO_MAIL_SKIPPED_FOLDER_ID` υπάρχει, όπως και τα
 άλλα τρία `ZOHO_MAIL_*_FOLDER_ID`.
 
-Τίμημα: ένα ακόμη folder ID στο env και στο boot check, και το `Processed`
-χρειάζεται σαφή τεκμηρίωση ότι άλλαξε νόημα ώστε κανείς να μην ερμηνεύσει
-λάθος παλιά δεδομένα.
+Τίμημα: ένα ακόμη folder ID στο env και στο boot check.

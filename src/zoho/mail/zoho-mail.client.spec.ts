@@ -415,7 +415,7 @@ describe('ZohoMailClient — listFolders', () => {
       path: '/Inbox',
       type: 'Inbox',
     });
-    expect(folders).toHaveLength(5);
+    expect(folders).toHaveLength(6);
   });
 });
 
@@ -501,7 +501,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       zohoMailAccountId: ACCOUNT_ID,
       zohoMailInboxFolderId: '4694303000000008014',
       zohoMailReviewFolderId: '4694303000010059001',
-      zohoMailProcessedFolderId: '4694303000010059002',
+      zohoMailTicketedFolderId: '4694303000010059002',
       zohoMailSkippedFolderId: '4694303000010059003',
       zohoVerifyFoldersOnBoot: true,
       ...overrides,
@@ -550,11 +550,11 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       .reply(200, FOLDERS);
 
     const client = bootClient(
-      bootConfig({ zohoMailProcessedFolderId: 'λάθος-id' }),
+      bootConfig({ zohoMailTicketedFolderId: 'λάθος-id' }),
     );
 
     await expect(client.onModuleInit()).rejects.toThrow(
-      /ZOHO_MAIL_PROCESSED_FOLDER_ID/,
+      /ZOHO_MAIL_TICKETED_FOLDER_ID/,
     );
   });
 

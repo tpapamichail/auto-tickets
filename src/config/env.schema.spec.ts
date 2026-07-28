@@ -29,7 +29,7 @@ function validEnv(): Record<string, string> {
     ZOHO_MAIL_ACCOUNT_ID: 'mail-account-id',
     ZOHO_MAIL_INBOX_FOLDER_ID: 'inbox-folder-id',
     ZOHO_MAIL_REVIEW_FOLDER_ID: 'review-folder-id',
-    ZOHO_MAIL_PROCESSED_FOLDER_ID: 'processed-folder-id',
+    ZOHO_MAIL_TICKETED_FOLDER_ID: 'ticketed-folder-id',
     ZOHO_MAIL_SKIPPED_FOLDER_ID: 'skipped-folder-id',
 
     ZOHO_DESK_ORG_ID: 'desk-org-id',
