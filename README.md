@@ -273,33 +273,45 @@ triage_poll_cycle_ms           histogram
 
 ## Τι λείπει πριν το **πρώτο πραγματικό** τρέξιμο
 
-Ο κώδικας είναι ολοκληρωμένος (768 unit tests, 38 e2e, όλα πράσινα). Τα
+Ο κώδικας είναι ολοκληρωμένος (773 unit tests, 38 e2e, όλα πράσινα). Τα
 παρακάτω είναι **λειτουργικά** κενά που πρέπει να κλείσουν πριν βγει από το
 shadow mode:
 
-1. **Οι φάκελοι `Review` / `Processed` δεν υπάρχουν ακόμη** στον λογαριασμό.
-   Δημιουργούνται μόνο με `pnpm zoho:discover --create-folders` (D15) — το app
-   δεν δημιουργεί ποτέ φακέλους. Χωρίς τα `ZOHO_MAIL_REVIEW_FOLDER_ID` /
-   `ZOHO_MAIL_PROCESSED_FOLDER_ID` το boot αποτυγχάνει.
-2. **Χτίζουμε στο demo Desk org `919565358`** (`pointergr1774953979901`). Το
+1. **Χτίζουμε στο demo Desk org `919565358`** (`pointergr1774953979901`). Το
    production org `660405058` (`Pointer`) **δεν είναι προσβάσιμο** με το τρέχον
-   token — επιστρέφει 403 (D14). Η μετάβαση γίνεται με νέο refresh token που
-   έχει πρόσβαση στο production, `pnpm zoho:discover --env-file .env.production`,
-   και `--diff` των δύο snapshots για να φανεί τι άλλαξε. Κανένα ID δεν είναι
-   hardcoded.
+   token — επιστρέφει `403 OAUTH_ORG_MISMATCH` (D14), δηλαδή ο λογαριασμός που
+   έδωσε το OAuth consent δεν είναι μέλος εκείνου του portal· **δεν** είναι θέμα
+   scope. Η μετάβαση γίνεται με νέο refresh token που έχει πρόσβαση στο
+   production, `pnpm zoho:discover --env-file .env.production`, και `--diff` των
+   δύο snapshots για να φανεί τι άλλαξε. Κανένα ID δεν είναι hardcoded.
+2. **Τα ticket fields που βλέπει το discovery είναι του demo org.** Οι τιμές
+   `category: General | Defects` και `subCategory: Sub General | Sub Defects`
+   είναι τα **default** του Zoho Desk, όχι το σχήμα της Pointer — άρα το D4 δεν
+   επιβεβαιώνεται ούτε καταρρίπτεται μέχρι να παρθεί snapshot από το
+   `660405058`.
 3. **Τα σχήματα απάντησης του Zoho Mail API δεν έχουν επιβεβαιωθεί από
    πραγματική κλήση.** Μόνο το `/folders` έχει δοκιμαστεί ζωντανά· τα
    `messages/view`, `/content`, `/originalmessage` και `updatemessage` είναι
    υλοποιημένα από την τεκμηρίωση και καλυμμένα με mocked tests. Είναι το
    μεγαλύτερο γνωστό ρίσκο του πρώτου deploy: πρώτο τρέξιμο **πάντα** με
    `SHADOW_MODE=true` και έλεγχο του shadow report.
-4. **Ο boot check των folder IDs δεν υπάρχει στον κώδικα.** Το
-   `ARCHITECTURE.md` και το D15 τον περιγράφουν («το app επικυρώνει στο boot
-   ότι τα `ZOHO_MAIL_*_FOLDER_ID` υπάρχουν»), αλλά το
-   `ZohoMailClient.listFolders()` δεν καλείται από κανένα boot hook. Το env
-   schema επικυρώνει μόνο ότι οι μεταβλητές **δεν είναι κενές**, όχι ότι τα IDs
-   αντιστοιχούν σε υπαρκτούς φακέλους. Λάθος folderId θα φανεί ως αποτυχία
-   μετακίνησης στο `finalize` (warning, το status μένει σωστό).
+
+Δύο κενά που **έκλεισαν** — αν συναντήσεις παλιότερη περιγραφή τους αλλού:
+
+- Οι φάκελοι `Review` (`/Review`) και `Processed` (`/Processed`) **υπάρχουν**
+  πλέον στον λογαριασμό και τα IDs τους είναι στο `.env`. Δημιουργήθηκαν με
+  `pnpm zoho:discover --create-folders` (D15) — το app δεν δημιουργεί ποτέ
+  φακέλους.
+- Ο **boot check των folder IDs υπάρχει**: το `ZohoMailClient` καλεί
+  `listFolders()` στο boot και επικυρώνει και τα τρία `ZOHO_MAIL_*_FOLDER_ID`
+  (D15). Στο log φαίνεται ως `Επιβεβαιώθηκαν 3 folder IDs στον λογαριασμό Zoho
+  Mail.` Δύο σημεία που αξίζει να ξέρεις:
+  - Folder ID που **δεν υπάρχει** στον λογαριασμό ρίχνει το boot, με τα ονόματα
+    των μεταβλητών που φταίνε στο μήνυμα.
+  - Αν το **Zoho δεν απαντήσει**, η εκκίνηση συνεχίζει με warning — ο έλεγχος
+    δεν κρατά όμηρο το boot σε πρόσκαιρη βλάβη. Το σφάλμα δεν προωθείται
+    σκόπιμα (μπορεί να περιέχει URL ή σώμα απάντησης).
+  - Απενεργοποιείται με `ZOHO_VERIFY_FOLDERS_ON_BOOT=false`.
 
 ## Shadow mode
 
@@ -368,7 +380,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 Πηγή αλήθειας: [`.env.example`](.env.example) (ονόματα) και
 [`src/config/env.schema.ts`](src/config/env.schema.ts) (defaults, validation).
-**50 μεταβλητές, όλες παρακάτω.** Το app κάνει crash στο boot αν λείπει
+**51 μεταβλητές, όλες παρακάτω.** Το app κάνει crash στο boot αν λείπει
 οποιαδήποτε υποχρεωτική — και το μήνυμα απαριθμεί **όλα** τα λάθη μαζί, όχι
 μόνο το πρώτο.
 
@@ -421,6 +433,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `ZOHO_MAIL_INBOX_FOLDER_ID` | Ο φάκελος που σαρώνει ο poller. | — | **ναι** |
 | `ZOHO_MAIL_REVIEW_FOLDER_ID` | Προορισμός των `NEEDS_REVIEW`. Δημιουργείται με `--create-folders` (D15). | — | **ναι** |
 | `ZOHO_MAIL_PROCESSED_FOLDER_ID` | Προορισμός των `SKIP`. Ίδια διαδικασία. | — | **ναι** |
+| `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το boot επικυρώνει ότι τα τρία folder IDs υπάρχουν όντως (D15)· ανύπαρκτο ID ρίχνει την εκκίνηση, αποτυχία δικτύου μόνο warning. | `true` | — |
 
 ### Zoho Desk — IDs
 
@@ -495,11 +508,12 @@ pnpm build                          # nest build
 pnpm start:dev                      # watch mode
 pnpm start:prod                     # node dist/main
 
-pnpm test                           # 768 unit tests (jest, rootDir: src, *.spec.ts)
+pnpm test                           # 773 unit tests (jest, rootDir: src, *.spec.ts)
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
 pnpm test -- path/to/x.spec.ts      # ένα αρχείο
 pnpm test:cov                       # coverage
 pnpm test:e2e                       # 38 e2e (test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:scripts                   # 12 tests για τα helpers του scripts/ (node:test)
 
 pnpm lint                           # eslint --fix
 pnpm format                         # prettier
