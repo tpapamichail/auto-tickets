@@ -1,6 +1,6 @@
 # T27 — Mongo: `app_settings` + `settings_history`
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: T26
     blocks: T28
@@ -81,10 +81,30 @@ history(limit: number): Promise<SettingsHistoryEntry[]>
 το `expectedVersion: 0` επιτρέπει το πρώτο upsert. Οποιοδήποτε άλλο
 `expectedVersion` σε κενή βάση είναι conflict.
 
-**Ατομικότητα ιστορικού:** η εγγραφή στο `app_settings` και στο
-`settings_history` γίνεται στο ίδιο session/transaction. Αν το ιστορικό
-αποτύχει, η αλλαγή δεν περνά — αλλιώς εμφανίζονται εκδόσεις χωρίς εξήγηση,
-που είναι ακριβώς αυτό που το ιστορικό υπάρχει για να αποτρέψει.
+**Ατομικότητα ιστορικού.** Οι transactions απαιτούν replica set· το
+`docker-compose.yml` σηκώνει standalone `mongo:8`, άρα δεν υπάρχουν — ούτε σε
+παραγωγή ούτε στο `mongodb-memory-server` των tests.
+
+Η σειρά είναι λοιπόν: **πρώτα** το `settings_history` με το νέο version,
+**μετά** το `app_settings` με το optimistic lock. Η αντίστροφη σειρά θα άφηνε
+αλλαγή ρύθμισης χωρίς καμία εξήγηση στο ιστορικό — ακριβώς αυτό που το D17
+υπάρχει για να αποτρέψει.
+
+**Και η ανάκαμψη είναι μέρος της απαίτησης.** Αν το δεύτερο γράψιμο αποτύχει,
+μένει ορφανό history entry. Χωρίς πρόβλεψη, η επόμενη απόπειρα χτυπά το unique
+index και **κάθε** μελλοντική αλλαγή ρυθμίσεων αποτυγχάνει μόνιμα — μια
+στιγμιαία αποτυχία δικτύου κλειδώνει το σύστημα.
+
+Στο duplicate key, ξεχώρισε τις δύο περιπτώσεις με το `version` που ήδη έχεις
+διαβάσει:
+
+| Συνθήκη | Σημασία | Ενέργεια |
+|---|---|---|
+| `existing.version > currentVersion` | έκδοση που δεν εφαρμόστηκε ποτέ | αντικατάσταση, συνέχεια |
+| αλλιώς | κάποιος πρόλαβε | `SettingsVersionConflictError` |
+
+Έτσι το ορφανό entry δεν είναι απλώς αβλαβές, είναι **αυτο-ιώμενο** — και αυτό
+είναι που κάνει τη σειρά history-πρώτα ασφαλή.
 
 ### 4. Indexes
 
@@ -100,6 +120,10 @@ history(limit: number): Promise<SettingsHistoryEntry[]>
   - το `settings_history` παίρνει μόνο τα αλλαγμένα πεδία, με σωστά `from`/`to`
   - `save` χωρίς καμία πραγματική αλλαγή → το `version` μένει ίδιο, κανένα
     history entry
+  - **ανάκαμψη**: με προϋπάρχον ορφανό history entry (`currentVersion + 1`), το
+    `save` πετυχαίνει, το entry αντικαθίσταται, κανένα διπλότυπο
+  - πραγματικό conflict δεν καταπίνεται ως «ορφανό»
+  - καμία διαρροή `MongoServerError` προς τον καλούντα — μόνο σφάλματα domain
 - `pnpm test` πράσινο, `pnpm build` καθαρό.
 
 ## Μην κάνεις

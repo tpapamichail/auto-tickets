@@ -97,3 +97,29 @@ export class ZohoApiError extends Error {
     );
   }
 }
+
+/**
+ * Optimistic locking conflict στο `settings.repository.ts` (D17, T27): το
+ * `expectedVersion` που στάλθηκε δεν ταιριάζει με το τρέχον `version` του
+ * `app_settings`. Κάποιος άλλος πρόλαβε να γράψει ανάμεσα στο διάβασμα και
+ * στην αποθήκευση — χωρίς αυτό τον έλεγχο, δύο ταυτόχρονα PUT από δύο
+ * καρτέλες του UI θα έχαναν σιωπηλά το ένα από τα δύο σετ αλλαγών.
+ *
+ * `actualVersion: null` σημαίνει ότι δεν υπάρχει καν έγγραφο ρυθμίσεων ακόμη
+ * — μόνο `expectedVersion: 0` είναι αποδεκτό σε αυτή την περίπτωση.
+ */
+export class SettingsVersionConflictError extends Error {
+  readonly expectedVersion: number;
+  readonly actualVersion: number | null;
+
+  constructor(expectedVersion: number, actualVersion: number | null) {
+    super(
+      actualVersion === null
+        ? `Οι ρυθμίσεις δεν υπάρχουν ακόμη — αναμενόταν expectedVersion 0, δόθηκε ${expectedVersion}.`
+        : `Οι ρυθμίσεις άλλαξαν από άλλη ενέργεια: αναμενόταν version ${expectedVersion}, το τρέχον είναι ${actualVersion}.`,
+    );
+    this.name = 'SettingsVersionConflictError';
+    this.expectedVersion = expectedVersion;
+    this.actualVersion = actualVersion;
+  }
+}
