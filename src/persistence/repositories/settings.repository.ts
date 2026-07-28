@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Connection, Model } from 'mongoose';
 
 import {
   AppSettings,
@@ -14,24 +14,6 @@ import {
 import { SettingsVersionConflictError } from '../../common/errors/domain-errors';
 
 const MONGO_DUPLICATE_KEY_ERROR_CODE = 11000;
-
-/**
- * Κατώφλι ηλικίας που ξεχωρίζει ένα **πραγματικά ορφανό** `settings_history`
- * entry (κατάλοιπο αποτυχημένης απόπειρας, `app_settings` δεν θα φτάσει ποτέ
- * εκεί) από έναν **in-flight** writer (βρίσκεται ακόμη ανάμεσα στα δύο
- * γραψίματα, το `app_settings` φτάνει σε ελάχιστα ms). Χωρίς transaction ή
- * ρητό πεδίο κατάστασης, η ηλικία είναι το φθηνό σήμα που τα ξεχωρίζει.
- *
- * Τα 60'' είναι σκόπιμα άνετα και προς τις δύο κατευθύνσεις: τάξη μεγέθους
- * **πάνω** από κάθε ρεαλιστική διάρκεια ενός `save` (δύο διαδοχικές Mongo
- * εγγραφές — χιλιοστά έως λίγες εκατοντάδες ms υπό κανονικό φόρτο, ώστε ένας
- * γνήσιος in-flight writer να μην κριθεί ποτέ λανθασμένα ορφανός), αλλά
- * τάξεις μεγέθους **κάτω** από «κάποιος θα το προσέξει» (ένα instance
- * κολλημένο 60'' ανάμεσα σε δύο γραψίματα έχει ήδη πυροδοτήσει health
- * checks/alerts αλλού στο σύστημα, άρα δεν μένει ρύθμιση κλειδωμένη σιωπηλά
- * επ' αόριστον).
- */
-export const ORPHAN_HISTORY_ENTRY_MAX_AGE_MS = 60_000;
 
 export interface StoredSettings {
   values: Record<string, unknown>;
@@ -61,6 +43,25 @@ function isDuplicateKeyError(error: unknown): boolean {
     'code' in error &&
     (error as { code?: unknown }).code === MONGO_DUPLICATE_KEY_ERROR_CODE
   );
+}
+
+/**
+ * Η Mongo επισημαίνει με αυτό το label σφάλματα transaction που δικαιολογούν
+ * retry ολόκληρης της απόπειρας (π.χ. `WriteConflict` όταν δύο transactions
+ * αγγίζουν το ίδιο έγγραφο). Το `session.withTransaction()` κάνει ήδη αυτό
+ * το retry εσωτερικά· αν παρ' όλα αυτά το σφάλμα φτάσει ως εδώ (π.χ. λήξη
+ * του retry budget), το αντιμετωπίζουμε ως optimistic-lock conflict.
+ */
+function isTransientTransactionError(error: unknown): boolean {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('errorLabels' in error)
+  ) {
+    return false;
+  }
+  const labels = (error as { errorLabels?: unknown }).errorLabels;
+  return Array.isArray(labels) && labels.includes('TransientTransactionError');
 }
 
 /**
@@ -126,56 +127,27 @@ function diffChanges(
  * Αποθήκευση των λειτουργικών ρυθμίσεων με optimistic locking και πλήρες
  * ιστορικό αλλαγών (D17, T27).
  *
- * ── Ατομικότητα χωρίς transactions ──────────────────────────────────
- * Το `docker-compose.yml` σηκώνει `mongo:8` **χωρίς** replica set, άρα οι
- * multi-document transactions της Mongo δεν είναι διαθέσιμες — ούτε σε
- * production ούτε στο `mongodb-memory-server` (default standalone instance)
- * που τρέχουν τα integration tests. Η λύση είναι η σειρά εγγραφής:
+ * ── Ατομικότητα με transaction (T32) ────────────────────────────────
+ * Το `docker-compose.yml` σηκώνει Mongo ως replica set ενός μέλους (`rs0`),
+ * άρα οι multi-document transactions είναι διαθέσιμες. Το `save()` τυλίγει
+ * τα δύο γραψίματα (`settings_history` και `app_settings`) σε μία
+ * transaction: ή περνάνε και τα δύο ή δεν περνάει κανένα — καμία πλέον
+ * ανάγκη για σειρά εγγραφών, ανίχνευση ορφανών entries ή κατώφλι ηλικίας.
  *
- * 1. Πρώτα το `settings_history`, με το **νέο** version. Το unique index
- *    στο `version` εγγυάται ότι δύο ταυτόχρονες απόπειρες με το ίδιο νέο
- *    version δεν μπορούν και οι δύο να πετύχουν.
- * 2. Μετά το `app_settings`, με `findOneAndUpdate` φιλτραρισμένο στο
- *    **παλιό** (`expectedVersion`) — το optimistic lock.
+ * Χρειάζεται replica set: μια standalone Mongo (π.χ. `MongoMemoryServer`
+ * χωρίς replSet) δεν υποστηρίζει `startSession().withTransaction()` και το
+ * `save()` θα πετάξει σφάλμα στην πρώτη κλήση. Το test setup χρησιμοποιεί
+ * `MongoMemoryReplSet` για τον ίδιο λόγο.
  *
- * Αν το βήμα 2 αποτύχει (conflict ή σφάλμα δικτύου ανάμεσα στα δύο
- * γραψίματα), μένει ένα ορφανό `settings_history` entry: μια εγγραφή
- * ιστορικού που δεν αντιστοιχεί ποτέ σε τρέχον `version` του `app_settings`.
- * Η αντίστροφη σειρά (πρώτα `app_settings`, μετά `settings_history`) θα
- * άφηνε το χειρότερο σενάριο: μια αλλαγή ρύθμισης **χωρίς καμία εξήγηση**
- * στο ιστορικό — ακριβώς αυτό που το D17 υπάρχει για να αποτρέψει.
- *
- * Το ορφανό entry δεν είναι απλώς ανιχνεύσιμο και αβλαβές — είναι
- * **αυτο-ιώμενο στην επόμενη απόπειρα**: το unique index στο `version` κάνει
- * την επόμενη κλήση του `save` με το ίδιο `expectedVersion` να ξαναχτυπήσει
- * πάνω στο ίδιο entry (`writeHistoryEntry`). Εκεί ξεχωρίζουμε, με **φρέσκο**
- * διάβασμα του `app_settings.version` τη στιγμή του duplicate key error (όχι
- * το `currentVersion` που διαβάστηκε στην αρχή του `save` — εκείνο ισούται
- * εξ ορισμού με `newVersion - 1`, οπότε η σύγκριση θα ήταν πάντα αληθής και
- * δεν θα ξεχώριζε τίποτα):
- *
- * Δύο συνθήκες πρέπει να ισχύουν **μαζί** για να θεωρηθεί το entry ορφανό:
- *
- * - Το φρέσκο `app_settings.version` είναι **μικρότερο** από το version του
- *   entry που συγκρούστηκε → το `app_settings` δεν έφτασε ποτέ εκεί.
- * - Το `changedAt` του entry είναι **παλαιότερο** από
- *   `ORPHAN_HISTORY_ENTRY_MAX_AGE_MS` (60'', δες σταθερά) → όχι απλώς «δεν
- *   έφτασε ακόμη», αλλά «δεν πρόκειται να φτάσει».
- *
- * Η δεύτερη συνθήκη είναι αυτή που κλείνει το race των ταυτόχρονων writers:
- * χωρίς αυτήν, ένας **in-flight** writer (έγραψε μόλις το `settings_history`
- * και βρίσκεται ακόμη στον δρόμο προς το `app_settings`) θα φαινόταν
- * πανομοιότυπος με ένα γνήσιο ορφανό — και ο δεύτερος writer θα αντικαθιστούσε
- * σιωπηλά το entry του πρώτου, αφήνοντας το `app_settings` να περιγράφει τον
- * έναν writer και το `settings_history` τον άλλον. Με το κατώφλι ηλικίας, ο
- * δεύτερος writer παίρνει αντ' αυτού καθαρό `SettingsVersionConflictError`:
- * ξαναφορτώνει, βλέπει το νέο version, ξαναπροσπαθεί. Η ανάκαμψη από γνήσιο
- * ορφανό συνεχίζει να δουλεύει κανονικά — απλώς μετά το κατώφλι.
- *
- * Αν και οι δύο συνθήκες ισχύουν → το entry αντικαθίσταται με τα τρέχοντα
- * δεδομένα και το `save` συνεχίζει κανονικά. Αλλιώς → πραγματικό conflict:
- * `SettingsVersionConflictError`, όχι σιωπηλή αντικατάσταση μιας έγκυρης (ή
- * ενδεχομένως έγκυρης) εγγραφής.
+ * Το optimistic locking **παραμένει** — η transaction δίνει ατομικότητα,
+ * όχι απομόνωση από ταυτόχρονους writers. Το φίλτρο `{ _id: 'singleton',
+ * version: expectedVersion }` στο `findOneAndUpdate` είναι αυτό που εμποδίζει
+ * δύο ταυτόχρονα PUT να χαθεί το ένα σιωπηλά· η transaction το συμπληρώνει,
+ * δεν το αντικαθιστά. Ένα conflict μέσα σε transaction μπορεί να έρθει είτε
+ * ως duplicate key (unique index στο `settings_history.version`) είτε ως
+ * `WriteConflict`/`TransientTransactionError` από τη Mongo — και τα δύο
+ * μεταφράζονται σε `SettingsVersionConflictError`, ποτέ ακατέργαστο σφάλμα
+ * Mongo προς τον καλούντα (acceptance από το T27, εξακολουθεί να ισχύει).
  */
 @Injectable()
 export class SettingsRepository {
@@ -191,6 +163,8 @@ export class SettingsRepository {
     private readonly settingsModel: Model<AppSettings>,
     @InjectModel(SettingsHistory.name)
     private readonly historyModel: Model<SettingsHistoryDocument>,
+    @InjectConnection()
+    private readonly connection: Connection,
   ) {}
 
   async load(): Promise<StoredSettings | null> {
@@ -243,113 +217,67 @@ export class SettingsRepository {
     const newVersion = currentVersion + 1;
     const now = new Date();
 
-    await this.writeHistoryEntry(newVersion, changes, now, input.changedBy);
-
-    let updated: AppSettings | null;
+    const session = await this.connection.startSession();
     try {
-      updated = await this.settingsModel
-        .findOneAndUpdate(
-          { _id: APP_SETTINGS_SINGLETON_ID, version: input.expectedVersion },
-          {
-            $set: {
-              values: mergedValues,
+      const updated = await session.withTransaction(async () => {
+        // Πρώτο γράψιμο: το history entry. Το unique index στο `version`
+        // εγγυάται ότι δύο ταυτόχρονες transactions με το ίδιο νέο version
+        // δεν μπορούν και οι δύο να κάνουν commit.
+        await this.historyModel.create(
+          [
+            {
               version: newVersion,
-              updatedAt: now,
-              updatedBy: input.changedBy,
+              changes,
+              changedAt: now,
+              changedBy: input.changedBy,
             },
-          },
-          { upsert: true, returnDocument: 'after' },
-        )
-        .lean()
-        .exec();
+          ],
+          { session },
+        );
+
+        // Δεύτερο γράψιμο: το ίδιο optimistic-lock φίλτρο όπως πριν —
+        // η transaction δίνει ατομικότητα, όχι απομόνωση από άλλους writers.
+        return this.settingsModel
+          .findOneAndUpdate(
+            { _id: APP_SETTINGS_SINGLETON_ID, version: input.expectedVersion },
+            {
+              $set: {
+                values: mergedValues,
+                version: newVersion,
+                updatedAt: now,
+                updatedBy: input.changedBy,
+              },
+            },
+            { upsert: true, returnDocument: 'after', session },
+          )
+          .lean()
+          .exec();
+      });
+
+      if (!updated) {
+        throw new SettingsVersionConflictError(input.expectedVersion, null);
+      }
+
+      return {
+        values: updated.values,
+        version: updated.version,
+        updatedAt: updated.updatedAt,
+        updatedBy: updated.updatedBy,
+      };
     } catch (error) {
-      if (isDuplicateKeyError(error)) {
-        // Κάποιος άλλος πρόλαβε να γράψει ανάμεσα στο διάβασμα παραπάνω και
-        // αυτό το σημείο — το ορφανό history entry είναι το τίμημα (δες
-        // block comment της κλάσης).
+      if (error instanceof SettingsVersionConflictError) {
+        throw error;
+      }
+      if (isDuplicateKeyError(error) || isTransientTransactionError(error)) {
+        // Κάποιος άλλος πρόλαβε να γράψει πάνω στο ίδιο version/έγγραφο ενόσω
+        // η transaction ήταν σε εξέλιξη. Η transaction κάνει abort από μόνη
+        // της — τίποτα δεν έμεινε γραμμένο, ούτε ορφανό entry.
         throw new SettingsVersionConflictError(input.expectedVersion, null);
       }
       throw error;
+    } finally {
+      await session.endSession();
     }
-
-    if (!updated) {
-      throw new SettingsVersionConflictError(input.expectedVersion, null);
-    }
-
-    return {
-      values: updated.values,
-      version: updated.version,
-      updatedAt: updated.updatedAt,
-      updatedBy: updated.updatedBy,
-    };
-  }
-
-  /**
-   * Γράφει το `settings_history` entry για το `newVersion`. Ανακτήσιμη σε
-   * duplicate key: όταν το `version` υπάρχει ήδη, ξεχωρίζει ορφανό entry
-   * (κατάλοιπο αποτυχημένης προηγούμενης απόπειρας — ασφαλές να
-   * αντικατασταθεί) από πραγματικό conflict (κάποιος άλλος ολοκλήρωσε ήδη ή
-   * βρίσκεται ακόμη εν εξελίξει σε αυτή την έκδοση — πρέπει να πετάξει). Δες
-   * το block comment της κλάσης για την πλήρη ανάλυση, συμπεριλαμβανομένου
-   * του ρόλου του `ORPHAN_HISTORY_ENTRY_MAX_AGE_MS`.
-   */
-  private async writeHistoryEntry(
-    newVersion: number,
-    changes: SettingsChange[],
-    now: Date,
-    changedBy: string,
-  ): Promise<void> {
-    try {
-      await this.historyModel.create({
-        version: newVersion,
-        changes,
-        changedAt: now,
-        changedBy,
-      });
-      return;
-    } catch (error) {
-      if (!isDuplicateKeyError(error)) {
-        throw error;
-      }
-    }
-
-    // Duplicate key στο version: φρέσκο διάβασμα και του app_settings και
-    // του ίδιου του entry που συγκρούστηκε — ΟΧΙ το currentVersion που
-    // διαβάστηκε στην αρχή του save, γιατί εκείνο ισούται εξ ορισμού με
-    // newVersion - 1 και η σύγκριση θα ήταν πάντα αληθής (δες block comment
-    // της κλάσης).
-    const [latest, existing] = await Promise.all([
-      this.settingsModel.findById(APP_SETTINGS_SINGLETON_ID).lean().exec(),
-      this.historyModel.findOne({ version: newVersion }).lean().exec(),
-    ]);
-    const latestVersion = latest?.version ?? 0;
-
-    const appSettingsNeverGotThere = newVersion > latestVersion;
-    const isStale =
-      existing !== null &&
-      now.getTime() - existing.changedAt.getTime() >
-        ORPHAN_HISTORY_ENTRY_MAX_AGE_MS;
-
-    if (appSettingsNeverGotThere && isStale) {
-      // Ορφανό: το app_settings δεν έφτασε ποτέ σε αυτό το version ΚΑΙ το
-      // entry είναι πολύ παλιό για να είναι ενεργός writer. Αντικαθιστούμε
-      // το περιεχόμενό του με τα δικά μας δεδομένα — αυτο-ίαση, όχι νέα
-      // εγγραφή (το version παραμένει μοναδικό).
-      await this.historyModel.updateOne(
-        { version: newVersion },
-        { $set: { changes, changedAt: now, changedBy } },
-      );
-      return;
-    }
-
-    // Πραγματικό conflict: είτε το app_settings έχει ήδη φτάσει (ή
-    // προσπεράσει) αυτό το version, είτε το entry είναι φρέσκο — πιθανός
-    // in-flight writer που δεν έχει προλάβει ακόμη να γράψει το
-    // app_settings. Και στις δύο περιπτώσεις δεν αντικαθιστούμε.
-    throw new SettingsVersionConflictError(
-      newVersion - 1,
-      latest ? latestVersion : null,
-    );
   }
 
   async history(limit: number): Promise<SettingsHistoryEntry[]> {

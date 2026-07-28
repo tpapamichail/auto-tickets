@@ -1,6 +1,6 @@
 # T32 — Ατομική αποθήκευση ρυθμίσεων με transaction
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: T27
     blocks: —

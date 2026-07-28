@@ -5,7 +5,7 @@ import {
   MongooseModule,
 } from '@nestjs/mongoose';
 import { Connection, Model } from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 import { PersistenceModule } from '../persistence.module';
 import {
@@ -16,21 +16,23 @@ import {
   SettingsHistory,
   SettingsHistoryDocument,
 } from '../schemas/settings-history.schema';
-import {
-  ORPHAN_HISTORY_ENTRY_MAX_AGE_MS,
-  SettingsRepository,
-} from './settings.repository';
+import { SettingsRepository } from './settings.repository';
 import { SettingsVersionConflictError } from '../../common/errors/domain-errors';
 
-describe('SettingsRepository (integration, mongodb-memory-server)', () => {
-  let mongod: MongoMemoryServer;
+// MongoMemoryReplSet (όχι MongoMemoryServer) — το save() γράφει με
+// transaction, και οι multi-document transactions της Mongo δεν δουλεύουν σε
+// standalone instance. Το στήσιμο ενός replica set ενός μέλους είναι αισθητά
+// πιο αργό (χρειάζεται replSetInitiate + εκλογή PRIMARY), γι' αυτό μόνο αυτό
+// το spec το πληρώνει — τα υπόλοιπα repositories δεν χρειάζονται transactions.
+describe('SettingsRepository (integration, mongodb-memory-replset)', () => {
+  let mongod: MongoMemoryReplSet;
   let connection: Connection;
   let repository: SettingsRepository;
   let settingsModel: Model<AppSettingsDocument>;
   let historyModel: Model<SettingsHistoryDocument>;
 
   beforeAll(async () => {
-    mongod = await MongoMemoryServer.create();
+    mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
     const uri = mongod.getUri();
 
     const moduleRef = await Test.createTestingModule({
@@ -47,7 +49,7 @@ describe('SettingsRepository (integration, mongodb-memory-server)', () => {
     );
 
     await connection.syncIndexes();
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     if (connection) {
@@ -278,73 +280,34 @@ describe('SettingsRepository (integration, mongodb-memory-server)', () => {
     });
   });
 
-  // Ανάκαμψη από ημιτελή προηγούμενη απόπειρα: το history entry γράφτηκε
-  // (unique index στο version), αλλά το app_settings δεν πρόλαβε να
-  // ενημερωθεί (network error, restart, ό,τι δήποτε εκτός duplicate key).
-  // Χωρίς ανάκαμψη, κάθε επόμενο save με το ίδιο expectedVersion θα
-  // χτυπούσε ξανά και ξανά E11000 στο ίδιο ορφανό entry.
-  describe('ανάκαμψη από ορφανό history entry', () => {
-    it('αντικαθιστά ορφανό entry (app_settings δεν έφτασε ποτέ εκεί, changedAt παλαιότερο του κατωφλιού) και ολοκληρώνει κανονικά το save', async () => {
-      const first = await repository.save({
-        values: { shadowMode: true },
-        expectedVersion: 0,
-        changedBy: 'admin@example.com',
-      });
-
-      // Προσομοίωση: μια προηγούμενη απόπειρα έγραψε το history entry για
-      // το επόμενο version, αλλά απέτυχε πριν προλάβει να ενημερώσει το
-      // app_settings — το app_settings έμεινε στο `first.version`. Το
-      // changedAt είναι ρητά παλαιότερο του κατωφλιού, ώστε να μην μπορεί να
-      // περάσει για in-flight writer.
-      await historyModel.create({
-        version: first.version + 1,
-        changes: [
-          { key: 'shadowMode', from: true, to: 'ποτέ δεν εφαρμόστηκε' },
-        ],
-        changedAt: new Date(
-          Date.now() - ORPHAN_HISTORY_ENTRY_MAX_AGE_MS - 5_000,
-        ),
-        changedBy: 'ghost-attempt',
-      });
-
-      const second = await repository.save({
-        values: { shadowMode: false },
-        expectedVersion: first.version, // το app_settings είναι ακόμη εδώ
-        changedBy: 'admin@example.com',
-      });
-
-      expect(second.version).toBe(first.version + 1);
-      expect(second.values).toEqual({ shadowMode: false });
-
-      const stored = await settingsModel.findById('singleton').lean();
-      expect(stored?.version).toBe(first.version + 1);
-
-      // Το ορφανό entry αντικαταστάθηκε, δεν προστέθηκε τρίτο entry.
-      const entries = await historyModel.find().sort({ version: 1 }).lean();
-      expect(entries).toHaveLength(2);
-      expect(entries[1]?.version).toBe(first.version + 1);
-      expect(entries[1]?.changedBy).toBe('admin@example.com');
-      expect(entries[1]?.changes).toEqual([
-        { key: 'shadowMode', from: true, to: false },
-      ]);
+  // Ατομικότητα μέσω transaction (T32): με replica set διαθέσιμο, το save()
+  // τυλίγει και τα δύο γραψίματα σε μία transaction — καμία πλέον ανάγκη για
+  // ανίχνευση ορφανών entries ή κατώφλι ηλικίας.
+  describe('ατομικότητα του save (transaction)', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
     });
 
-    it('entry με φρέσκο changedAt δεν αντικαθίσταται — πιθανός in-flight writer, SettingsVersionConflictError', async () => {
+    it('γράφει και τα δύο έγγραφα ή κανένα — στημένη αποτυχία στο δεύτερο γράψιμο δεν αφήνει ορφανό history entry', async () => {
       const first = await repository.save({
         values: { shadowMode: true },
         expectedVersion: 0,
         changedBy: 'admin@example.com',
       });
 
-      // Προσομοίωση race: ένας άλλος writer μόλις έγραψε το history entry
-      // (changedAt φρέσκο, μέσα στο κατώφλι) αλλά δεν έχει προλάβει ακόμη να
-      // ενημερώσει το app_settings — που παραμένει στο `first.version`.
-      await historyModel.create({
-        version: first.version + 1,
-        changes: [{ key: 'shadowMode', from: true, to: false }],
-        changedAt: new Date(),
-        changedBy: 'in-flight-writer',
-      });
+      // Το settings_history entry (πρώτο γράψιμο) θα προλάβει να εκτελεστεί
+      // μέσα στην transaction· το findOneAndUpdate (δεύτερο γράψιμο) πετάει.
+      // Χωρίς transaction, το πρώτο γράψιμο θα είχε ήδη γίνει commit και θα
+      // έμενε ορφανό. Με transaction, ολόκληρη η απόπειρα πρέπει να γυρίσει
+      // πίσω.
+      const failure = new Error(
+        'στημένη αποτυχία στο δεύτερο γράψιμο (findOneAndUpdate)',
+      );
+      const findOneAndUpdateSpy = jest
+        .spyOn(settingsModel, 'findOneAndUpdate')
+        .mockReturnValueOnce({
+          lean: () => ({ exec: () => Promise.reject(failure) }),
+        } as unknown as ReturnType<typeof settingsModel.findOneAndUpdate>);
 
       await expect(
         repository.save({
@@ -352,23 +315,23 @@ describe('SettingsRepository (integration, mongodb-memory-server)', () => {
           expectedVersion: first.version,
           changedBy: 'admin@example.com',
         }),
-      ).rejects.toThrow(SettingsVersionConflictError);
+      ).rejects.toThrow(failure);
 
-      // Το entry του (πιθανού) ενεργού writer παραμένει ανέπαφο — καμία
-      // σιωπηλή αντικατάσταση.
-      const entries = await historyModel.find().sort({ version: 1 }).lean();
-      expect(entries).toHaveLength(2);
-      expect(entries[1]?.changedBy).toBe('in-flight-writer');
-      expect(entries[1]?.changes).toEqual([
-        { key: 'shadowMode', from: true, to: false },
-      ]);
+      findOneAndUpdateSpy.mockRestore();
 
-      // Το app_settings δεν καταπατήθηκε — παραμένει στο παλιό version.
+      // Ούτε το app_settings άλλαξε...
       const stored = await settingsModel.findById('singleton').lean();
       expect(stored?.version).toBe(first.version);
+      expect(stored?.values).toEqual({ shadowMode: true });
+
+      // ...ούτε έμεινε εγγραφή στο settings_history για την αποτυχημένη
+      // απόπειρα — μόνο η πρώτη, επιτυχημένη εγγραφή παραμένει.
+      const entries = await historyModel.find().sort({ version: 1 }).lean();
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.version).toBe(first.version);
     });
 
-    it('δεν καταπίνει πραγματικό conflict: entry που αντιστοιχεί σε ήδη εφαρμοσμένη έκδοση → SettingsVersionConflictError', async () => {
+    it('conflict μέσα στην transaction εξακολουθεί να είναι SettingsVersionConflictError, ποτέ ακατέργαστο σφάλμα Mongo', async () => {
       const first = await repository.save({
         values: { shadowMode: true },
         expectedVersion: 0,
@@ -384,14 +347,13 @@ describe('SettingsRepository (integration, mongodb-memory-server)', () => {
         updatedAt: first.updatedAt,
         updatedBy: first.updatedBy,
       };
-      const findByIdSpy = jest
-        .spyOn(settingsModel, 'findById')
-        .mockReturnValueOnce({
-          lean: () => ({ exec: () => Promise.resolve(staleSnapshot) }),
-        } as unknown as ReturnType<typeof settingsModel.findById>);
+      jest.spyOn(settingsModel, 'findById').mockReturnValueOnce({
+        lean: () => ({ exec: () => Promise.resolve(staleSnapshot) }),
+      } as unknown as ReturnType<typeof settingsModel.findById>);
 
-      // Ένας άλλος writer προλαβαίνει να ολοκληρώσει πλήρως: history entry
-      // ΚΑΙ ενημέρωση του app_settings στο νέο version.
+      // Ένας άλλος writer προλαβαίνει να ολοκληρώσει πλήρως πριν την
+      // transaction του precheck-victim: history entry ΚΑΙ ενημέρωση του
+      // app_settings στο νέο version.
       await historyModel.create({
         version: first.version + 1,
         changes: [{ key: 'shadowMode', from: true, to: false }],
@@ -413,8 +375,7 @@ describe('SettingsRepository (integration, mongodb-memory-server)', () => {
       let caught: unknown;
       try {
         // Ο precheck βλέπει το stale version (μέσω του mock) και περνά· η
-        // πραγματική εγγραφή του history χτυπά duplicate key στο ήδη
-        // υπαρκτό entry του other-writer.
+        // transaction χτυπά πάνω στο ήδη υπαρκτό entry/version.
         await repository.save({
           values: { shadowMode: false },
           expectedVersion: first.version,
@@ -424,10 +385,8 @@ describe('SettingsRepository (integration, mongodb-memory-server)', () => {
         caught = error;
       }
 
-      findByIdSpy.mockRestore();
-
       expect(caught).toBeInstanceOf(SettingsVersionConflictError);
-      // Ποτέ raw MongoServerError (π.χ. E11000) προς τον καλούντα.
+      // Ποτέ raw MongoServerError (π.χ. E11000/WriteConflict) προς τον καλούντα.
       expect((caught as Error).name).toBe('SettingsVersionConflictError');
       expect((caught as Error).name).not.toBe('MongoServerError');
 
