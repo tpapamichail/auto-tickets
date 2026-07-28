@@ -1,0 +1,15 @@
+{
+  "name": "17 — signature με delimiter «-- » κόβεται",
+  "headers": "From: Γιάννης Παπαδόπουλος <giannis@pelatis.example>\r\nTo: support@example.com\r\nSubject: Αίτημα για πρόσβαση SSH\r\nMessage-ID: <fixture-17@pelatis.example>\r\n\r\nσώμα",
+  "from": "giannis@pelatis.example",
+  "subject": "Αίτημα για πρόσβαση SSH",
+  "bodyText": "Καλησπέρα, χρειάζομαι πρόσβαση SSH στον server μας για να ανεβάσω το νέο build.\n\n-- \nΓιάννης Παπαδόπουλος\nΥπεύθυνος IT, Πελάτης ΑΕ\nτηλ. 210 0000000",
+  "expected": {
+    "outcome": null,
+    "normalized": {
+      "text": "Καλησπέρα, χρειάζομαι πρόσβαση SSH στον server μας για να ανεβάσω το νέο build.",
+      "notContains": ["Υπεύθυνος IT", "210 0000000"]
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

@@ -1,6 +1,6 @@
 # T23 — Admin shadow-report endpoint
 
-    Status: todo
+    Status: done
     Phase: 6
     depends_on: T02, T06
     blocks: —

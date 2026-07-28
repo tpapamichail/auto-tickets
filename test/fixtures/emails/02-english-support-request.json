@@ -1,0 +1,15 @@
+{
+  "name": "02 — αγγλικό αίτημα υποστήριξης",
+  "headers": "From: John Smith <john.smith@buyer.example>\r\nTo: support@example.com\r\nSubject: SSL certificate renewal failing\r\nMessage-ID: <fixture-02@buyer.example>\r\nDate: Mon, 27 Jul 2026 09:12:00 +0300\r\n\r\nbody",
+  "from": "john.smith@buyer.example",
+  "subject": "SSL certificate renewal failing",
+  "bodyText": "Hello,\n\nthe automatic SSL renewal for buyer.example failed again last night.\nThe dashboard shows \"validation pending\" and visitors get a browser warning.\n\nCould you please check the DNS validation records on your side?\n\nBest regards,\nJohn",
+  "expected": {
+    "outcome": null,
+    "normalized": {
+      "contains": ["validation pending", "DNS validation records"],
+      "wasTruncated": false
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

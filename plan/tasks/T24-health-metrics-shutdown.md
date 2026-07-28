@@ -1,6 +1,6 @@
 # T24 — Health, metrics, graceful shutdown
 
-    Status: todo
+    Status: done
     Phase: 7
     depends_on: T02, T11
     blocks: —

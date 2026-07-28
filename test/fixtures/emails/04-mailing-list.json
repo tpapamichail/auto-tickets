@@ -1,0 +1,15 @@
+{
+  "name": "04 — mailing list με Precedence: bulk και List-Id → SKIP",
+  "headers": "From: devops-news <devops-news@lists.techgroup.example>\r\nTo: support@example.com\r\nSubject: [devops-news] Εβδομαδιαία σύνοψη\r\nPrecedence: bulk\r\nList-Id: <devops-news.lists.techgroup.example>\r\nList-Unsubscribe: <mailto:unsubscribe@lists.techgroup.example>\r\nMessage-ID: <fixture-04@lists.techgroup.example>\r\n\r\nσώμα",
+  "from": "devops-news@lists.techgroup.example",
+  "subject": "[devops-news] Εβδομαδιαία σύνοψη",
+  "bodyText": "Η εβδομαδιαία σύνοψη της λίστας devops-news.\n\n1. Νέα έκδοση του Kubernetes\n2. Οδηγός για μετάβαση σε ARM\n\nΓια διαγραφή από τη λίστα πατήστε εδώ.",
+  "expected": {
+    "outcome": {
+      "kind": "SKIP",
+      "reason": "AUTO_SUBMITTED",
+      "detail": "precedence"
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

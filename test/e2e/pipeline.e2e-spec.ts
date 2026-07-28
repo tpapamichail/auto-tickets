@@ -1,0 +1,496 @@
+import { Logger } from '@nestjs/common';
+import { MongooseModule, getConnectionToken } from '@nestjs/mongoose';
+import { Test, TestingModule } from '@nestjs/testing';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Connection } from 'mongoose';
+
+import { Classification } from '../../src/classification/llm/classification.schema';
+import { LlmClassifierService } from '../../src/classification/llm/classifier.service';
+import { RuleEngineService } from '../../src/classification/rules/rule-engine.service';
+import { AppConfigService } from '../../src/config/app-config.service';
+import { MetricsService } from '../../src/metrics/metrics.service';
+import { PersistenceModule } from '../../src/persistence/persistence.module';
+import { ProcessedMessageRepository } from '../../src/persistence/repositories/processed-message.repository';
+import { ThreadTicketMapRepository } from '../../src/persistence/repositories/thread-ticket-map.repository';
+import { ProcessedMessage } from '../../src/persistence/schemas/processed-message.schema';
+import { Decision, PipelineContext } from '../../src/processing/pipeline.types';
+import { ActStage } from '../../src/processing/stages/act.stage';
+import { FetchContentStage } from '../../src/processing/stages/fetch-content.stage';
+import { FinalizeStage } from '../../src/processing/stages/finalize.stage';
+import { LlmStage } from '../../src/processing/stages/llm.stage';
+import { NormalizeStage } from '../../src/processing/stages/normalize.stage';
+import { RuleStage } from '../../src/processing/stages/rule.stage';
+import { TriagePipeline } from '../../src/processing/triage.pipeline';
+import { TriageProcessor } from '../../src/processing/triage.processor';
+import { DeskContact } from '../../src/zoho/desk/dto/contact.dto';
+import { DeskTicket } from '../../src/zoho/desk/dto/ticket.dto';
+import { ZohoDeskClient } from '../../src/zoho/desk/zoho-desk.client';
+import { ZohoMailClient } from '../../src/zoho/mail/zoho-mail.client';
+import {
+  EmailFixture,
+  FIXTURE_CONFIG,
+  FIXTURE_MAX_CONTENT_CHARS,
+  emailFixtures,
+  fixtureBody,
+} from '../fixtures/emails';
+
+/**
+ * **End-to-end της pipeline** — το πρώτο σημείο όπου όλα τα stages τρέχουν
+ * μαζί πάνω σε αληθινή Mongo.
+ *
+ * Τι είναι πραγματικό και τι όχι, και γιατί:
+ *
+ * - **Mongo: `mongodb-memory-server`.** Το ίδιο μοτίβο με τα integration tests
+ *   του `persistence/`. Η εναλλακτική (η πραγματική Mongo του
+ *   `docker-compose`) θα σήμαινε ότι το test γράφει statuses στην ίδια βάση
+ *   που κοιτά ο άνθρωπος, και ότι αποτυγχάνει σε μηχάνημα χωρίς τη βάση
+ *   σηκωμένη. Το τι γράφεται στο Mongo το ελέγχουν εδώ αληθινά queries.
+ * - **Zoho Mail / Desk / LLM: mocks.** Είναι τα σύνορα του συστήματος·
+ *   πραγματικές κλήσεις θα σήμαιναν χρέωση tokens και tickets σε πραγματικό
+ *   org για κάθε `pnpm test:e2e`.
+ * - **Χωρίς BullMQ/Redis.** Καλείται απευθείας το `TriagePipeline.run()`, που
+ *   είναι ακριβώς ό,τι εκτελεί ο worker για κάθε job. Ότι ο worker την καλεί
+ *   το κατοχυρώνει το `triage.processor.spec.ts`.
+ *
+ * Τα 19 fixtures του T17 χρησιμοποιούνται **αυτούσια** — το ίδιο corpus που
+ * κλειδώνει τη συμπεριφορά `normalize → redact → rules` περνά εδώ ολόκληρη
+ * την pipeline.
+ */
+
+const CLASSIFICATION: Classification = {
+  isSupportRequest: true,
+  confidence: 0.95,
+  reasoning: 'Ο πελάτης περιγράφει τεχνικό πρόβλημα.',
+  category: 'hosting',
+  priority: 'Normal',
+  suggestedSubject: 'Πρόβλημα στο hosting',
+  summary: 'Ο πελάτης αναφέρει πρόβλημα πρόσβασης.',
+  containsCredentials: false,
+};
+
+const REVIEW_FOLDER_ID = 'folder-review';
+const PROCESSED_FOLDER_ID = 'folder-processed';
+
+/** Μεταβλητό stub του config — κάθε test ρυθμίζει μόνο ό,τι το αφορά. */
+interface ConfigStub {
+  maxContentChars: number;
+  shadowMode: boolean;
+  blockedDomains: string[];
+  dropSenders: string[];
+  zohoDeskDefaultDepartmentId: string;
+  zohoMailReviewFolderId: string;
+  zohoMailProcessedFolderId: string;
+}
+
+describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)', () => {
+  let mongod: MongoMemoryServer;
+  let moduleRef: TestingModule;
+  let connection: Connection;
+
+  let pipeline: TriagePipeline;
+  let processedMessages: ProcessedMessageRepository;
+  let threadTicketMap: ThreadTicketMapRepository;
+
+  let config: ConfigStub;
+
+  let getContent: jest.Mock<Promise<string>, [string]>;
+  let getOriginalMessage: jest.Mock<Promise<string>, [string]>;
+  let moveToFolder: jest.Mock<Promise<void>, [string, string]>;
+  let findContactByEmail: jest.Mock<Promise<DeskContact | null>, [string]>;
+  let createContact: jest.Mock<Promise<DeskContact>, [unknown]>;
+  let createTicket: jest.Mock<Promise<DeskTicket>, [{ description: string }]>;
+  let addComment: jest.Mock<Promise<void>, [string, string]>;
+  let classify: jest.Mock<Promise<Decision>, [PipelineContext]>;
+
+  /** Τα κείμενα που είδε το LLM — ο έλεγχος «redacted προς το μοντέλο». */
+  let seenByLlm: (string | undefined)[];
+
+  beforeAll(async () => {
+    mongod = await MongoMemoryServer.create();
+
+    config = {
+      maxContentChars: FIXTURE_MAX_CONTENT_CHARS,
+      shadowMode: true,
+      blockedDomains: [...FIXTURE_CONFIG.blockedDomains],
+      dropSenders: [...FIXTURE_CONFIG.dropSenders],
+      zohoDeskDefaultDepartmentId: 'dept-1',
+      zohoMailReviewFolderId: REVIEW_FOLDER_ID,
+      zohoMailProcessedFolderId: PROCESSED_FOLDER_ID,
+    };
+
+    const contact: DeskContact = { id: 'contact-1', email: 'x@example.com' };
+    const ticket: DeskTicket = {
+      id: 'ticket-new',
+      subject: CLASSIFICATION.suggestedSubject,
+      priority: 'Normal',
+      departmentId: 'dept-1',
+      contactId: contact.id,
+    };
+
+    getContent = jest.fn<Promise<string>, [string]>();
+    getOriginalMessage = jest.fn<Promise<string>, [string]>();
+    moveToFolder = jest.fn<Promise<void>, [string, string]>(() =>
+      Promise.resolve(),
+    );
+    findContactByEmail = jest.fn<Promise<DeskContact | null>, [string]>(() =>
+      Promise.resolve(contact),
+    );
+    createContact = jest.fn<Promise<DeskContact>, [unknown]>(() =>
+      Promise.resolve(contact),
+    );
+    createTicket = jest.fn<Promise<DeskTicket>, [{ description: string }]>(() =>
+      Promise.resolve(ticket),
+    );
+    addComment = jest.fn<Promise<void>, [string, string]>(() =>
+      Promise.resolve(),
+    );
+
+    seenByLlm = [];
+    classify = jest.fn((ctx: PipelineContext) => {
+      seenByLlm.push(ctx.redactedText);
+      return Promise.resolve<Decision>({
+        kind: 'CREATE_TICKET',
+        classification: CLASSIFICATION,
+      });
+    });
+
+    moduleRef = await Test.createTestingModule({
+      imports: [MongooseModule.forRoot(mongod.getUri()), PersistenceModule],
+      providers: [
+        FetchContentStage,
+        NormalizeStage,
+        RuleStage,
+        LlmStage,
+        ActStage,
+        FinalizeStage,
+        RuleEngineService,
+        TriagePipeline,
+        MetricsService,
+        { provide: AppConfigService, useValue: config },
+        { provide: TriageProcessor, useValue: { setPipeline: jest.fn() } },
+        {
+          provide: ZohoMailClient,
+          useValue: { getContent, getOriginalMessage, moveToFolder },
+        },
+        {
+          provide: ZohoDeskClient,
+          useValue: {
+            findContactByEmail,
+            createContact,
+            createTicket,
+            addComment,
+          },
+        },
+        { provide: LlmClassifierService, useValue: { classify } },
+      ],
+    }).compile();
+
+    connection = moduleRef.get<Connection>(getConnectionToken());
+    await connection.syncIndexes();
+
+    pipeline = moduleRef.get(TriagePipeline);
+    processedMessages = moduleRef.get(ProcessedMessageRepository);
+    threadTicketMap = moduleRef.get(ThreadTicketMapRepository);
+  }, 60_000);
+
+  afterAll(async () => {
+    await moduleRef.close();
+    await mongod.stop();
+  }, 30_000);
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+
+    config.shadowMode = true;
+    config.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
+    config.dropSenders = [...FIXTURE_CONFIG.dropSenders];
+    config.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
+    config.zohoMailProcessedFolderId = PROCESSED_FOLDER_ID;
+    seenByLlm = [];
+
+    if (connection.db) {
+      for (const collection of await connection.db.collections()) {
+        await collection.deleteMany({});
+      }
+    }
+  });
+
+  /** Στήνει claim + mocks του Zoho για ένα fixture και τρέχει την pipeline. */
+  const runFixture = async (
+    fixture: EmailFixture,
+    messageId: string,
+  ): Promise<ProcessedMessage> => {
+    config.blockedDomains = [
+      ...(fixture.config?.blockedDomains ?? FIXTURE_CONFIG.blockedDomains),
+    ];
+    config.dropSenders = [
+      ...(fixture.config?.dropSenders ?? FIXTURE_CONFIG.dropSenders),
+    ];
+
+    const threadId = fixture.threadId ?? `thread-${messageId}`;
+
+    if (fixture.threadTicketId !== undefined) {
+      await threadTicketMap.upsert({
+        zohoThreadId: threadId,
+        deskTicketId: fixture.threadTicketId,
+        contactId: 'contact-1',
+      });
+    }
+
+    await processedMessages.claim({
+      zohoMessageId: messageId,
+      zohoThreadId: threadId,
+      folderId: 'inbox',
+      fromAddress: fixture.from,
+      subject: fixture.subject,
+      receivedTime: new Date('2026-07-27T10:00:00.000Z'),
+      shadowMode: config.shadowMode,
+    });
+
+    getContent.mockResolvedValue(fixtureBody(fixture));
+    getOriginalMessage.mockResolvedValue(fixture.headers);
+
+    await pipeline.run(messageId);
+
+    const stored = await processedMessages.findByMessageId(messageId);
+    if (stored === null) {
+      throw new Error(`Το fixture ${fixture.file} δεν άφησε εγγραφή στο Mongo`);
+    }
+    return stored;
+  };
+
+  describe('shadow mode — ολόκληρο το corpus', () => {
+    it.each(emailFixtures.map((fixture) => [fixture.name, fixture] as const))(
+      '%s',
+      async (_name, fixture) => {
+        const stored = await runFixture(fixture, `msg-${fixture.file}`);
+
+        const expected = fixture.expected.outcome;
+
+        if (expected === null) {
+          // Κανένας κανόνας δεν έκοψε → το μήνυμα πήγε στο LLM, που σε αυτό
+          // το test απαντά πάντα «αίτημα υποστήριξης».
+          expect(stored.status).toBe('TICKETED');
+          expect(stored.decisionPath).toBe('LLM');
+        } else if (expected.kind === 'APPEND_TO_TICKET') {
+          expect(stored.status).toBe('APPENDED');
+          expect(stored.decisionPath).toBe('THREAD_MATCH');
+        } else {
+          expect(stored.status).toBe('SKIPPED');
+          expect(stored.decisionPath).toBe('RULE');
+        }
+
+        // Shadow mode: καμία εγγραφή προς τα έξω, καμία μετακίνηση, κανένα id.
+        expect(stored.shadowMode).toBe(true);
+        expect(stored.deskTicketId).toBeNull();
+        expect(createTicket).not.toHaveBeenCalled();
+        expect(addComment).not.toHaveBeenCalled();
+        expect(moveToFolder).not.toHaveBeenCalled();
+      },
+    );
+
+    it('αφήνει το processed_messages γεμάτο για κάθε fixture του corpus', async () => {
+      expect(emailFixtures.length).toBeGreaterThanOrEqual(10);
+
+      for (const [index, fixture] of emailFixtures.entries()) {
+        await runFixture(fixture, `bulk-${index}`);
+      }
+
+      const stored = await Promise.all(
+        emailFixtures.map((_fixture, index) =>
+          processedMessages.findByMessageId(`bulk-${index}`),
+        ),
+      );
+
+      expect(stored.every((record) => record !== null)).toBe(true);
+      expect(stored.every((record) => record?.status !== 'CLAIMED')).toBe(true);
+      expect(stored.every((record) => record?.shadowMode === true)).toBe(true);
+    }, 30_000);
+  });
+
+  describe('κανόνας που κόβει', () => {
+    const autoReply = emailFixtures.find((fixture) =>
+      fixture.file.startsWith('03-'),
+    )!;
+
+    it('δεν καλεί ποτέ το LLM όταν αποφασίζει κανόνας', async () => {
+      const stored = await runFixture(autoReply, 'rule-1');
+
+      expect(classify).not.toHaveBeenCalled();
+      expect(stored.status).toBe('SKIPPED');
+      expect(stored.decisionPath).toBe('RULE');
+    });
+
+    it('χαρακτηρίζει THREAD_MATCH την απάντηση σε νήμα με ticket', async () => {
+      const threadReply = emailFixtures.find((fixture) =>
+        fixture.file.startsWith('08-'),
+      )!;
+
+      const stored = await runFixture(threadReply, 'rule-2');
+
+      expect(classify).not.toHaveBeenCalled();
+      expect(stored.decisionPath).toBe('THREAD_MATCH');
+    });
+  });
+
+  describe('εκτός shadow mode', () => {
+    const supportRequest = emailFixtures.find((fixture) =>
+      fixture.file.startsWith('12-'),
+    )!;
+
+    beforeEach(() => {
+      config.shadowMode = false;
+    });
+
+    it('στέλνει στο Desk το πλήρες κείμενο και στο LLM το λογοκριμένο', async () => {
+      const stored = await runFixture(supportRequest, 'live-1');
+
+      const sentToDesk = createTicket.mock.calls[0][0].description;
+      const sentToLlm = seenByLlm[0] ?? '';
+
+      // Δύο **διαφορετικά** strings: ο agent βλέπει τα πάντα, το μοντέλο όχι.
+      expect(sentToDesk).not.toBe(sentToLlm);
+      expect(sentToLlm).toContain('[REDACTED]');
+      expect(sentToDesk).not.toContain('[REDACTED]');
+      expect(stored.status).toBe('TICKETED');
+      expect(stored.deskTicketId).toBe('ticket-new');
+      expect(stored.shadowMode).toBe(false);
+    });
+
+    it('γράφει το thread_ticket_map ώστε η επόμενη απάντηση να γίνει σχόλιο', async () => {
+      await runFixture(supportRequest, 'live-2');
+
+      const mapped = await threadTicketMap.findByThreadId('thread-live-2');
+
+      expect(mapped?.deskTicketId).toBe('ticket-new');
+    });
+
+    it('μετακινεί στον φάκελο processed ό,τι απορρίφθηκε από κανόνα', async () => {
+      const autoReply = emailFixtures.find((fixture) =>
+        fixture.file.startsWith('03-'),
+      )!;
+
+      await runFixture(autoReply, 'live-3');
+
+      expect(moveToFolder).toHaveBeenCalledWith('live-3', PROCESSED_FOLDER_ID);
+    });
+
+    it('κρατά το status όταν αποτύχει η μετακίνηση του email', async () => {
+      const autoReply = emailFixtures.find((fixture) =>
+        fixture.file.startsWith('03-'),
+      )!;
+      moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+      const stored = await runFixture(autoReply, 'live-4');
+
+      expect(moveToFolder).toHaveBeenCalled();
+      expect(stored.status).toBe('SKIPPED');
+      expect(stored.decisionPath).toBe('RULE');
+    });
+
+    it('γράφει πρώτα το Mongo και μετακινεί μετά', async () => {
+      const autoReply = emailFixtures.find((fixture) =>
+        fixture.file.startsWith('03-'),
+      )!;
+      let statusWhenMoved: string | undefined;
+
+      moveToFolder.mockImplementation(async (messageId: string) => {
+        const record = await processedMessages.findByMessageId(messageId);
+        statusWhenMoved = record?.status;
+      });
+
+      await runFixture(autoReply, 'live-5');
+
+      // Τη στιγμή της μετακίνησης το τελικό status υπάρχει ήδη στη Mongo.
+      expect(statusWhenMoved).toBe('SKIPPED');
+    });
+  });
+
+  describe('σφάλματα', () => {
+    const supportRequest = emailFixtures.find((fixture) =>
+      fixture.file.startsWith('01-'),
+    )!;
+
+    it('βάζει NEEDS_REVIEW —όχι FAILED, όχι SKIPPED— όταν σκάσει stage', async () => {
+      await processedMessages.claim({
+        zohoMessageId: 'err-1',
+        zohoThreadId: 'thread-err-1',
+        folderId: 'inbox',
+        fromAddress: supportRequest.from,
+        subject: supportRequest.subject,
+        receivedTime: new Date('2026-07-27T10:00:00.000Z'),
+        shadowMode: true,
+      });
+      getContent.mockRejectedValue(new Error('zoho κάτω'));
+
+      await expect(pipeline.run('err-1')).rejects.toThrow('zoho κάτω');
+
+      const stored = await processedMessages.findByMessageId('err-1');
+      expect(stored?.status).toBe('NEEDS_REVIEW');
+      expect(stored?.status).not.toBe('FAILED');
+      expect(stored?.decisionPath).toBe('FALLBACK');
+      expect(stored?.lastError).toContain('fetchContent');
+    });
+
+    it('συνεχίζει κανονικά όταν λείπουν μόνο τα headers', async () => {
+      await processedMessages.claim({
+        zohoMessageId: 'err-2',
+        zohoThreadId: 'thread-err-2',
+        folderId: 'inbox',
+        fromAddress: supportRequest.from,
+        subject: supportRequest.subject,
+        receivedTime: new Date('2026-07-27T10:00:00.000Z'),
+        shadowMode: true,
+      });
+      getContent.mockResolvedValue(fixtureBody(supportRequest));
+      getOriginalMessage.mockRejectedValue(new Error('zoho κάτω'));
+
+      await pipeline.run('err-2');
+
+      const stored = await processedMessages.findByMessageId('err-2');
+      expect(stored?.status).toBe('TICKETED');
+      expect(classify).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('logs', () => {
+    it('κάθε γραμμή φέρει το zohoMessageId και καμία περιεχόμενο email', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log');
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      const error = jest.spyOn(Logger.prototype, 'error');
+
+      const secret = 'ΑΠΟΡΡΗΤΟ-ΠΕΡΙΕΧΟΜΕΝΟ-ΠΕΛΑΤΗ';
+      const fixture: EmailFixture = {
+        name: 'log fixture',
+        file: 'log-fixture.json',
+        headers: 'From: pelatis@example.com\r\nSubject: δοκιμή\r\n\r\nσώμα',
+        from: 'pelatis@example.com',
+        subject: 'δοκιμή',
+        bodyText: `Καλησπέρα, ${secret} και ο κωδικός: hunter2`,
+        expected: { outcome: null },
+      };
+
+      await runFixture(fixture, 'log-1');
+
+      const lines = [
+        ...log.mock.calls,
+        ...warn.mock.calls,
+        ...error.mock.calls,
+      ];
+
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        expect(JSON.stringify(line)).toContain('log-1');
+        expect(JSON.stringify(line)).not.toContain(secret);
+        expect(JSON.stringify(line)).not.toContain('hunter2');
+      }
+    });
+  });
+});

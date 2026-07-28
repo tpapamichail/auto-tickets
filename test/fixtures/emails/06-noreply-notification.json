@@ -1,0 +1,15 @@
+{
+  "name": "06 — ειδοποίηση από noreply@ → SKIP DROP_SENDER",
+  "headers": "From: Πλατφόρμα Τιμολόγησης <noreply@billing.example.com>\r\nTo: support@example.com\r\nSubject: Το τιμολόγιό σας είναι διαθέσιμο\r\nMessage-ID: <fixture-06@billing.example.com>\r\n\r\nσώμα",
+  "from": "noreply@billing.example.com",
+  "subject": "Το τιμολόγιό σας είναι διαθέσιμο",
+  "bodyText": "Το τιμολόγιο Ιουλίου 2026 είναι διαθέσιμο στον λογαριασμό σας.\n\nΜην απαντάτε σε αυτό το μήνυμα — δεν παρακολουθείται.",
+  "expected": {
+    "outcome": {
+      "kind": "SKIP",
+      "reason": "DROP_SENDER",
+      "detail": "noreply@"
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

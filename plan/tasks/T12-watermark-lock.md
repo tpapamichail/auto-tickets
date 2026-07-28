@@ -1,6 +1,6 @@
 # T12 — Watermark store & distributed lock
 
-    Status: todo
+    Status: done
     Phase: 3
     depends_on: T11
     blocks: T13

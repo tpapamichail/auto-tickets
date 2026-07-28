@@ -1,0 +1,686 @@
+import { Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+
+import { AppConfigService } from '../../config/app-config.service';
+import { MetricsService } from '../../metrics/metrics.service';
+import {
+  AuditRecord,
+  ClassificationAuditRepository,
+} from '../../persistence/repositories/classification-audit.repository';
+import {
+  DECISION_KINDS,
+  PipelineContext,
+} from '../../processing/pipeline.types';
+import { Classification } from './classification.schema';
+import { LlmClassifierService } from './classifier.service';
+import { CompletionResult, OpenRouterClient } from './openrouter.client';
+import { PROMPT_VERSION } from './prompt';
+
+const SUPPORT_THRESHOLD = 0.75;
+const NOT_SUPPORT_THRESHOLD = 0.85;
+const BREAKER_FAILURES = 5;
+const COOLDOWN_MS = 600_000;
+const MODEL = 'vendor/model-x';
+
+/** Κείμενο που **δεν** επιτρέπεται ποτέ να φύγει προς το LLM. */
+const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
+const REDACTED_BODY = 'Ο κωδικός μου είναι [REDACTED] και η κάρτα [REDACTED]';
+
+const VALID_CLASSIFICATION: Classification = {
+  isSupportRequest: true,
+  confidence: 0.9,
+  reasoning: 'Ο πελάτης αναφέρει πρόβλημα πρόσβασης.',
+  category: 'hosting',
+  priority: 'Normal',
+  suggestedSubject: 'Πρόβλημα πρόσβασης στο hosting',
+  summary: 'Ο πελάτης δεν μπορεί να μπει στο cPanel.',
+  containsCredentials: false,
+};
+
+function classificationJson(overrides: Partial<Classification> = {}): string {
+  return JSON.stringify({ ...VALID_CLASSIFICATION, ...overrides });
+}
+
+function completion(raw: string): CompletionResult {
+  return {
+    raw,
+    model: MODEL,
+    usage: { promptTokens: 120, completionTokens: 30, totalTokens: 150 },
+    latencyMs: 42,
+  };
+}
+
+function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
+  return {
+    zohoMessageId: 'msg-1',
+    summary: {
+      messageId: 'msg-1',
+      threadId: 'thr-1',
+      folderId: 'folder-1',
+      fromAddress: 'pelatis@example.com',
+      subject: 'Δεν μπαίνω στο cPanel',
+      receivedTime: new Date('2026-01-01T10:00:00.000Z'),
+    },
+    bodyText: RAW_BODY,
+    redactedText: REDACTED_BODY,
+    ...overrides,
+  };
+}
+
+type ConfigOverrides = Record<string, unknown>;
+
+/**
+ * Τα overrides περνούν ως **descriptors**: ένα σκέτο spread θα καλούσε τους
+ * getters εδώ, οπότε το σενάριο «το config πετάει» θα έσκαγε στο στήσιμο του
+ * test αντί μέσα στο service που δοκιμάζουμε.
+ */
+function configStub(overrides: ConfigOverrides = {}): AppConfigService {
+  const base = {
+    llmSupportConfidenceThreshold: SUPPORT_THRESHOLD,
+    llmNotSupportConfidenceThreshold: NOT_SUPPORT_THRESHOLD,
+    llmCircuitBreakerFailures: BREAKER_FAILURES,
+    llmCircuitBreakerCooldownMs: COOLDOWN_MS,
+  };
+
+  Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
+
+  return base as unknown as AppConfigService;
+}
+
+interface Harness {
+  service: LlmClassifierService;
+  complete: jest.Mock<Promise<CompletionResult>, [unknown]>;
+  append: jest.Mock<Promise<void>, [AuditRecord]>;
+  recordLlm: jest.Mock<void, [string, number, number, number]>;
+}
+
+/**
+ * Νέο instance ανά test. Ο circuit breaker είναι stateful και ζει μέσα στο
+ * service — χωρίς φρέσκο module η κατάστασή του θα διέρρεε από test σε test
+ * και η σειρά εκτέλεσης θα καθόριζε το αποτέλεσμα.
+ */
+async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
+  const complete = jest.fn<Promise<CompletionResult>, [unknown]>();
+  const append = jest
+    .fn<Promise<void>, [AuditRecord]>()
+    .mockResolvedValue(undefined);
+
+  const recordLlm = jest.fn<void, [string, number, number, number]>();
+
+  const moduleRef = await Test.createTestingModule({
+    providers: [
+      LlmClassifierService,
+      { provide: AppConfigService, useValue: configStub(config) },
+      { provide: OpenRouterClient, useValue: { complete } },
+      { provide: ClassificationAuditRepository, useValue: { append } },
+      { provide: MetricsService, useValue: { recordLlm } },
+    ],
+  }).compile();
+
+  return {
+    service: moduleRef.get(LlmClassifierService),
+    complete,
+    append,
+    recordLlm,
+  };
+}
+
+beforeEach(() => {
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('LlmClassifierService — κατώφλια', () => {
+  it('βγάζει CREATE_TICKET όταν είναι αίτημα υποστήριξης με confidence πάνω από το κατώφλι', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({
+          isSupportRequest: true,
+          confidence: SUPPORT_THRESHOLD,
+        }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toEqual({
+      kind: 'CREATE_TICKET',
+      classification: {
+        ...VALID_CLASSIFICATION,
+        confidence: SUPPORT_THRESHOLD,
+      },
+    });
+  });
+
+  it('βγάζει NEEDS_REVIEW / LOW_CONFIDENCE όταν είναι αίτημα υποστήριξης με χαμηλό confidence', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({ isSupportRequest: true, confidence: 0.74 }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+  });
+
+  it('βγάζει SKIP / NOT_SUPPORT_REQUEST όταν δεν είναι αίτημα υποστήριξης με υψηλό confidence', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({
+          isSupportRequest: false,
+          confidence: NOT_SUPPORT_THRESHOLD,
+        }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+    });
+  });
+
+  it('βγάζει NEEDS_REVIEW / LOW_CONFIDENCE όταν δεν είναι αίτημα υποστήριξης αλλά το confidence είναι χαμηλό', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({ isSupportRequest: false, confidence: 0.84 }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+  });
+
+  it('διαβάζει τα κατώφλια από το config και όχι από σταθερές', async () => {
+    const { service, complete } = await createHarness({
+      llmSupportConfidenceThreshold: 0.2,
+    });
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({ isSupportRequest: true, confidence: 0.3 }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+});
+
+describe('LlmClassifierService — ασφάλεια εισόδου', () => {
+  it('στέλνει στο LLM μόνο το redacted κείμενο, ποτέ το πλήρες σώμα', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+    expect(payload).toContain(REDACTED_BODY);
+    expect(payload).not.toContain(RAW_BODY);
+    expect(payload).not.toContain('hunter2');
+    expect(payload).not.toContain('4111111111111111');
+  });
+
+  it('δεν καλεί καθόλου το LLM όταν λείπει το redacted κείμενο', async () => {
+    const { service, complete } = await createHarness();
+
+    const decision = await service.classify(
+      context({ redactedText: undefined }),
+    );
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'CONTENT_UNAVAILABLE',
+    });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('δεν καλεί το LLM όταν το redacted κείμενο είναι κενό μετά το normalize', async () => {
+    const { service, complete } = await createHarness();
+
+    const decision = await service.classify(
+      context({ redactedText: '   \n  ' }),
+    );
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'CONTENT_EMPTY',
+    });
+    expect(complete).not.toHaveBeenCalled();
+  });
+});
+
+describe('LlmClassifierService — άκυρες απαντήσεις', () => {
+  it('βγάζει NEEDS_REVIEW / LLM_INVALID_OUTPUT και γράφει audit με parsedResult null όταν η απάντηση δεν περνά το schema', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion('{"isSupportRequest":"ναι"}'));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append.mock.calls[0][0]).toMatchObject({
+      zohoMessageId: 'msg-1',
+      redactedInput: REDACTED_BODY,
+      rawResponse: '{"isSupportRequest":"ναι"}',
+      parsedResult: null,
+      model: MODEL,
+      inputTokens: 120,
+      outputTokens: 30,
+      latencyMs: 42,
+      promptVersion: PROMPT_VERSION,
+    });
+  });
+
+  it('βγάζει NEEDS_REVIEW / LLM_INVALID_OUTPUT όταν η απάντηση δεν είναι καν έγκυρο JSON', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion('συγγνώμη, δεν μπορώ'));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
+    expect(append.mock.calls[0][0]).toMatchObject({ parsedResult: null });
+  });
+
+  it('δεν κάνει ποτέ fallback σε προεπιλεγμένη ταξινόμηση όταν λείπουν πεδία', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion('{"isSupportRequest":true,"confidence":0.99}'),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
+  });
+
+  it('βγάζει NEEDS_REVIEW / LLM_ERROR όταν ο client πετάει σφάλμα δικτύου', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockRejectedValue(
+      Object.assign(new Error('boom'), { status: 500 }),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_ERROR',
+    });
+  });
+
+  it('βγάζει NEEDS_REVIEW / LLM_UNAVAILABLE όταν η κλήση λήγει σε timeout', async () => {
+    const { service, complete } = await createHarness();
+    const timeout = new Error('Request timed out.');
+    timeout.name = 'APIConnectionTimeoutError';
+    complete.mockRejectedValue(timeout);
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_UNAVAILABLE',
+    });
+  });
+
+  it('καταγράφει latency και tokens στις μετρικές μετά από επιτυχή κλήση', async () => {
+    const { service, complete, recordLlm } = await createHarness();
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({ isSupportRequest: true, confidence: 0.9 }),
+      ),
+    );
+
+    await service.classify(context());
+
+    expect(recordLlm).toHaveBeenCalledTimes(1);
+    const [model, latencyMs, inputTokens, outputTokens] =
+      recordLlm.mock.calls[0];
+    expect(typeof model).toBe('string');
+    expect(model.length).toBeGreaterThan(0);
+    expect(latencyMs).toBeGreaterThanOrEqual(0);
+    expect(inputTokens).toBeGreaterThan(0);
+    expect(outputTokens).toBeGreaterThan(0);
+  });
+
+  it('δεν καταγράφει μετρικές LLM όταν δεν έγινε καν κλήση (breaker ανοιχτός)', async () => {
+    const { service, complete, recordLlm } = await createHarness({
+      llmCircuitBreakerFailures: 1,
+    });
+    complete.mockRejectedValue(new Error('boom'));
+
+    await service.classify(context()); // ανοίγει τον breaker
+    recordLlm.mockClear();
+    await service.classify(context()); // δεν φτάνει στο HTTP layer
+
+    expect(recordLlm).not.toHaveBeenCalled();
+  });
+
+  it('γράφει audit με κενή απάντηση και μηδενικά tokens όταν η κλήση απέτυχε', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockRejectedValue(new Error('boom'));
+
+    await service.classify(context());
+
+    expect(append.mock.calls[0][0]).toMatchObject({
+      zohoMessageId: 'msg-1',
+      redactedInput: REDACTED_BODY,
+      rawResponse: '',
+      parsedResult: null,
+      model: '',
+      inputTokens: 0,
+      outputTokens: 0,
+      promptVersion: PROMPT_VERSION,
+    });
+  });
+});
+
+describe('LlmClassifierService — circuit breaker', () => {
+  async function failTimes(harness: Harness, times: number): Promise<void> {
+    harness.complete.mockRejectedValue(new Error('boom'));
+    for (let i = 0; i < times; i += 1) {
+      await harness.service.classify(context());
+    }
+  }
+
+  it('μετά από 5 συνεχόμενες αποτυχίες η 6η κλήση δεν αγγίζει καθόλου το HTTP layer', async () => {
+    const harness = await createHarness();
+    await failTimes(harness, BREAKER_FAILURES);
+    expect(harness.complete).toHaveBeenCalledTimes(BREAKER_FAILURES);
+
+    const decision = await harness.service.classify(context());
+
+    expect(harness.complete).toHaveBeenCalledTimes(BREAKER_FAILURES);
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_UNAVAILABLE',
+    });
+  });
+
+  it('γράφει audit ακόμη και όταν δεν έγινε κλήση επειδή το breaker είναι ανοιχτό', async () => {
+    const harness = await createHarness();
+    await failTimes(harness, BREAKER_FAILURES);
+    harness.append.mockClear();
+
+    await harness.service.classify(context());
+
+    expect(harness.append).toHaveBeenCalledTimes(1);
+    expect(harness.append.mock.calls[0][0]).toEqual({
+      zohoMessageId: 'msg-1',
+      redactedInput: REDACTED_BODY,
+      rawResponse: '',
+      parsedResult: null,
+      model: '',
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+      promptVersion: PROMPT_VERSION,
+    });
+  });
+
+  it('ξαναδοκιμάζει την κλήση μόλις περάσει το cooldown', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+    const harness = await createHarness();
+    await failTimes(harness, BREAKER_FAILURES);
+    await harness.service.classify(context());
+    expect(harness.complete).toHaveBeenCalledTimes(BREAKER_FAILURES);
+
+    jest.setSystemTime(
+      new Date('2026-01-01T00:00:00.000Z').getTime() + COOLDOWN_MS,
+    );
+    harness.complete.mockResolvedValue(completion(classificationJson()));
+
+    const decision = await harness.service.classify(context());
+
+    expect(harness.complete).toHaveBeenCalledTimes(BREAKER_FAILURES + 1);
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  it('μία επιτυχία στη μέση μηδενίζει τον μετρητή αποτυχιών', async () => {
+    const harness = await createHarness();
+    await failTimes(harness, BREAKER_FAILURES - 1);
+
+    harness.complete.mockResolvedValue(completion(classificationJson()));
+    await harness.service.classify(context());
+
+    await failTimes(harness, BREAKER_FAILURES - 1);
+    harness.complete.mockResolvedValue(completion(classificationJson()));
+
+    const decision = await harness.service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+    expect(harness.complete).toHaveBeenCalledTimes(2 * BREAKER_FAILURES);
+  });
+
+  it('έγκυρη απάντηση με χαμηλό confidence δεν αυξάνει τον μετρητή του breaker', async () => {
+    const harness = await createHarness();
+    harness.complete.mockResolvedValue(
+      completion(classificationJson({ confidence: 0.1 })),
+    );
+
+    for (let i = 0; i < BREAKER_FAILURES + 3; i += 1) {
+      const decision = await harness.service.classify(context());
+      expect(decision).toMatchObject({
+        kind: 'NEEDS_REVIEW',
+        reason: 'LOW_CONFIDENCE',
+      });
+    }
+
+    expect(harness.complete).toHaveBeenCalledTimes(BREAKER_FAILURES + 3);
+  });
+
+  it('απάντηση εκτός schema μετράει ως αποτυχία για το breaker', async () => {
+    const harness = await createHarness();
+    harness.complete.mockResolvedValue(completion('{"οτιδήποτε":1}'));
+
+    for (let i = 0; i < BREAKER_FAILURES + 1; i += 1) {
+      await harness.service.classify(context());
+    }
+
+    expect(harness.complete).toHaveBeenCalledTimes(BREAKER_FAILURES);
+  });
+});
+
+describe('LlmClassifierService — audit', () => {
+  it('γράφει audit με το parsed αποτέλεσμα σε επιτυχή ταξινόμηση', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    expect(append.mock.calls[0][0]).toEqual({
+      zohoMessageId: 'msg-1',
+      redactedInput: REDACTED_BODY,
+      rawResponse: classificationJson(),
+      parsedResult: VALID_CLASSIFICATION,
+      model: MODEL,
+      inputTokens: 120,
+      outputTokens: 30,
+      latencyMs: 42,
+      promptVersion: PROMPT_VERSION,
+    });
+  });
+
+  it('αποτυχία εγγραφής audit δεν αλλάζει την απόφαση', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+    append.mockRejectedValue(new Error('mongo down'));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  it('δεν γράφει ποτέ το μη redacted σώμα στο audit', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    expect(JSON.stringify(append.mock.calls[0][0])).not.toContain('hunter2');
+  });
+});
+
+describe('LlmClassifierService — δεν πετάει ποτέ', () => {
+  const scenarios: Array<{
+    name: string;
+    build: () => Promise<{ harness: Harness; ctx: PipelineContext }>;
+  }> = [
+    {
+      name: 'ο client πετάει Error',
+      build: async () => {
+        const harness = await createHarness();
+        harness.complete.mockRejectedValue(new Error('boom'));
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'ο client πετάει κάτι που δεν είναι Error',
+      build: async () => {
+        const harness = await createHarness();
+        harness.complete.mockRejectedValue('σκέτο string');
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'ο client επιστρέφει σκουπίδια αντί για CompletionResult',
+      build: async () => {
+        const harness = await createHarness();
+        harness.complete.mockResolvedValue(
+          undefined as unknown as CompletionResult,
+        );
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'ο client επιστρέφει raw που δεν είναι string',
+      build: async () => {
+        const harness = await createHarness();
+        harness.complete.mockResolvedValue({
+          raw: 42,
+          model: null,
+          usage: undefined,
+          latencyMs: 'πολύ',
+        } as unknown as CompletionResult);
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'το audit repository πετάει',
+      build: async () => {
+        const harness = await createHarness();
+        harness.complete.mockResolvedValue(completion(classificationJson()));
+        harness.append.mockRejectedValue(new Error('mongo down'));
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'το config επιστρέφει undefined παντού',
+      build: async () => {
+        const harness = await createHarness({
+          llmSupportConfidenceThreshold: undefined,
+          llmNotSupportConfidenceThreshold: undefined,
+          llmCircuitBreakerFailures: undefined,
+          llmCircuitBreakerCooldownMs: undefined,
+        });
+        harness.complete.mockResolvedValue(completion(classificationJson()));
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'το config πετάει σε κάθε ανάγνωση',
+      build: async () => {
+        const throwing = {} as Record<string, unknown>;
+        for (const key of [
+          'llmSupportConfidenceThreshold',
+          'llmNotSupportConfidenceThreshold',
+          'llmCircuitBreakerFailures',
+          'llmCircuitBreakerCooldownMs',
+        ]) {
+          Object.defineProperty(throwing, key, {
+            get() {
+              throw new Error(`λείπει το ${key}`);
+            },
+            enumerable: true,
+          });
+        }
+        const harness = await createHarness(throwing);
+        harness.complete.mockResolvedValue(completion(classificationJson()));
+        return { harness, ctx: context() };
+      },
+    },
+    {
+      name: 'το context δεν έχει redacted κείμενο',
+      build: async () => {
+        const harness = await createHarness();
+        return { harness, ctx: context({ redactedText: undefined }) };
+      },
+    },
+    {
+      name: 'το context είναι ακρωτηριασμένο και σπάει το χτίσιμο του prompt',
+      build: async () => {
+        const harness = await createHarness();
+        harness.complete.mockResolvedValue(completion(classificationJson()));
+        return {
+          harness,
+          ctx: {
+            zohoMessageId: 'msg-σπασμένο',
+            redactedText: REDACTED_BODY,
+          } as unknown as PipelineContext,
+        };
+      },
+    },
+    {
+      name: 'το context είναι εντελώς άδειο αντικείμενο',
+      build: async () => {
+        const harness = await createHarness();
+        return { harness, ctx: {} as unknown as PipelineContext };
+      },
+    },
+  ];
+
+  it.each(scenarios)('επιστρέφει Decision όταν $name', async ({ build }) => {
+    const { harness, ctx } = await build();
+
+    const decision = await harness.service.classify(ctx);
+
+    expect(decision).toBeDefined();
+    expect(DECISION_KINDS).toContain(decision.kind);
+  });
+
+  it('επιστρέφει Decision και όταν το ίδιο το context είναι null', async () => {
+    const { service } = await createHarness();
+
+    const decision = await service.classify(null as unknown as PipelineContext);
+
+    expect(DECISION_KINDS).toContain(decision.kind);
+  });
+});

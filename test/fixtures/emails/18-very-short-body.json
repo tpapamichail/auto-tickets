@@ -1,0 +1,16 @@
+{
+  "name": "18 — πολύ σύντομο μήνυμα με signature: ο stripper υποχωρεί και δεν το καταστρέφει",
+  "headers": "From: Άννα Στεργίου <anna@pelatis.example>\r\nTo: support@example.com\r\nSubject: Re: Επιβεβαίωση ραντεβού\r\nMessage-ID: <fixture-18@pelatis.example>\r\n\r\nσώμα",
+  "from": "anna@pelatis.example",
+  "subject": "Re: Επιβεβαίωση ραντεβού",
+  "bodyText": "ok\n\n-- \nΆννα",
+  "expected": {
+    "outcome": null,
+    "normalized": {
+      "text": "ok\n\n--\nΆννα",
+      "contains": ["ok"],
+      "wasTruncated": false
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

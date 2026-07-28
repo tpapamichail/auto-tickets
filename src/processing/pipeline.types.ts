@@ -1,0 +1,178 @@
+import { Classification } from '../classification/llm/classification.schema';
+import { RedactionHit } from '../common/text/redactor';
+
+/**
+ * Το **συμβόλαιο της pipeline**. Ό,τι περνά ανάμεσα στα stages
+ * (`fetchContent → normalize → redact → ruleEngine → [llmClassifier] →
+ * decide → act → finalize`) ορίζεται εδώ και μόνο εδώ.
+ *
+ * Κανόνας: κανένα stage δεν ορίζει δικό του «context» ή «απόφαση». Αν
+ * χρειάζεται νέο πεδίο, προστίθεται εδώ ως προαιρετικό.
+ */
+
+/**
+ * Το αποτέλεσμα του LLM, όπως το επικυρώνει το zod schema του T19. Είναι
+ * **alias**, όχι νέος τύπος: μία πηγή αλήθειας παραμένει το
+ * `ClassificationSchema`. Το όνομα `ClassificationResult` κρατιέται επειδή
+ * έτσι αναφέρεται στην προδιαγραφή, στο `ARCHITECTURE.md` και στο
+ * `processed-message.schema.ts`.
+ */
+export type ClassificationResult = Classification;
+
+/**
+ * Ποιος έκρινε — ο κανόνας, το μοντέλο, το thread matching ή το fallback
+ * μονοπάτι όταν όλα τα άλλα απέτυχαν.
+ *
+ * Οι τιμές πρέπει να είναι **ακριβώς** το enum του `decisionPath` στο
+ * `processed-message.schema.ts` (εκεί υπάρχει επιπλέον το `null`, που
+ * σημαίνει «δεν έχει ληφθεί ακόμη απόφαση» — στην pipeline αυτό
+ * εκφράζεται με απουσία του πεδίου). Απόκλιση των δύο λιστών σημαίνει ότι
+ * η Mongo θα απορρίπτει έγκυρες αποφάσεις· το
+ * `pipeline.types.spec.ts` το κατοχυρώνει με test.
+ */
+export const DECISION_PATHS = [
+  'RULE',
+  'LLM',
+  'THREAD_MATCH',
+  'FALLBACK',
+] as const;
+
+export type DecisionPath = (typeof DECISION_PATHS)[number];
+
+/**
+ * Λόγοι απόρριψης — **closed enum**, όχι ελεύθερο κείμενο.
+ *
+ * Γιατί: το `reason` δεν είναι μήνυμα προς άνθρωπο· είναι το κλειδί πάνω στο
+ * οποίο μετράμε (μετρικές T24), φιλτράρουμε στο shadow report (T23) και
+ * γράφουμε ιστορικό στη Mongo. Ελεύθερο string σημαίνει ότι δύο stages
+ * μπορούν να γράψουν «blocked domain» και «BLOCKED_DOMAIN» για το ίδιο
+ * γεγονός και καμία αναφορά δεν συμφωνεί ποτέ. Η διάγνωση δεν χάνεται: πάει
+ * στο προαιρετικό `detail`.
+ *
+ * | κωδικός | από πού |
+ * |---|---|
+ * | `AUTO_SUBMITTED` | rule #1 — `Auto-Submitted` / `Precedence: bulk\|list` / `X-Autoreply` (D5, D7) |
+ * | `DROP_SENDER` | rule #2 — sender σε `DROP_SENDERS` |
+ * | `BLOCKED_DOMAIN` | rule #4 — domain σε `BLOCKED_DOMAINS`, subdomain-aware (D5) |
+ * | `NOT_SUPPORT_REQUEST` | LLM: `isSupportRequest: false` **με** confidence πάνω από το threshold |
+ */
+export const SKIP_REASONS = [
+  'AUTO_SUBMITTED',
+  'DROP_SENDER',
+  'BLOCKED_DOMAIN',
+  'NOT_SUPPORT_REQUEST',
+] as const;
+
+export type SkipReason = (typeof SKIP_REASONS)[number];
+
+/**
+ * Λόγοι που κάτι πάει σε ανθρώπινη κρίση — επίσης **closed enum**.
+ *
+ * Καλύπτει όλα τα σημεία όπου η προδιαγραφή απαιτεί «σε αμφιβολία →
+ * `NEEDS_REVIEW`, ποτέ σιωπηλή απόρριψη».
+ *
+ * | κωδικός | πότε |
+ * |---|---|
+ * | `LOW_CONFIDENCE` | το confidence του LLM κάτω από το `CONFIDENCE_THRESHOLD` |
+ * | `LLM_UNAVAILABLE` | circuit breaker ανοιχτό ή timeout (D10) |
+ * | `LLM_INVALID_OUTPUT` | η απάντηση δεν περνά το `ClassificationSchema` (schema-miss) |
+ * | `LLM_ERROR` | σφάλμα του OpenRouter που δεν είναι schema-miss |
+ * | `CONTENT_UNAVAILABLE` | το σώμα/headers του email δεν ανακτήθηκαν |
+ * | `CONTENT_EMPTY` | μετά το normalize δεν έμεινε κείμενο για ταξινόμηση |
+ * | `CONTAINS_CREDENTIALS` | δεσμευμένο για policy που θα απαιτεί ανθρώπινο μάτι (D6: σήμερα μόνο tag) |
+ */
+export const NEEDS_REVIEW_REASONS = [
+  'LOW_CONFIDENCE',
+  'LLM_UNAVAILABLE',
+  'LLM_INVALID_OUTPUT',
+  'LLM_ERROR',
+  'CONTENT_UNAVAILABLE',
+  'CONTENT_EMPTY',
+  'CONTAINS_CREDENTIALS',
+] as const;
+
+export type NeedsReviewReason = (typeof NEEDS_REVIEW_REASONS)[number];
+
+/**
+ * Το «κεφάλι» ενός μηνύματος όπως το επιστρέφει το `messages/view` του Zoho
+ * Mail. **Κανονικό συμβόλαιο**: ο `ZohoMailClient` (T09) κάνει import από εδώ
+ * αντί να ορίσει δικό του — η pipeline δεν πρέπει να ξέρει τη μορφή που
+ * γυρίζει το Zoho.
+ *
+ * Ευθύνη του client είναι η μετάφραση: το Zoho επιστρέφει το `receivedTime`
+ * ως **epoch millis σε string** — εδώ φτάνει πάντα `Date`, ίδιος τύπος με το
+ * `processed_messages.receivedTime`. Ομοίως το `fromAddress` φτάνει
+ * κανονικοποιημένο (μόνο η διεύθυνση, πεζά, χωρίς display name), γιατί πάνω
+ * του τρέχουν τα `DROP_SENDERS` / `BLOCKED_DOMAINS` και η αναζήτηση επαφής
+ * στο Desk.
+ *
+ * Τα προαιρετικά πεδία υπάρχουν επειδή τα χρειάζεται το `act` stage και όχι
+ * «για κάθε ενδεχόμενο»: το `fromName` για `createContact` όταν η επαφή δεν
+ * υπάρχει, το `hasAttachment` για να σημειωθεί στο ticket ότι το πρωτότυπο
+ * email είχε συνημμένα (δεν μεταφέρονται).
+ */
+export interface MailMessageSummary {
+  readonly messageId: string;
+  readonly threadId: string;
+  readonly folderId: string;
+  readonly fromAddress: string;
+  readonly subject: string;
+  readonly receivedTime: Date;
+  readonly fromName?: string;
+  readonly hasAttachment?: boolean;
+}
+
+/**
+ * Η ενέργεια που αποφασίστηκε για το μήνυμα. Discriminated union στο `kind`:
+ * το `act` stage κάνει εξαντλητικό `switch` και ο compiler εγγυάται ότι καμία
+ * περίπτωση δεν ξεχνιέται.
+ *
+ * - `CREATE_TICKET` — φέρνει μαζί του ολόκληρο το `ClassificationResult`,
+ *   γιατί το `act` χρειάζεται subject/summary/priority/category/tags και το
+ *   `finalize` το γράφει στο `classification_audit`.
+ * - `APPEND_TO_TICKET` — μόνο το ticket id· προκύπτει από το
+ *   `thread_ticket_map` (rule #3) **χωρίς** κλήση στο LLM.
+ * - `NEEDS_REVIEW` / `SKIP` — κωδικός λόγου από closed enum + προαιρετικό
+ *   `detail` για ανθρώπινη διάγνωση (ποτέ περιεχόμενο email — δες
+ *   `ARCHITECTURE.md`, «Ποτέ περιεχόμενο email στα logs»).
+ */
+export type Decision =
+  | { kind: 'CREATE_TICKET'; classification: ClassificationResult }
+  | { kind: 'APPEND_TO_TICKET'; deskTicketId: string }
+  | { kind: 'NEEDS_REVIEW'; reason: NeedsReviewReason; detail?: string }
+  | { kind: 'SKIP'; reason: SkipReason; detail?: string };
+
+/** Οι τιμές του `kind` ως runtime λίστα (μετρικές, αναφορές, tests). */
+export const DECISION_KINDS = [
+  'CREATE_TICKET',
+  'APPEND_TO_TICKET',
+  'NEEDS_REVIEW',
+  'SKIP',
+] as const;
+
+export type DecisionKind = (typeof DECISION_KINDS)[number];
+
+/**
+ * Ό,τι κουβαλά η pipeline από stage σε stage. Ξεκινά με **μόνο** το
+ * `zohoMessageId` και το `summary`· κάθε stage προσθέτει το δικό του πεδίο.
+ * Όλα τα υπόλοιπα είναι προαιρετικά ακριβώς επειδή σε κάθε σημείο η pipeline
+ * μπορεί να τερματίσει νωρίς (π.χ. rule #1 → `SKIP` χωρίς να ζητηθεί ποτέ
+ * σώμα από το LLM).
+ *
+ * Κρίσιμη διάκριση: `bodyText` είναι το **πλήρες** κείμενο και πηγαίνει στο
+ * Desk· `redactedText` είναι αυτό που —και μόνο αυτό— φεύγει προς το LLM.
+ * Δεν επιτρέπεται ποτέ το ανάποδο.
+ */
+export interface PipelineContext {
+  zohoMessageId: string;
+  summary: MailMessageSummary;
+  /** Headers από `GET /messages/{id}/originalmessage` (D7), lowercase κλειδιά. */
+  rawHeaders?: Record<string, string>;
+  /** Πλήρες κανονικοποιημένο κείμενο — πάει στο Desk. */
+  bodyText?: string;
+  /** Κείμενο μετά τον redactor — **μόνο** αυτό πάει στο LLM. */
+  redactedText?: string;
+  redactionHits?: RedactionHit[];
+  decision?: Decision;
+  decisionPath?: DecisionPath;
+}

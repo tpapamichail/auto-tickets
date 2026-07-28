@@ -1,0 +1,12 @@
+{
+  "name": "10 — ειδοποίηση datacenter για maintenance → null (πάει στο LLM)",
+  "headers": "From: NOC <noc@datacenter.example>\r\nTo: support@example.com\r\nSubject: Scheduled maintenance — rack A12, 02/08/2026\r\nMessage-ID: <fixture-10@datacenter.example>\r\n\r\nσώμα",
+  "from": "noc@datacenter.example",
+  "subject": "Scheduled maintenance — rack A12, 02/08/2026",
+  "bodyText": "Dear customer,\n\nwe will perform scheduled maintenance on the power distribution unit of\nrack A12 on 02/08/2026 between 02:00 and 04:00 EEST.\n\nRedundant feeds remain online; no downtime is expected.\n\nNOC team",
+  "expected": {
+    "outcome": null,
+    "normalized": { "contains": ["scheduled maintenance", "rack A12"] },
+    "redaction": { "hitTypes": [] }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "15 — 9ψήφιος αριθμός παραγγελίας χωρίς ετικέτα ΑΦΜ → κανένα redaction hit",
+  "headers": "From: Σοφία Ράπτη <sofia@pelatis.example>\r\nTo: support@example.com\r\nSubject: Πού βρίσκεται η παραγγελία 482910375;\r\nMessage-ID: <fixture-15@pelatis.example>\r\n\r\nσώμα",
+  "from": "sofia@pelatis.example",
+  "subject": "Πού βρίσκεται η παραγγελία 482910375;",
+  "bodyText": "Καλημέρα,\n\nο αριθμός παραγγελίας μου είναι 482910375 και έχουν περάσει δέκα ημέρες\nχωρίς καμία ενημέρωση αποστολής.\n\nΜπορείτε να μου πείτε πότε θα παραδοθεί;",
+  "expected": {
+    "outcome": null,
+    "normalized": { "contains": ["482910375"] },
+    "redaction": {
+      "hitTypes": [],
+      "textContains": ["482910375"],
+      "textNotContains": ["[REDACTED]"]
+    }
+  }
+}

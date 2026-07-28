@@ -1,6 +1,6 @@
 # T14 — Claim reaper
 
-    Status: todo
+    Status: done
     Phase: 3
     depends_on: T06, T11
     blocks: —

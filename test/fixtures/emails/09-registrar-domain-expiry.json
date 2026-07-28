@@ -1,0 +1,12 @@
+{
+  "name": "09 — ειδοποίηση registrar για λήξη domain → null (πάει στο LLM)",
+  "headers": "From: Registrar Support <support@registrar.example>\r\nTo: support@example.com\r\nSubject: Το domain pelatis.example λήγει σε 15 ημέρες\r\nMessage-ID: <fixture-09@registrar.example>\r\n\r\nσώμα",
+  "from": "support@registrar.example",
+  "subject": "Το domain pelatis.example λήγει σε 15 ημέρες",
+  "bodyText": "Αγαπητέ πελάτη,\n\nτο domain pelatis.example λήγει στις 11 Αυγούστου 2026.\nΓια να μη διακοπεί η λειτουργία του site και του email, ανανεώστε το έγκαιρα.\n\nΚόστος ανανέωσης: 12,00 EUR για ένα έτος.",
+  "expected": {
+    "outcome": null,
+    "normalized": { "contains": ["λήγει στις 11 Αυγούστου 2026"] },
+    "redaction": { "hitTypes": [] }
+  }
+}

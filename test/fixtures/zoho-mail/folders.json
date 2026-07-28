@@ -1,0 +1,29 @@
+{
+  "status": { "code": 200, "description": "success" },
+  "data": [
+    {
+      "folderId": "4694303000000008014",
+      "folderName": "Inbox",
+      "path": "/Inbox",
+      "folderType": "Inbox"
+    },
+    {
+      "folderId": "4694303000000008016",
+      "folderName": "Drafts",
+      "path": "/Drafts",
+      "folderType": "Drafts"
+    },
+    {
+      "folderId": "4694303000010059001",
+      "folderName": "Review",
+      "path": "/Review",
+      "folderType": "Inbox"
+    },
+    {
+      "folderId": "4694303000010059002",
+      "folderName": "Processed",
+      "path": "/Processed",
+      "folderType": "Inbox"
+    }
+  ]
+}

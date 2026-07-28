@@ -1,12 +1,12 @@
 # T19 — Prompt, zod schema, injection defenses
 
-    Status: todo
+    Status: done
     Phase: 5
     depends_on: T03
     blocks: T20
 
-    ⚠️ BLOCKED: λείπει η λίστα κατηγοριών για το `category` enum.
-       Μην ξεκινήσεις χωρίς αυτή — δες `DECISIONS.md` D4.
+    ✅ UNBLOCKED (2026-07-27): οι 8 τιμές του `category` δόθηκαν — δες
+       `DECISIONS.md` D4.
 
 ## Στόχος
 

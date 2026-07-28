@@ -1,0 +1,695 @@
+import { Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+
+import { Classification } from '../../classification/llm/classification.schema';
+import {
+  SUBJECT_MAX_LENGTH,
+  sanitizeSubject,
+  sanitizeSummary,
+} from '../../common/text/sanitizer';
+import { AppConfigService } from '../../config/app-config.service';
+import {
+  ThreadTicketMapRepository,
+  UpsertThreadTicketMapInput,
+} from '../../persistence/repositories/thread-ticket-map.repository';
+import {
+  CreateContactInput,
+  DeskContact,
+} from '../../zoho/desk/dto/contact.dto';
+import { CreateTicketInput, DeskTicket } from '../../zoho/desk/dto/ticket.dto';
+import { ZohoDeskClient } from '../../zoho/desk/zoho-desk.client';
+import { ZohoMailClient } from '../../zoho/mail/zoho-mail.client';
+import {
+  Decision,
+  MailMessageSummary,
+  PipelineContext,
+} from '../pipeline.types';
+import { ActResult, ActStage, DESCRIPTION_FALLBACK } from './act.stage';
+
+const DEPARTMENT_ID = 'dept-1';
+const REVIEW_FOLDER_ID = 'folder-review';
+const PROCESSED_FOLDER_ID = 'folder-processed';
+
+/** Το πλήρες κείμενο — πάει στο Desk. */
+const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
+/** Το redacted κείμενο — πάει **μόνο** στο LLM, ποτέ στο Desk. */
+const REDACTED_BODY = 'Ο κωδικός μου είναι [REDACTED] και η κάρτα [REDACTED]';
+
+const CLASSIFICATION: Classification = {
+  isSupportRequest: true,
+  confidence: 0.9,
+  reasoning: 'Ο πελάτης αναφέρει πρόβλημα πρόσβασης.',
+  category: 'hosting',
+  priority: 'Normal',
+  suggestedSubject: 'Πρόβλημα πρόσβασης στο hosting',
+  summary: 'Ο πελάτης δεν μπορεί να μπει στο cPanel.',
+  containsCredentials: false,
+};
+
+function createTicketDecision(
+  overrides: Partial<Classification> = {},
+): Decision {
+  return {
+    kind: 'CREATE_TICKET',
+    classification: { ...CLASSIFICATION, ...overrides },
+  };
+}
+
+function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
+  return {
+    zohoMessageId: 'msg-1',
+    summary: {
+      messageId: 'msg-1',
+      threadId: 'thr-1',
+      folderId: 'folder-inbox',
+      fromAddress: 'pelatis@example.com',
+      subject: 'Δεν μπαίνω στο cPanel',
+      receivedTime: new Date('2026-01-01T10:00:00.000Z'),
+      fromName: 'Μαρία Παπαδοπούλου',
+    },
+    bodyText: RAW_BODY,
+    redactedText: REDACTED_BODY,
+    ...overrides,
+  };
+}
+
+/** Οι τέσσερις τύποι απόφασης — η λίστα που σαρώνει ο έλεγχος του shadow guard. */
+const ALL_DECISIONS: readonly Decision[] = [
+  { kind: 'CREATE_TICKET', classification: CLASSIFICATION },
+  { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
+  { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' },
+  { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' },
+];
+
+const CONTACT: DeskContact = { id: 'contact-7', email: 'pelatis@example.com' };
+
+const TICKET: DeskTicket = {
+  id: 'ticket-99',
+  subject: CLASSIFICATION.suggestedSubject,
+  priority: 'Normal',
+  departmentId: DEPARTMENT_ID,
+  contactId: CONTACT.id,
+};
+
+type ConfigOverrides = Record<string, unknown>;
+
+/**
+ * Τα overrides περνούν ως **descriptors** και όχι με σκέτο spread: το σενάριο
+ * «ο getter του config πετάει» πρέπει να σκάσει μέσα στο stage, όχι στο
+ * στήσιμο του test.
+ */
+function configStub(overrides: ConfigOverrides = {}): AppConfigService {
+  const base = {
+    shadowMode: false,
+    zohoDeskDefaultDepartmentId: DEPARTMENT_ID,
+    zohoMailReviewFolderId: REVIEW_FOLDER_ID,
+    zohoMailProcessedFolderId: PROCESSED_FOLDER_ID,
+  };
+
+  Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
+
+  return base as unknown as AppConfigService;
+}
+
+interface DeskMocks {
+  findContactByEmail: jest.Mock<Promise<DeskContact | null>, [string]>;
+  createContact: jest.Mock<Promise<DeskContact>, [CreateContactInput]>;
+  createTicket: jest.Mock<Promise<DeskTicket>, [CreateTicketInput]>;
+  addComment: jest.Mock<Promise<void>, [string, string]>;
+}
+
+interface Harness {
+  stage: ActStage;
+  /** **Κάθε** μέθοδος του Desk client — καμία δεν λείπει από τον έλεγχο. */
+  desk: DeskMocks;
+  mail: { moveToFolder: jest.Mock<Promise<void>, [string, string]> };
+  threadTicketMap: {
+    upsert: jest.Mock<Promise<void>, [UpsertThreadTicketMapInput]>;
+  };
+  /** Όλα τα mocks μαζί — για το «μηδέν κλήσεις» του shadow mode. */
+  allMocks: jest.Mock[];
+}
+
+async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
+  const desk: DeskMocks = {
+    findContactByEmail: jest.fn<Promise<DeskContact | null>, [string]>(() =>
+      Promise.resolve(CONTACT),
+    ),
+    createContact: jest.fn<Promise<DeskContact>, [CreateContactInput]>(() =>
+      Promise.resolve(CONTACT),
+    ),
+    createTicket: jest.fn<Promise<DeskTicket>, [CreateTicketInput]>(() =>
+      Promise.resolve(TICKET),
+    ),
+    addComment: jest.fn<Promise<void>, [string, string]>(() =>
+      Promise.resolve(),
+    ),
+  };
+  const mail = {
+    moveToFolder: jest.fn<Promise<void>, [string, string]>(() =>
+      Promise.resolve(),
+    ),
+  };
+  const threadTicketMap = {
+    upsert: jest.fn<Promise<void>, [UpsertThreadTicketMapInput]>(() =>
+      Promise.resolve(),
+    ),
+  };
+
+  const moduleRef = await Test.createTestingModule({
+    providers: [
+      ActStage,
+      { provide: AppConfigService, useValue: configStub(config) },
+      { provide: ZohoDeskClient, useValue: desk },
+      { provide: ZohoMailClient, useValue: mail },
+      { provide: ThreadTicketMapRepository, useValue: threadTicketMap },
+    ],
+  }).compile();
+
+  return {
+    stage: moduleRef.get(ActStage),
+    desk,
+    mail,
+    threadTicketMap,
+    allMocks: [
+      desk.findContactByEmail,
+      desk.createContact,
+      desk.createTicket,
+      desk.addComment,
+      mail.moveToFolder,
+      threadTicketMap.upsert,
+    ],
+  };
+}
+
+/**
+ * Το payload που έφτασε στο `createTicket`, ως χαλαρό record: χρειάζεται
+ * για να ελεγχθεί η **απουσία** πεδίου (`category`), που ο τύπος
+ * `CreateTicketInput` δεν επιτρέπει καν να διατυπωθεί.
+ */
+function ticketPayload(desk: DeskMocks): Record<string, unknown> {
+  return desk.createTicket.mock.calls[0][0] as unknown as Record<
+    string,
+    unknown
+  >;
+}
+
+/** `PipelineContext` χωρίς `bodyText` — απέτυχε η ανάκτηση περιεχομένου. */
+function contextWithoutBody(): PipelineContext {
+  const ctx = context();
+  return {
+    zohoMessageId: ctx.zohoMessageId,
+    summary: ctx.summary,
+    redactedText: ctx.redactedText,
+  };
+}
+
+beforeEach(() => {
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe('ActStage — shadow guard', () => {
+  it.each(ALL_DECISIONS.map((decision) => [decision.kind, decision] as const))(
+    'δεν αγγίζει κανέναν συνεργάτη σε shadow mode για απόφαση %s',
+    async (_kind, decision) => {
+      const harness = await createHarness({ shadowMode: true });
+
+      await harness.stage.execute(context(), decision);
+
+      for (const mock of harness.allMocks) {
+        expect(mock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(ALL_DECISIONS.map((decision) => [decision.kind, decision] as const))(
+    'επιστρέφει executed=false με την απόφαση που θα εκτελούσε για %s',
+    async (_kind, decision) => {
+      const harness = await createHarness({ shadowMode: true });
+
+      const result = await harness.stage.execute(context(), decision);
+
+      expect(result).toEqual<ActResult>({ executed: false, wouldBe: decision });
+    },
+  );
+
+  it('θεωρεί shadow mode το άγνωστο config και δεν εκτελεί τίποτα', async () => {
+    const harness = await createHarness({
+      get shadowMode(): boolean {
+        throw new Error('το env δεν φορτώθηκε');
+      },
+    });
+
+    const result = await harness.stage.execute(context(), ALL_DECISIONS[0]);
+
+    expect(result.executed).toBe(false);
+    for (const mock of harness.allMocks) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('θεωρεί shadow mode κάθε τιμή που δεν είναι ρητά false', async () => {
+    const harness = await createHarness({ shadowMode: undefined });
+
+    const result = await harness.stage.execute(context(), ALL_DECISIONS[0]);
+
+    expect(result.executed).toBe(false);
+    for (const mock of harness.allMocks) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('εκτελεί κανονικά όταν το shadow mode είναι κλειστό', async () => {
+    const harness = await createHarness({ shadowMode: false });
+
+    const result = await harness.stage.execute(context(), ALL_DECISIONS[0]);
+
+    expect(result.executed).toBe(true);
+    expect(harness.desk.createTicket).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ActStage — CREATE_TICKET, επαφή', () => {
+  it('δεν δημιουργεί επαφή όταν το email αντιστοιχεί σε υπάρχουσα', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(context(), createTicketDecision());
+
+    expect(harness.desk.findContactByEmail).toHaveBeenCalledWith(
+      'pelatis@example.com',
+    );
+    expect(harness.desk.createContact).not.toHaveBeenCalled();
+    expect(ticketPayload(harness.desk).contactId).toBe(CONTACT.id);
+  });
+
+  it('δημιουργεί επαφή με το όνομα του αποστολέα όταν δεν βρεθεί καμία', async () => {
+    const harness = await createHarness();
+    harness.desk.findContactByEmail.mockResolvedValue(null);
+    harness.desk.createContact.mockResolvedValue({
+      id: 'contact-new',
+      email: 'pelatis@example.com',
+    });
+
+    const result = await harness.stage.execute(
+      context(),
+      createTicketDecision(),
+    );
+
+    expect(harness.desk.createContact).toHaveBeenCalledWith({
+      email: 'pelatis@example.com',
+      firstName: 'Μαρία',
+      lastName: 'Παπαδοπούλου',
+    });
+    expect(ticketPayload(harness.desk).contactId).toBe('contact-new');
+    expect(result.contactId).toBe('contact-new');
+  });
+
+  it('χρησιμοποιεί το local part του email ως επώνυμο όταν λείπει όνομα αποστολέα', async () => {
+    const harness = await createHarness();
+    harness.desk.findContactByEmail.mockResolvedValue(null);
+    const ctx = context();
+    const summary: MailMessageSummary = {
+      messageId: ctx.summary.messageId,
+      threadId: ctx.summary.threadId,
+      folderId: ctx.summary.folderId,
+      fromAddress: ctx.summary.fromAddress,
+      subject: ctx.summary.subject,
+      receivedTime: ctx.summary.receivedTime,
+    };
+
+    await harness.stage.execute({ ...ctx, summary }, createTicketDecision());
+
+    expect(harness.desk.createContact).toHaveBeenCalledWith({
+      email: 'pelatis@example.com',
+      lastName: 'pelatis',
+    });
+  });
+
+  it('περνά το όνομα του αποστολέα από τον sanitizer πριν φτάσει στο Desk', async () => {
+    const harness = await createHarness();
+    harness.desk.findContactByEmail.mockResolvedValue(null);
+    const ctx = context();
+
+    await harness.stage.execute(
+      {
+        ...ctx,
+        summary: { ...ctx.summary, fromName: '<script>x</script>Κώστας' },
+      },
+      createTicketDecision(),
+    );
+
+    const input = harness.desk.createContact.mock.calls[0][0] as {
+      firstName?: string;
+      lastName?: string;
+    };
+    expect(`${input.firstName ?? ''}${input.lastName ?? ''}`).not.toContain(
+      '<',
+    );
+    expect(`${input.firstName ?? ''}${input.lastName ?? ''}`).not.toContain(
+      'script',
+    );
+  });
+});
+
+describe('ActStage — CREATE_TICKET, payload', () => {
+  it('στέλνει το department από το config', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(context(), createTicketDecision());
+
+    expect(ticketPayload(harness.desk).departmentId).toBe(DEPARTMENT_ID);
+  });
+
+  it('περνά το προτεινόμενο subject από τον sanitizer', async () => {
+    const harness = await createHarness();
+    const dirty = '<img src=x onerror=alert(1)>Δεν ανοίγει το site';
+
+    await harness.stage.execute(
+      context(),
+      createTicketDecision({ suggestedSubject: dirty }),
+    );
+
+    const subject = ticketPayload(harness.desk).subject;
+    expect(subject).toBe(sanitizeSubject(dirty));
+    expect(subject).not.toContain('onerror');
+    expect(subject).not.toContain('<');
+  });
+
+  it('κόβει το subject στο όριο του sanitizer', async () => {
+    const harness = await createHarness();
+    const long = 'α'.repeat(400);
+
+    await harness.stage.execute(
+      context(),
+      createTicketDecision({ suggestedSubject: long }),
+    );
+
+    expect(String(ticketPayload(harness.desk).subject)).toHaveLength(
+      SUBJECT_MAX_LENGTH,
+    );
+  });
+
+  it('στέλνει στο Desk το πλήρες κείμενο, όχι το redacted', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(context(), createTicketDecision());
+
+    expect(ticketPayload(harness.desk).description).toBe(RAW_BODY);
+    expect(ticketPayload(harness.desk).description).not.toBe(REDACTED_BODY);
+  });
+
+  it('πέφτει στην περίληψη ως description όταν λείπει το πλήρες κείμενο', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(contextWithoutBody(), createTicketDecision());
+
+    expect(ticketPayload(harness.desk).description).toBe(
+      sanitizeSummary(CLASSIFICATION.summary),
+    );
+  });
+
+  it('στέλνει σταθερό κείμενο-δείκτη όταν δεν υπάρχει ούτε κείμενο ούτε περίληψη', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(
+      contextWithoutBody(),
+      createTicketDecision({ summary: '   ' }),
+    );
+
+    expect(ticketPayload(harness.desk).description).toBe(DESCRIPTION_FALLBACK);
+  });
+
+  it('περνά το priority αυτούσιο, χωρίς μετάφραση', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(
+      context(),
+      createTicketDecision({ priority: 'High' }),
+    );
+
+    expect(ticketPayload(harness.desk).priority).toBe('High');
+  });
+
+  it('βάζει την κατηγορία μόνο ως tag και ποτέ ως πεδίο του ticket', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(
+      context(),
+      createTicketDecision({ category: 'billing' }),
+    );
+
+    const payload = ticketPayload(harness.desk);
+    expect(payload.tags).toEqual(['billing']);
+    expect(payload).not.toHaveProperty('category');
+    expect(Object.keys(payload)).not.toContain('category');
+  });
+
+  it('προσθέτει tag contains-credentials χωρίς να αλλάξει το priority', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(
+      context(),
+      createTicketDecision({ containsCredentials: true, priority: 'Normal' }),
+    );
+
+    const payload = ticketPayload(harness.desk);
+    expect(payload.tags).toEqual(['hosting', 'contains-credentials']);
+    expect(payload.priority).toBe('Normal');
+  });
+
+  it('σημειώνει με tag ότι το πρωτότυπο email είχε συνημμένα', async () => {
+    const harness = await createHarness();
+    const ctx = context();
+
+    await harness.stage.execute(
+      { ...ctx, summary: { ...ctx.summary, hasAttachment: true } },
+      createTicketDecision(),
+    );
+
+    expect(ticketPayload(harness.desk).tags).toEqual([
+      'hosting',
+      'has-attachment',
+    ]);
+  });
+
+  it('δεν μετακινεί το email όταν δημιουργείται ticket', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(context(), createTicketDecision());
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('ActStage — CREATE_TICKET, thread_ticket_map', () => {
+  it('γράφει το map μετά την επιτυχή δημιουργία του ticket', async () => {
+    const harness = await createHarness();
+    const order: string[] = [];
+    harness.desk.createTicket.mockImplementation(() => {
+      order.push('createTicket');
+      return Promise.resolve(TICKET);
+    });
+    harness.threadTicketMap.upsert.mockImplementation(() => {
+      order.push('upsert');
+      return Promise.resolve(undefined);
+    });
+
+    const result = await harness.stage.execute(
+      context(),
+      createTicketDecision(),
+    );
+
+    expect(order).toEqual(['createTicket', 'upsert']);
+    expect(harness.threadTicketMap.upsert).toHaveBeenCalledWith({
+      zohoThreadId: 'thr-1',
+      deskTicketId: TICKET.id,
+      contactId: CONTACT.id,
+    });
+    expect(result.deskTicketId).toBe(TICKET.id);
+  });
+
+  it('επιστρέφει επιτυχία με το ticketId όταν αποτύχει η εγγραφή του map', async () => {
+    const harness = await createHarness();
+    harness.threadTicketMap.upsert.mockRejectedValue(new Error('mongo κάτω'));
+
+    const result = await harness.stage.execute(
+      context(),
+      createTicketDecision(),
+    );
+
+    expect(result.executed).toBe(true);
+    expect(result.deskTicketId).toBe(TICKET.id);
+  });
+});
+
+describe('ActStage — APPEND_TO_TICKET', () => {
+  const decision: Decision = {
+    kind: 'APPEND_TO_TICKET',
+    deskTicketId: 'ticket-42',
+  };
+
+  it('προσθέτει το πλήρες κείμενο ως σχόλιο στο υπάρχον ticket', async () => {
+    const harness = await createHarness();
+
+    const result = await harness.stage.execute(context(), decision);
+
+    expect(harness.desk.addComment).toHaveBeenCalledWith('ticket-42', RAW_BODY);
+    expect(result).toEqual<ActResult>({
+      executed: true,
+      deskTicketId: 'ticket-42',
+    });
+  });
+
+  it('δεν δημιουργεί ticket ούτε επαφή ούτε μετακινεί το email', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(context(), decision);
+
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+    expect(harness.desk.createContact).not.toHaveBeenCalled();
+    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(harness.threadTicketMap.upsert).not.toHaveBeenCalled();
+  });
+
+  it('στέλνει κείμενο-δείκτη αντί για κενό σχόλιο όταν λείπει το κείμενο', async () => {
+    const harness = await createHarness();
+
+    await harness.stage.execute(contextWithoutBody(), decision);
+
+    expect(harness.desk.addComment).toHaveBeenCalledWith(
+      'ticket-42',
+      DESCRIPTION_FALLBACK,
+    );
+  });
+});
+
+describe('ActStage — NEEDS_REVIEW / SKIP', () => {
+  it.each([
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+    ['SKIP', { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }],
+  ] as const)(
+    'δεν αγγίζει το Desk και δεν μετακινεί τίποτα στο execute για %s',
+    async (_kind, decision) => {
+      const harness = await createHarness();
+
+      const result = await harness.stage.execute(context(), decision);
+
+      // Η μετακίνηση ανήκει πλέον στο finalize (T22): πρώτα γράφεται το Mongo.
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+      expect(harness.desk.createContact).not.toHaveBeenCalled();
+      expect(harness.desk.createTicket).not.toHaveBeenCalled();
+      expect(harness.desk.addComment).not.toHaveBeenCalled();
+      expect(result).toEqual<ActResult>({ executed: true });
+    },
+  );
+});
+
+describe('ActStage — moveForDecision', () => {
+  const needsReview: Decision = {
+    kind: 'NEEDS_REVIEW',
+    reason: 'LOW_CONFIDENCE',
+  };
+  const skip: Decision = { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' };
+
+  it('μετακινεί στον φάκελο review όσα χρειάζονται ανθρώπινη κρίση', async () => {
+    const harness = await createHarness();
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      REVIEW_FOLDER_ID,
+    );
+    expect(result).toEqual({ moved: true, folderId: REVIEW_FOLDER_ID });
+  });
+
+  it('μετακινεί στον φάκελο processed όσα απορρίφθηκαν', async () => {
+    const harness = await createHarness();
+
+    const result = await harness.stage.moveForDecision(context(), skip);
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      PROCESSED_FOLDER_ID,
+    );
+    expect(result).toEqual({ moved: true, folderId: PROCESSED_FOLDER_ID });
+  });
+
+  it.each([
+    [
+      'CREATE_TICKET',
+      { kind: 'CREATE_TICKET', classification: CLASSIFICATION },
+    ],
+    [
+      'APPEND_TO_TICKET',
+      { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
+    ],
+  ] as const)(
+    'δεν μετακινεί το email όταν το αίτημα έγινε ticket (%s)',
+    async (_kind, decision) => {
+      const harness = await createHarness();
+
+      const result = await harness.stage.moveForDecision(context(), decision);
+
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(result).toEqual({ moved: false });
+    },
+  );
+
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος review', async () => {
+    const harness = await createHarness({ zohoMailReviewFolderId: '   ' });
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+  });
+
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος processed', async () => {
+    const harness = await createHarness({ zohoMailProcessedFolderId: '' });
+
+    const result = await harness.stage.moveForDecision(context(), skip);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+  });
+
+  it('δεν πετά ποτέ όταν αποτύχει η κλήση — επιστρέφει warning', async () => {
+    const harness = await createHarness();
+    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(result).toEqual({ moved: false, warning: 'MOVE_FAILED' });
+  });
+
+  it('δεν μετακινεί τίποτα σε shadow mode', async () => {
+    const harness = await createHarness({ shadowMode: true });
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false });
+  });
+
+  it('θεωρεί shadow mode το config που δεν διαβάζεται και δεν μετακινεί', async () => {
+    const harness = await createHarness({
+      get shadowMode(): boolean {
+        throw new Error('το env δεν φορτώθηκε');
+      },
+    });
+
+    const result = await harness.stage.moveForDecision(context(), needsReview);
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false });
+  });
+});

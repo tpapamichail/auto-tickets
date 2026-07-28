@@ -1,0 +1,59 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Document, SchemaTypes } from 'mongoose';
+
+export type ClassificationAuditDocument = ClassificationAudit & Document;
+
+/**
+ * Append-only ιστορικό των κλήσεων στο LLM. Καμία ενημέρωση μετά τη
+ * δημιουργία, καμία διαγραφή, κανένα TTL index (ρητά, δες CLAUDE.md).
+ */
+@Schema({
+  collection: 'classification_audit',
+  timestamps: { createdAt: true, updatedAt: false },
+})
+export class ClassificationAudit {
+  @Prop({ type: String, required: true })
+  zohoMessageId!: string;
+
+  @Prop({ type: String, required: true })
+  redactedInput!: string;
+
+  /**
+   * T20: `required: false` επίτηδες. Όταν η κλήση δεν έγινε ποτέ (circuit
+   * breaker ανοιχτό) ή απέτυχε πριν φτάσει απάντηση, το ειλικρινές
+   * περιεχόμενο είναι το κενό string — και το `required` της Mongoose
+   * απορρίπτει το κενό string, οπότε θα χανόταν ολόκληρο το audit record
+   * ακριβώς στις περιπτώσεις που μας ενδιαφέρουν περισσότερο.
+   */
+  @Prop({ type: String, required: false, default: '' })
+  rawResponse!: string;
+
+  /** `null` σε schema-miss ή όταν δεν ήρθε ποτέ απάντηση (T20). */
+  @Prop({ type: SchemaTypes.Mixed, required: false, default: null })
+  parsedResult!: Record<string, unknown> | null;
+
+  /** Κενό όταν δεν έγινε κλήση — δες `rawResponse`. */
+  @Prop({ type: String, required: false, default: '' })
+  model!: string;
+
+  @Prop({ type: Number, required: true })
+  inputTokens!: number;
+
+  @Prop({ type: Number, required: true })
+  outputTokens!: number;
+
+  @Prop({ type: Number, required: true })
+  latencyMs!: number;
+
+  @Prop({ type: String, required: true })
+  promptVersion!: string;
+
+  createdAt?: Date;
+}
+
+export const ClassificationAuditSchema =
+  SchemaFactory.createForClass(ClassificationAudit);
+
+// Βοηθητικό index για αναζήτηση ιστορικού ανά μήνυμα (δεν είναι unique —
+// ενδέχεται να υπάρχουν πολλαπλές κλήσεις/retries για το ίδιο μήνυμα).
+ClassificationAuditSchema.index({ zohoMessageId: 1 });

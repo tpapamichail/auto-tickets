@@ -1,0 +1,337 @@
+import { Injectable, Logger } from '@nestjs/common';
+
+import { AppConfigService } from '../../config/app-config.service';
+import { MetricsService } from '../../metrics/metrics.service';
+import {
+  AuditRecord,
+  ClassificationAuditRepository,
+} from '../../persistence/repositories/classification-audit.repository';
+import {
+  ClassificationResult,
+  Decision,
+  NeedsReviewReason,
+  PipelineContext,
+} from '../../processing/pipeline.types';
+import { ClassificationSchema } from './classification.schema';
+import { CircuitBreaker } from './circuit-breaker';
+import { CompletionResult, OpenRouterClient } from './openrouter.client';
+import { PROMPT_VERSION, buildClassificationPrompt } from './prompt';
+
+/** Ό,τι ξέρουμε για την κλήση όταν έρθει η ώρα να γραφτεί το audit. */
+interface CallOutcome {
+  rawResponse: string;
+  parsedResult: ClassificationResult | null;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+}
+
+const NO_CALL: CallOutcome = {
+  rawResponse: '',
+  parsedResult: null,
+  model: '',
+  inputTokens: 0,
+  outputTokens: 0,
+  latencyMs: 0,
+};
+
+/**
+ * Από redacted κείμενο σε `Decision`.
+ *
+ * **Εγγύηση: δεν πετά ποτέ.** Κάθε σφάλμα — δικτυακό, schema-miss, σπασμένο
+ * context, ακόμη και config που πετάει — μεταφράζεται σε `NEEDS_REVIEW` με
+ * κωδικό από το closed enum. Ένα exception που ανέβαινε στην pipeline θα
+ * σήμαινε email που δεν έγινε ποτέ ticket και δεν πήγε ποτέ σε άνθρωπο.
+ */
+@Injectable()
+export class LlmClassifierService {
+  private readonly logger = new Logger(LlmClassifierService.name);
+
+  /**
+   * Το instance ανήκει στο service (δεν είναι ξεχωριστός provider): η
+   * κατάσταση μοιράζεται σε όλα τα μηνύματα του ίδιου process, αλλά κάθε
+   * testing module ξεκινά με καθαρό breaker.
+   */
+  private readonly breaker: CircuitBreaker;
+
+  constructor(
+    private readonly config: AppConfigService,
+    private readonly client: OpenRouterClient,
+    private readonly auditRepository: ClassificationAuditRepository,
+    private readonly metrics: MetricsService,
+  ) {
+    this.breaker = new CircuitBreaker({
+      failureThreshold: () => this.config.llmCircuitBreakerFailures,
+      cooldownMs: () => this.config.llmCircuitBreakerCooldownMs,
+      logger: this.logger,
+    });
+  }
+
+  async classify(ctx: PipelineContext): Promise<Decision> {
+    try {
+      return await this.run(ctx);
+    } catch (error) {
+      // Δίχτυ ασφαλείας: εδώ φτάνει μόνο ό,τι δεν προβλέψαμε.
+      this.logger.error(
+        `[${this.messageId(ctx)}] Απρόβλεπτο σφάλμα ταξινόμησης: ${describe(error)}`,
+      );
+      return needsReview('LLM_ERROR', 'unexpected_classifier_error');
+    }
+  }
+
+  private async run(ctx: PipelineContext): Promise<Decision> {
+    const zohoMessageId = this.messageId(ctx);
+    const redactedText = ctx?.redactedText;
+
+    if (typeof redactedText !== 'string') {
+      // Κανένα audit: δεν υπήρξε ούτε input προς το LLM ούτε κλήση — δεν
+      // υπάρχει τίποτα να καταγραφεί στο ιστορικό κλήσεων.
+      this.logger.warn(
+        `[${zohoMessageId}] Δεν υπάρχει redacted κείμενο — NEEDS_REVIEW χωρίς κλήση στο LLM.`,
+      );
+      return needsReview('CONTENT_UNAVAILABLE');
+    }
+
+    if (redactedText.trim() === '') {
+      this.logger.warn(
+        `[${zohoMessageId}] Το redacted κείμενο είναι κενό — NEEDS_REVIEW χωρίς κλήση στο LLM.`,
+      );
+      return needsReview('CONTENT_EMPTY');
+    }
+
+    if (this.breaker.isOpen()) {
+      // Το audit γράφεται και εδώ, με ειλικρινή κενά πεδία: χωρίς αυτό, μια
+      // διακοπή του LLM θα ήταν αόρατη στο ιστορικό ταξινομήσεων.
+      await this.writeAudit(zohoMessageId, redactedText, NO_CALL);
+      this.logger.warn(
+        `[${zohoMessageId}] Το circuit breaker είναι ανοιχτό — NEEDS_REVIEW χωρίς κλήση στο LLM.`,
+      );
+      return needsReview('LLM_UNAVAILABLE', 'circuit_open');
+    }
+
+    const prompt = buildClassificationPrompt({
+      from: ctx.summary.fromAddress,
+      subject: ctx.summary.subject,
+      // Μόνο το redacted κείμενο — ποτέ το `ctx.bodyText`.
+      body: redactedText,
+    });
+
+    const startedAt = Date.now();
+    let completion: CompletionResult;
+
+    try {
+      completion = await this.client.complete({
+        system: prompt.system,
+        user: prompt.user,
+        jsonSchema: prompt.jsonSchema,
+        schemaName: prompt.schemaName,
+      });
+    } catch (error) {
+      this.breaker.recordFailure();
+      await this.writeAudit(zohoMessageId, redactedText, {
+        ...NO_CALL,
+        latencyMs: Date.now() - startedAt,
+      });
+
+      const reason: NeedsReviewReason = isTimeout(error)
+        ? 'LLM_UNAVAILABLE'
+        : 'LLM_ERROR';
+      this.logger.warn(
+        `[${zohoMessageId}] Η κλήση στο LLM απέτυχε (${describe(error)}) — NEEDS_REVIEW/${reason}.`,
+      );
+      return needsReview(reason, describe(error));
+    }
+
+    const outcome: CallOutcome = {
+      rawResponse: asString(completion?.raw),
+      parsedResult: null,
+      model: asString(completion?.model),
+      inputTokens: asNumber(completion?.usage?.promptTokens),
+      outputTokens: asNumber(completion?.usage?.completionTokens),
+      latencyMs: asNumber(completion?.latencyMs, Date.now() - startedAt),
+    };
+
+    const parsed = parseClassification(outcome.rawResponse);
+
+    if (!parsed.ok) {
+      // Απόφαση: schema-miss / άκυρο JSON **μετράει** ως αποτυχία για το
+      // breaker. Μοντέλο που παράγει σταθερά άκυρο JSON είναι εξίσου
+      // άχρηστο με μοντέλο που δεν απαντά, και κάθε τέτοια κλήση χρεώνεται
+      // κανονικά. Ο μετρητής μηδενίζεται με την πρώτη έγκυρη απάντηση.
+      this.breaker.recordFailure();
+      await this.writeAudit(zohoMessageId, redactedText, outcome);
+      this.logger.warn(
+        `[${zohoMessageId}] Η απάντηση του LLM δεν πέρασε το schema (${parsed.detail}) — NEEDS_REVIEW.`,
+      );
+      return needsReview('LLM_INVALID_OUTPUT', parsed.detail);
+    }
+
+    // Έγκυρη απάντηση: το κύκλωμα είναι υγιές, ανεξάρτητα από το τι λέει η
+    // ταξινόμηση. Χαμηλό confidence είναι σωστή δουλειά του μοντέλου.
+    this.breaker.recordSuccess();
+    outcome.parsedResult = parsed.value;
+    await this.writeAudit(zohoMessageId, redactedText, outcome);
+
+    return this.decide(zohoMessageId, parsed.value, outcome);
+  }
+
+  private decide(
+    zohoMessageId: string,
+    classification: ClassificationResult,
+    outcome: CallOutcome,
+  ): Decision {
+    const threshold = classification.isSupportRequest
+      ? this.readThreshold(() => this.config.llmSupportConfidenceThreshold)
+      : this.readThreshold(() => this.config.llmNotSupportConfidenceThreshold);
+
+    // Άκυρο/άγνωστο κατώφλι → η σύγκριση αποτυγχάνει και η απόφαση πέφτει σε
+    // NEEDS_REVIEW. Καμία σταθερή τιμή δεν μπαίνει στη θέση του env var.
+    const confident =
+      threshold !== null && classification.confidence >= threshold;
+
+    const decision: Decision = !confident
+      ? needsReview('LOW_CONFIDENCE', `confidence=${classification.confidence}`)
+      : classification.isSupportRequest
+        ? { kind: 'CREATE_TICKET', classification }
+        : { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+
+    this.logger.log(
+      `[${zohoMessageId}] LLM → ${decision.kind} ` +
+        `(isSupportRequest=${classification.isSupportRequest}, ` +
+        `confidence=${classification.confidence}, tokens=${outcome.inputTokens}/${outcome.outputTokens}, ` +
+        `latencyMs=${outcome.latencyMs})`,
+    );
+
+    return decision;
+  }
+
+  /** `null` σημαίνει «δεν υπάρχει αξιοποιήσιμο κατώφλι». */
+  private readThreshold(read: () => number | undefined): number | null {
+    try {
+      const value = read();
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Το audit δεν μπλοκάρει ποτέ την απόφαση: αποτυχία εγγραφής είναι
+   * `error` στο log και τίποτε άλλο.
+   */
+  private async writeAudit(
+    zohoMessageId: string,
+    redactedInput: string,
+    outcome: CallOutcome,
+  ): Promise<void> {
+    const record: AuditRecord = {
+      zohoMessageId,
+      redactedInput,
+      rawResponse: outcome.rawResponse,
+      parsedResult: outcome.parsedResult,
+      model: outcome.model,
+      inputTokens: outcome.inputTokens,
+      outputTokens: outcome.outputTokens,
+      latencyMs: outcome.latencyMs,
+      promptVersion: PROMPT_VERSION,
+    };
+
+    // Μόνο όταν υπήρξε πραγματική κλήση: με τον breaker ανοιχτό το `model`
+    // είναι κενό και μια εγγραφή με μηδενικά θα αλλοίωνε το histogram.
+    if (outcome.model !== '') {
+      this.metrics.recordLlm(
+        outcome.model,
+        outcome.latencyMs,
+        outcome.inputTokens,
+        outcome.outputTokens,
+      );
+    }
+
+    try {
+      await this.auditRepository.append(record);
+    } catch (error) {
+      this.logger.error(
+        `[${zohoMessageId}] Η εγγραφή στο classification_audit απέτυχε (${describe(error)}) — ` +
+          'η απόφαση προχωρά κανονικά.',
+      );
+    }
+  }
+
+  private messageId(ctx: PipelineContext | undefined | null): string {
+    return typeof ctx?.zohoMessageId === 'string'
+      ? ctx.zohoMessageId
+      : 'unknown';
+  }
+}
+
+function needsReview(reason: NeedsReviewReason, detail?: string): Decision {
+  return detail === undefined
+    ? { kind: 'NEEDS_REVIEW', reason }
+    : { kind: 'NEEDS_REVIEW', reason, detail };
+}
+
+type ParseResult =
+  { ok: true; value: ClassificationResult } | { ok: false; detail: string };
+
+/**
+ * Το `detail` κρατά μόνο κωδικούς και ονόματα πεδίων — ποτέ τιμές από την
+ * απάντηση, που μπορεί να περιέχουν περιεχόμενο του email.
+ */
+function parseClassification(raw: string): ParseResult {
+  let json: unknown;
+
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return { ok: false, detail: 'invalid_json' };
+  }
+
+  const result = ClassificationSchema.safeParse(json);
+
+  if (!result.success) {
+    const fields = result.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}:${issue.code}`)
+      .slice(0, 5)
+      .join(',');
+    return { ok: false, detail: `schema_miss ${fields}` };
+  }
+
+  return { ok: true, value: result.data };
+}
+
+/** Timeout → `LLM_UNAVAILABLE` (D10)· κάθε άλλο σφάλμα → `LLM_ERROR`. */
+function isTimeout(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  const code = (error as { code?: unknown } | null)?.code;
+  const candidates = [name, code].filter(
+    (value): value is string => typeof value === 'string',
+  );
+
+  return candidates.some(
+    (value) =>
+      value.toLowerCase().includes('timeout') ||
+      value === 'AbortError' ||
+      value === 'ETIMEDOUT',
+  );
+}
+
+/** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά περιεχόμενο απάντησης. */
+function describe(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+
+  if (typeof status === 'number') {
+    return `HTTP ${status}`;
+  }
+
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : 'unknown_error';
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}

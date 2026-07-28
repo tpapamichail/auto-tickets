@@ -1,6 +1,6 @@
 # T10 — Zoho Desk client
 
-    Status: todo
+    Status: done
     Phase: 2
     depends_on: T08
     blocks: T21

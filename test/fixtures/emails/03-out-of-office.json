@@ -1,0 +1,16 @@
+{
+  "name": "03 — out-of-office με Auto-Submitted: auto-replied → SKIP",
+  "headers": "From: Νίκος Δήμου <nikos@pelatis.example>\r\nTo: support@example.com\r\nSubject: Αυτόματη απάντηση: Δεν ανοίγει το panel\r\nAuto-Submitted: auto-replied\r\nX-Auto-Response-Suppress: All\r\nMessage-ID: <fixture-03@pelatis.example>\r\n\r\nσώμα",
+  "from": "nikos@pelatis.example",
+  "subject": "Αυτόματη απάντηση: Δεν ανοίγει το panel",
+  "bodyText": "Σας ευχαριστούμε για το μήνυμά σας.\n\nΒρίσκομαι σε άδεια έως τις 15 Αυγούστου και θα απαντήσω με την επιστροφή μου.\nΓια επείγοντα, απευθυνθείτε στη γραμματεία.",
+  "expected": {
+    "outcome": {
+      "kind": "SKIP",
+      "reason": "AUTO_SUBMITTED",
+      "detail": "auto-submitted"
+    },
+    "normalized": { "contains": ["Βρίσκομαι σε άδεια"] },
+    "redaction": { "hitTypes": [] }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "19 — ΑΦΜ με ετικέτα → null + redaction hit afm, η ετικέτα μένει ορατή",
+  "headers": "From: Λογιστήριο Πελάτη <logistirio@pelatis.example>\r\nTo: support@example.com\r\nSubject: Στοιχεία τιμολόγησης\r\nMessage-ID: <fixture-19@pelatis.example>\r\n\r\nσώμα",
+  "from": "logistirio@pelatis.example",
+  "subject": "Στοιχεία τιμολόγησης",
+  "bodyText": "Καλησπέρα,\n\nσας στέλνω τα στοιχεία τιμολόγησης για την ετήσια συνδρομή.\n\nΕπωνυμία: Πελάτης ΑΕ\nΑΦΜ: 998877665\nΔΟΥ: Α' Αθηνών\n\nΠαρακαλώ εκδώστε το τιμολόγιο στα παραπάνω στοιχεία.",
+  "expected": {
+    "outcome": null,
+    "redaction": {
+      "hitTypes": ["afm"],
+      "textNotContains": ["998877665"],
+      "textContains": ["ΑΦΜ: [REDACTED]", "Επωνυμία: Πελάτης ΑΕ"]
+    }
+  }
+}

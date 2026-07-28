@@ -1,0 +1,15 @@
+{
+  "name": "11 — ελληνικό marketing/spam χωρίς header λίστας → null (κρίνει το LLM)",
+  "headers": "From: Προσφορές <prosfores@mikrideal.example>\r\nTo: support@example.com\r\nSubject: ΜΟΝΟ ΣΗΜΕΡΑ -70% σε όλα τα πακέτα!!!\r\nMessage-ID: <fixture-11@mikrideal.example>\r\n\r\nσώμα",
+  "from": "prosfores@mikrideal.example",
+  "subject": "ΜΟΝΟ ΣΗΜΕΡΑ -70% σε όλα τα πακέτα!!!",
+  "bodyHtml": "<div><b>ΜΟΝΟ ΣΗΜΕΡΑ</b> έκπτωση 70% σε όλα τα πακέτα φιλοξενίας!</div><div>Μη χάσετε την ευκαιρία — η προσφορά λήγει τα μεσάνυχτα.</div><div>Κάντε κλικ <a href=\"http://mikrideal.example/offer\">εδώ</a>.</div>",
+  "expected": {
+    "outcome": null,
+    "normalized": {
+      "contains": ["έκπτωση 70%", "εδώ"],
+      "notContains": ["<a href", "<b>"]
+    },
+    "redaction": { "hitTypes": [] }
+  }
+}

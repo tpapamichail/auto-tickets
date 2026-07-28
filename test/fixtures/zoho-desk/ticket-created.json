@@ -1,0 +1,10 @@
+{
+  "id": "1320663000009876543",
+  "ticketNumber": "1042",
+  "subject": "Πρόβλημα σύνδεσης email",
+  "status": "Ανοιχτό",
+  "priority": "High",
+  "departmentId": "1320663000000006907",
+  "contactId": "1320663000004551001",
+  "tags": ["email", "urgent"]
+}

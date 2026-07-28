@@ -1,6 +1,6 @@
 # T11 — Queue module (BullMQ)
 
-    Status: todo
+    Status: done
     Phase: 3
     depends_on: T02
     blocks: T12, T13, T14, T15, T24

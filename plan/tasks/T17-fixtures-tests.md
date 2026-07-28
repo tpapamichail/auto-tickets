@@ -1,6 +1,6 @@
 # T17 — Email fixtures & tests (≥15)
 
-    Status: todo
+    Status: done
     Phase: 4
     depends_on: T03, T04, T16
     blocks: —

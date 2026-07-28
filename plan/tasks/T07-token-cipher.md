@@ -1,6 +1,6 @@
 # T07 — Token cipher (AES-256-GCM)
 
-    Status: todo
+    Status: done
     Phase: 2
     depends_on: T02
     blocks: T08

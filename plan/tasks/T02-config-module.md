@@ -1,6 +1,6 @@
 # T02 — Env schema (zod) & config module
 
-    Status: todo
+    Status: done
     Phase: 1
     depends_on: T01
     blocks: T07, T08, T11, T16, T18, T21, T23, T24

@@ -1,6 +1,6 @@
 # T09 — Zoho Mail client
 
-    Status: todo
+    Status: done
     Phase: 2
     depends_on: T08
     blocks: T13, T21

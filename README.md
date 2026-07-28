@@ -1,98 +1,537 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# auto-sales — Zoho Mail → Zoho Desk AI Triage
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Το service σαρώνει τα εισερχόμενα ενός λογαριασμού **Zoho Mail**, κανονικοποιεί
+και αποχαρακτηρίζει (redact) το περιεχόμενο κάθε email, το περνά από έναν
+αρνητικό rule engine και —αν επιβιώσει— από ένα **LLM μέσω OpenRouter**.
+Ανάλογα με την κρίση, δημιουργεί ticket στο **Zoho Desk**, το προσαρτά σε
+υπάρχον ticket του ίδιου thread, το στέλνει για ανθρώπινη ματιά, ή το
+απορρίπτει ως θόρυβο. Καμία ενέργεια δεν είναι σιωπηλή: κάθε μήνυμα καταλήγει
+με ρητό status στη Mongo.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Η ασυμμετρία κόστους — γιατί «σε αμφιβολία, `NEEDS_REVIEW`»
 
-## Description
+Τα δύο λάθη που μπορεί να κάνει το σύστημα **δεν κοστίζουν το ίδιο**:
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+| Λάθος | Τι σημαίνει | Κόστος |
+|---|---|---|
+| **False negative** — χαμένο αίτημα | Πραγματικό αίτημα πελάτη απορρίφθηκε σιωπηλά | Χαμένος πελάτης. Κανείς δεν το μαθαίνει ποτέ. |
+| **False positive** — περιττό ticket | Θόρυβος έγινε ticket ή πήγε για review | Λίγα δευτερόλεπτα ενός agent. |
 
-## Project setup
+Η ασυμμετρία είναι τάξεων μεγέθους, και ολόκληρη η σχεδίαση την ακολουθεί:
 
-```bash
-$ pnpm install
+- Κάθε αμφιβολία, σφάλμα, timeout, schema-miss ή ανοιχτό circuit breaker
+  καταλήγει σε **`NEEDS_REVIEW`**, ποτέ σε σιωπηλή απόρριψη.
+- Ο rule engine είναι **καθαρά αρνητικός** (D5): μόνο απορρίπτει θόρυβο και
+  ταιριάζει threads. **Κανένα ticket δεν δημιουργείται χωρίς κρίση LLM.**
+  Το τίμημα —το LLM γίνεται single point of failure— καλύπτεται από circuit
+  breaker που οδηγεί σε `NEEDS_REVIEW`, όχι σε απόρριψη.
+- Το claim γίνεται **πριν** το enqueue, και ένας reaper ξανα-ενθέτει ό,τι
+  έμεινε κολλημένο (D9).
+- Το `finalize` γράφει **πρώτα** στη Mongo και **μετά** μετακινεί το email.
+  Η Mongo είναι η πηγή αλήθειας, όχι ο φάκελος· αποτυχία μετακίνησης δεν
+  αλλάζει ποτέ το status.
+- Τα failed jobs του BullMQ **δεν διαγράφονται ποτέ** (`removeOnFail: false`).
+
+## Ροή της pipeline
+
+```mermaid
+flowchart TD
+  POLL["Poller (κάθε POLL_INTERVAL_SECONDS)<br/>messages/view + watermark με overlap"]
+  CLAIM{"claim: insertOne status CLAIMED<br/>unique index στο zohoMessageId"}
+  DUP["ήδη γνωστό — τέλος"]
+  QUEUE["BullMQ 'triage'<br/>jobId = zohoMessageId"]
+  REAP["Claim reaper (κάθε 5')<br/>ξανα-ενθέτει stale CLAIMED"]
+  WORK["Worker — QUEUE_CONCURRENCY"]
+  FETCH["fetchContent<br/>/content + /originalmessage για headers"]
+  NORM["normalize<br/>html to text, quotes, signature, MAX_CONTENT_CHARS"]
+  RED["redact<br/>κωδικοί, IBAN, κάρτες, ΑΦΜ"]
+  RULE{"rule engine"}
+  LLM{"LLM classifier<br/>OpenRouter, json_schema strict"}
+  SKIP["SKIP"]
+  APP["APPEND_TO_TICKET"]
+  CT["CREATE_TICKET"]
+  NR["NEEDS_REVIEW"]
+  ACT["act stage<br/>ΤΟ ΜΟΝΑΔΙΚΟ σημείο ελέγχου του SHADOW_MODE"]
+  FIN["finalize<br/>1. Mongo status  2. μετακίνηση φακέλου"]
+
+  POLL --> CLAIM
+  CLAIM -->|duplicate key| DUP
+  CLAIM -->|νέο| QUEUE
+  REAP -.-> QUEUE
+  QUEUE --> WORK --> FETCH --> NORM --> RED --> RULE
+  RULE -->|"κανόνας 1 auto-submitted<br/>κανόνας 2 drop sender<br/>κανόνας 4 blocked domain"| SKIP
+  RULE -->|"κανόνας 3: thread στο thread_ticket_map"| APP
+  RULE -->|"κανένας κανόνας δεν ταίριαξε"| LLM
+  LLM -->|"isSupportRequest και confidence πάνω από το threshold"| CT
+  LLM -->|"isSupportRequest false με confidence πάνω από το threshold"| SKIP
+  LLM -->|"χαμηλό confidence, timeout, schema-miss,<br/>ανοιχτό circuit breaker"| NR
+  SKIP --> ACT
+  APP --> ACT
+  CT --> ACT
+  NR --> ACT
+  ACT --> FIN
 ```
 
-## Compile and run the project
+Μετά το `finalize`: `NEEDS_REVIEW` → φάκελος **Review**, `SKIP` → φάκελος
+**Processed**, ό,τι έγινε ticket **μένει στο inbox** (υπάρχει ήδη αντίγραφο
+στο Desk).
+
+## Προαπαιτούμενα
+
+| Εργαλείο | Έκδοση | Σχόλιο |
+|---|---|---|
+| Node.js | **22.x** (δοκιμασμένο σε 22.17.1) | χρειάζεται native `fetch` και `AbortSignal.timeout` |
+| pnpm | **10.x** (δοκιμασμένο σε 10.16.0) | |
+| MongoDB | 8.x | χωρίς auth τοπικά, στο `27017` |
+| Redis | 7.x | στο **`6380`** τοπικά (δες παρακάτω), `maxmemory-policy noeviction` |
+| Λογαριασμός Zoho | — | ένας Self Client με πρόσβαση σε Mail + Desk |
+| Λογαριασμός OpenRouter | — | API key και μοντέλο με `structured_outputs` |
+
+Το `docker-compose.yml` σηκώνει Mongo και Redis τοπικά, **μόνο σε loopback**.
+Το Redis ακούει στο **6380** και όχι στο κλασικό 6379 (η θύρα ήταν πιασμένη
+από άλλο container στο μηχάνημα ανάπτυξης) — γι' αυτό το `REDIS_PORT` έχει
+default `6380` και στο env schema.
+
+> Το `docker-compose.yml` υπάρχει **μόνο** για τις τοπικές εξαρτήσεις.
+> Deployment σε Docker/K8s είναι ρητά non-goal — δες
+> [`docs/RUNBOOK.md`](docs/RUNBOOK.md#τι-δεν-κάνει-το-service).
+
+## Setup βήμα-βήμα
+
+### 1. Εξαρτήσεις και αρχείο env
 
 ```bash
-# development
-$ pnpm run start
-
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
+pnpm install
+cp .env.example .env
 ```
 
-## Run tests
+### 2. Τοπικά Mongo και Redis
+
+Το `docker-compose.yml` απαιτεί το `REDIS_PASSWORD` να είναι **συμπληρωμένο**
+στο `.env` (αλλιώς αρνείται να ξεκινήσει):
 
 ```bash
-# unit tests
-$ pnpm run test
+# βάλε τιμή στο REDIS_PASSWORD του .env, π.χ.
+openssl rand -hex 16
 
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
+docker compose up -d
+docker compose ps        # και τα δύο πρέπει να είναι "healthy"
 ```
 
-## Deployment
+### 3. Κλειδί κρυπτογράφησης
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Τα access tokens του Zoho αποθηκεύονται στη Mongo κρυπτογραφημένα (AES-256-GCM):
 
 ```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
+openssl rand -hex 32     # → TOKEN_ENCRYPTION_KEY (ακριβώς 64 hex χαρακτήρες)
+openssl rand -hex 24     # → ADMIN_BEARER_TOKEN (ελάχιστο 16 χαρακτήρες)
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+### 4. Zoho OAuth — **ένας** Self Client, **δύο** refresh tokens
 
-## Resources
+Το Zoho επιτρέπει **έναν** Self Client ανά λογαριασμό, άρα **ένα** ζεύγος
+`client_id` / `client_secret`. Από τον ίδιο client κάνεις **δύο ξεχωριστά
+*Generate Code***, ένα ανά service — mixed-service scopes σε ένα code είναι
+προβληματικά στο Zoho, και ο διαχωρισμός επιτρέπει ανάκληση του ενός χωρίς
+να πέσει το άλλο (D2).
 
-Check out a few resources that may come in handy when working with NestJS:
+1. Στο [Zoho API Console](https://api-console.zoho.com/) → **Self Client** →
+   πάρε `Client ID` και `Client Secret` → γράψ' τα στο `.env`
+   (`ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`).
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+2. **Generate Code #1 — Mail.** Scope:
 
-## Support
+   ```
+   ZohoMail.accounts.READ,ZohoMail.folders.READ,ZohoMail.folders.CREATE,ZohoMail.messages.READ,ZohoMail.messages.UPDATE
+   ```
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+   > Το `folders.CREATE` χρειάζεται **μόνο** για το βήμα 6
+   > (`--create-folders`). Το ίδιο το app δεν δημιουργεί ποτέ φακέλους (D15).
 
-## Stay in touch
+3. **Generate Code #2 — Desk.** Scope:
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+   ```
+   Desk.basic.READ,Desk.search.READ,Desk.tickets.READ,Desk.tickets.CREATE,Desk.tickets.UPDATE,Desk.contacts.READ,Desk.contacts.CREATE
+   ```
 
-## License
+4. **Παγίδα:** το *Generate Code* δίνει **authorization code**, όχι refresh
+   token. Έχουν την ίδια μορφή (`1000.xxx.yyy`), αλλά το code είναι **μιας
+   χρήσης** και λήγει σε λίγα λεπτά. Αν μπει αυτούσιο στο `.env`, κάθε refresh
+   αποτυγχάνει με `invalid_code`. Ανταλλαγή, αμέσως μετά το Generate:
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+   ```bash
+   pnpm zoho:discover --exchange-code <code> --service MAIL
+   pnpm zoho:discover --exchange-code <code> --service DESK
+   ```
+
+   Τα δύο refresh tokens πάνε στα `ZOHO_MAIL_REFRESH_TOKEN` και
+   `ZOHO_DESK_REFRESH_TOKEN`. Ο refresh token του Zoho **δεν λήγει και δεν
+   κάνει rotation** — μένει στο env, δεν αποθηκεύεται ποτέ στη Mongo.
+
+### 5. Ανακάλυψη IDs
+
+```bash
+pnpm zoho:discover
+```
+
+Το script τυπώνει έτοιμες γραμμές `.env` για `ZOHO_MAIL_ACCOUNT_ID`,
+`ZOHO_MAIL_INBOX_FOLDER_ID`, `ZOHO_DESK_ORG_ID`,
+`ZOHO_DESK_DEFAULT_DEPARTMENT_ID`, και γράφει snapshot στο `.zoho-discovery/`.
+Δεν τυπώνει και δεν αποθηκεύει ποτέ tokens.
+
+Χρήσιμα flags:
+
+```bash
+pnpm zoho:discover --folder support        # ψάχνει μέσα στους ~227 φακέλους
+pnpm zoho:discover --org <orgId>           # συγκεκριμένο Desk organization
+pnpm zoho:discover --env-file .env.production
+node scripts/zoho-discover.mjs --diff <παλιό.json> <νέο.json>
+```
+
+### 6. Δημιουργία των φακέλων εργασίας
+
+Ο λογαριασμός δεν έχει `Review`/`Processed`. Τους δημιουργεί **το script**,
+idempotent (D15):
+
+```bash
+pnpm zoho:discover --create-folders
+```
+
+Μετά, βάλε τα `folderId` που τυπώθηκαν στα `ZOHO_MAIL_REVIEW_FOLDER_ID` και
+`ZOHO_MAIL_PROCESSED_FOLDER_ID`.
+
+### 7. OpenRouter
+
+Το `OPENROUTER_MODEL` **πρέπει** να είναι μοντέλο που δηλώνει
+`structured_outputs` στα `supported_parameters` του OpenRouter. Αλλιώς
+αγνοεί σιωπηλά το `response_format`, το zod validation αποτυγχάνει και **κάθε**
+email καταλήγει σε `NEEDS_REVIEW` (D10). Ο boot check το πιάνει και ρίχνει την
+εφαρμογή — σκόπιμα.
+
+Έλεγχος ποια μοντέλα το υποστηρίζουν:
+
+```bash
+curl -s https://openrouter.ai/api/v1/models \
+  | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")).data;
+      console.log(d.filter(m=>(m.supported_parameters||[]).includes("structured_outputs"))
+                   .map(m=>m.id).join("\n"))'
+```
+
+Δωρεάν μοντέλα που το υποστήριζαν στις **2026-07-28** (επαληθευμένο με την
+παραπάνω εντολή):
+
+```
+google/gemma-4-26b-a4b-it:free
+nvidia/nemotron-3-super-120b-a12b:free
+nvidia/nemotron-nano-9b-v2:free
+openai/gpt-oss-20b:free
+```
+
+### 8. Build και τρέξιμο
+
+```bash
+pnpm build
+pnpm start:prod                       # ή: node dist/main
+```
+
+Για **τοπικό** τρέξιμο χωρίς να χτυπηθεί το πραγματικό Zoho Mail:
+
+```bash
+POLLER_ENABLED=false node dist/main
+```
+
+Χωρίς αυτό, και μόνο το boot ξεκινά κύκλο polling προς το πραγματικό API.
+Ο worker, ο claim reaper και όλα τα endpoints δουλεύουν κανονικά.
+
+### 9. Επαλήθευση
+
+```bash
+export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' .env | cut -d= -f2-)"
+
+curl -s http://localhost:3000/health          # 200 + mongodb/redis up
+curl -s http://localhost:3000/health/ready    # + triage_worker up
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:3000/metrics
+```
+
+Το `/metrics` επιστρέφει **7 μετρικές** (16 γραμμές `triage_*` μαζί με τα
+buckets/labels των histograms):
+
+```
+triage_messages_total          counter  labels: decision, decision_path, shadow_mode
+triage_llm_latency_ms          histogram labels: model
+triage_llm_tokens_total        counter  labels: model, kind (input|output)
+triage_queue_depth             gauge
+triage_failures_total          counter  labels: stage
+triage_circuit_breaker_open    gauge    (1 = ανοιχτό)
+triage_poll_cycle_ms           histogram
+```
+
+## Τι λείπει πριν το **πρώτο πραγματικό** τρέξιμο
+
+Ο κώδικας είναι ολοκληρωμένος (768 unit tests, 38 e2e, όλα πράσινα). Τα
+παρακάτω είναι **λειτουργικά** κενά που πρέπει να κλείσουν πριν βγει από το
+shadow mode:
+
+1. **Οι φάκελοι `Review` / `Processed` δεν υπάρχουν ακόμη** στον λογαριασμό.
+   Δημιουργούνται μόνο με `pnpm zoho:discover --create-folders` (D15) — το app
+   δεν δημιουργεί ποτέ φακέλους. Χωρίς τα `ZOHO_MAIL_REVIEW_FOLDER_ID` /
+   `ZOHO_MAIL_PROCESSED_FOLDER_ID` το boot αποτυγχάνει.
+2. **Χτίζουμε στο demo Desk org `919565358`** (`pointergr1774953979901`). Το
+   production org `660405058` (`Pointer`) **δεν είναι προσβάσιμο** με το τρέχον
+   token — επιστρέφει 403 (D14). Η μετάβαση γίνεται με νέο refresh token που
+   έχει πρόσβαση στο production, `pnpm zoho:discover --env-file .env.production`,
+   και `--diff` των δύο snapshots για να φανεί τι άλλαξε. Κανένα ID δεν είναι
+   hardcoded.
+3. **Τα σχήματα απάντησης του Zoho Mail API δεν έχουν επιβεβαιωθεί από
+   πραγματική κλήση.** Μόνο το `/folders` έχει δοκιμαστεί ζωντανά· τα
+   `messages/view`, `/content`, `/originalmessage` και `updatemessage` είναι
+   υλοποιημένα από την τεκμηρίωση και καλυμμένα με mocked tests. Είναι το
+   μεγαλύτερο γνωστό ρίσκο του πρώτου deploy: πρώτο τρέξιμο **πάντα** με
+   `SHADOW_MODE=true` και έλεγχο του shadow report.
+4. **Ο boot check των folder IDs δεν υπάρχει στον κώδικα.** Το
+   `ARCHITECTURE.md` και το D15 τον περιγράφουν («το app επικυρώνει στο boot
+   ότι τα `ZOHO_MAIL_*_FOLDER_ID` υπάρχουν»), αλλά το
+   `ZohoMailClient.listFolders()` δεν καλείται από κανένα boot hook. Το env
+   schema επικυρώνει μόνο ότι οι μεταβλητές **δεν είναι κενές**, όχι ότι τα IDs
+   αντιστοιχούν σε υπαρκτούς φακέλους. Λάθος folderId θα φανεί ως αποτυχία
+   μετακίνησης στο `finalize` (warning, το status μένει σωστό).
+
+## Shadow mode
+
+Το `SHADOW_MODE=true` (**default**) είναι ο τρόπος να μετρήσεις τι *θα* έκανε
+το σύστημα χωρίς να αγγίξει τίποτα έξω. Ο έλεγχος γίνεται σε **ένα** σημείο —
+το `act` stage — και καλύπτει και τη δημιουργία ticket, και το σχόλιο, και την
+εγγραφή στο `thread_ticket_map`, και τη μετακίνηση του email. Η pipeline τρέχει
+ολόκληρη κανονικά: το LLM καλείται, το `classification_audit` γεμίζει, το
+`processed_messages` παίρνει status με `shadowMode: true`.
+
+### Διάβασμα του report
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'http://localhost:3000/admin/shadow-report' | jq
+```
+
+Χωρίς `from`/`to` καλύπτει τις **τελευταίες 24 ώρες**. Και οι δύο δέχονται
+ISO ημερομηνίες:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'http://localhost:3000/admin/shadow-report?from=2026-07-20T00:00:00Z&to=2026-07-27T00:00:00Z' | jq
+```
+
+Το σχήμα της απάντησης:
+
+```jsonc
+{
+  "range": { "from": "…", "to": "…" },
+  "totals": {                    // απόφαση, όχι status
+    "CREATE_TICKET": 0,          // ← ό,τι ΘΑ γινόταν ticket
+    "APPEND_TO_TICKET": 0,
+    "NEEDS_REVIEW": 0,
+    "SKIP": 0,
+    "FAILED": 0,
+    "OTHER": 0                   // CLAIMED/CLASSIFIED — ενδιάμεσες καταστάσεις
+  },
+  "byDecisionPath": {
+    "RULE": 0,                   // έκοψε κανόνας
+    "THREAD_MATCH": 0,           // βρέθηκε υπάρχον thread
+    "LLM": 0,                    // έκρινε το μοντέλο (και το LOW_CONFIDENCE εδώ)
+    "FALLBACK": 0                // το LLM ΔΕΝ δούλεψε
+  },
+  "confidenceDistribution": [ { "bucket": "0.0-0.1", "count": 0 }, /* … 10 buckets */ ],
+  "lowestConfidence": [          // τα 20 χαμηλότερα, για χειροκίνητο δειγματοληπτικό έλεγχο
+    { "zohoMessageId": "…", "subject": "…", "confidence": 0.42, "decision": "NEEDS_REVIEW" }
+  ]
+}
+```
+
+Πώς διαβάζεται:
+
+- **`byDecisionPath.FALLBACK` υψηλό** → το LLM δεν δουλεύει, δεν διστάζει.
+  Δες σενάριο 4 του runbook.
+- **`totals.OTHER` μη μηδενικό** → υπάρχουν μηνύματα κολλημένα σε `CLAIMED`.
+  Σενάριο 7.
+- **`confidenceDistribution` συγκεντρωμένο κάτω από τα thresholds** → είτε το
+  μοντέλο είναι πολύ αδύναμο, είτε τα thresholds πολύ ψηλά.
+- **`lowestConfidence`** → η λίστα που διαβάζεις με το μάτι πριν κλείσεις το
+  shadow mode. Αν οι χειρότερες αποφάσεις είναι σωστές, το σύστημα είναι έτοιμο.
+
+Το κλείσιμο του shadow mode και το rollback: σενάριο 8 του runbook.
+
+## Πίνακας μεταβλητών περιβάλλοντος
+
+Πηγή αλήθειας: [`.env.example`](.env.example) (ονόματα) και
+[`src/config/env.schema.ts`](src/config/env.schema.ts) (defaults, validation).
+**50 μεταβλητές, όλες παρακάτω.** Το app κάνει crash στο boot αν λείπει
+οποιαδήποτε υποχρεωτική — και το μήνυμα απαριθμεί **όλα** τα λάθη μαζί, όχι
+μόνο το πρώτο.
+
+### App
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `NODE_ENV` | `development` \| `test` \| `production`. Σε production τα logs είναι σκέτο JSON, αλλιώς περνούν από `pino-pretty`. | `development` | — |
+| `PORT` | Θύρα του HTTP server (health, metrics, admin). | `3000` | — |
+| `LOG_LEVEL` | pino level: `trace` \| `debug` \| `info` \| `warn` \| `error` \| `fatal` \| `silent`. | `info` | — |
+
+### MongoDB
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `MONGO_URI` | Connection string. Η Mongo είναι **η πηγή αλήθειας** του συστήματος. | — | **ναι** |
+
+### Redis
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `REDIS_HOST` | Host του Redis (ουρά BullMQ, watermark, poller lock). | `localhost` | — |
+| `REDIS_PORT` | Θύρα. **6380, όχι 6379** — δες `docker-compose.yml`. | `6380` | — |
+| `REDIS_PASSWORD` | Κωδικός. Κενό = χωρίς auth. **Το `docker-compose.yml` το απαιτεί μη κενό** για να σηκωθεί. | `''` | — |
+| `REDIS_TLS` | `true` \| `false`. Ενεργοποιεί TLS στο ioredis connection. | `false` | — |
+
+### Zoho — base URLs και timeout
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `ZOHO_ACCOUNTS_BASE_URL` | Endpoint OAuth. Region `.com` (D1) — ποτέ hardcoded. | `https://accounts.zoho.com` | — |
+| `ZOHO_MAIL_BASE_URL` | Base URL του Mail API. | `https://mail.zoho.com` | — |
+| `ZOHO_DESK_BASE_URL` | Base URL του Desk API. | `https://desk.zoho.com` | — |
+| `ZOHO_HTTP_TIMEOUT_MS` | Όριο ανά HTTP κλήση προς Zoho. Χωρίς αυτό, ένα κρεμασμένο refresh κλειδώνει το mutex του service επ' αόριστον. | `15000` | — |
+
+### Zoho OAuth (secrets)
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `ZOHO_CLIENT_ID` | Client ID του **ενός** Self Client (D2). | — | **ναι** |
+| `ZOHO_CLIENT_SECRET` | Client secret του ίδιου Self Client. | — | **ναι** |
+| `ZOHO_MAIL_REFRESH_TOKEN` | Refresh token από το *Generate Code* με τα **Mail** scopes. Δεν λήγει, δεν κάνει rotation. | — | **ναι** |
+| `ZOHO_DESK_REFRESH_TOKEN` | Refresh token από το *Generate Code* με τα **Desk** scopes. | — | **ναι** |
+
+### Zoho Mail — IDs
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `ZOHO_MAIL_ACCOUNT_ID` | Ο λογαριασμός που σαρώνεται. `pnpm zoho:discover`. | — | **ναι** |
+| `ZOHO_MAIL_INBOX_FOLDER_ID` | Ο φάκελος που σαρώνει ο poller. | — | **ναι** |
+| `ZOHO_MAIL_REVIEW_FOLDER_ID` | Προορισμός των `NEEDS_REVIEW`. Δημιουργείται με `--create-folders` (D15). | — | **ναι** |
+| `ZOHO_MAIL_PROCESSED_FOLDER_ID` | Προορισμός των `SKIP`. Ίδια διαδικασία. | — | **ναι** |
+
+### Zoho Desk — IDs
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `ZOHO_DESK_ORG_ID` | Το organization· μπαίνει ως header σε **κάθε** κλήση Desk. Σήμερα το demo org (D14). | — | **ναι** |
+| `ZOHO_DESK_DEFAULT_DEPARTMENT_ID` | Το department κάθε νέου ticket. Δεν το επιλέγει το LLM (D3): με ένα μόνο department, ένα enum μιας τιμής είναι θόρυβος. | — | **ναι** |
+
+### Κρυπτογράφηση
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `TOKEN_ENCRYPTION_KEY` | AES-256-GCM κλειδί για τα access tokens at rest. **Ακριβώς 64 hex χαρακτήρες** (`openssl rand -hex 32`). | — | **ναι** |
+
+### OpenRouter
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `OPENROUTER_API_KEY` | API key. | — | **ναι** |
+| `OPENROUTER_BASE_URL` | Base URL (OpenAI-compatible· χρησιμοποιείται το `openai` SDK, D10). | `https://openrouter.ai/api/v1` | — |
+| `OPENROUTER_MODEL` | Ακριβές slug. **Πρέπει** να έχει `structured_outputs`. | — | **ναι** |
+| `OPENROUTER_APP_URL` | Attribution header· φαίνεται στο dashboard του OpenRouter. Πρέπει να είναι έγκυρο URL αν δοθεί. | — (προαιρετικό) | — |
+| `OPENROUTER_APP_TITLE` | Attribution header. | `zoho-triage` | — |
+| `OPENROUTER_TIMEOUT_MS` | Όριο ανά κλήση ταξινόμησης. Ορίζει και το τελευταίο bucket του `triage_llm_latency_ms`. | `30000` | — |
+| `OPENROUTER_MAX_RETRIES` | Επαναλήψεις μιας κλήσης πριν θεωρηθεί αποτυχία (μετρά στο circuit breaker). `0` = καμία. | `2` | — |
+| `OPENROUTER_VERIFY_MODEL_ON_BOOT` | `true` → boot check ότι το μοντέλο έχει `structured_outputs`· crash αν όχι. **Μην το κλείσεις** χωρίς πολύ καλό λόγο. | `true` | — |
+| `OPENROUTER_ENABLE_PROMPT_CACHE` | Ρητό `cache_control` στο system prompt. Δουλεύει μόνο σε μοντέλα που το υποστηρίζουν. | `false` | — |
+
+### Κατώφλια ταξινόμησης
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `LLM_SUPPORT_CONFIDENCE_THRESHOLD` | Ελάχιστο confidence για να γίνει ticket ένα `isSupportRequest: true`. Κάτω από αυτό → `NEEDS_REVIEW`. Εύρος `0..1`. | `0.75` | — |
+| `LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD` | Ελάχιστο confidence για να απορριφθεί ένα `isSupportRequest: false`. **Ψηλότερο επίτηδες**: η απόρριψη είναι το ακριβό λάθος. | `0.85` | — |
+| `LLM_CIRCUIT_BREAKER_FAILURES` | Συνεχόμενες αποτυχίες πριν ανοίξει το κύκλωμα. | `5` | — |
+| `LLM_CIRCUIT_BREAKER_COOLDOWN_MS` | Πόσο μένει ανοιχτό πριν επιτραπεί **μία** δοκιμαστική κλήση (10 λεπτά). | `600000` | — |
+
+### Pipeline
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `SHADOW_MODE` | `true` → καμία εγγραφή προς Desk/Mail. Η pipeline τρέχει ολόκληρη και το report γεμίζει. | `true` | — |
+| `POLLER_ENABLED` | `false` → το instance δεν σαρώνει εισερχόμενα. Worker, reaper και endpoints δουλεύουν κανονικά. Απαραίτητο για τοπικό τρέξιμο χωρίς έγκυρα credentials Zoho. | `true` | — |
+| `POLL_INTERVAL_SECONDS` | Περίοδος του κύκλου polling. Το lock κρατιέται 3 intervals. | `90` | — |
+| `POLL_PAGE_SIZE` | Μηνύματα ανά σελίδα του `messages/view`. **Page size, όχι hard cap** (D8). | `50` | — |
+| `POLL_MAX_PAGES` | Όριο ασφαλείας σελίδων ανά κύκλο· χωρίς αυτό ένα burst θα έκανε unbounded paging. | `20` | — |
+| `POLL_OVERLAP_MINUTES` | Πόσο πίσω από το watermark ξαναδιαβάζει κάθε κύκλος. Προτιμάμε να δούμε δύο φορές ένα μήνυμα (το claim είναι idempotent) παρά μηδέν. | `10` | — |
+| `CLAIM_REAPER_STALE_MINUTES` | Πόσο μένει `CLAIMED` ένα μήνυμα πριν θεωρηθεί stale και ξανα-μπει στην ουρά (D9). | `15` | — |
+| `CLAIM_REAPER_MAX_ATTEMPTS` | Πάνω από τόσες ανακτήσεις το μήνυμα γίνεται `FAILED` αντί για ατέρμονο retry. | `5` | — |
+| `QUEUE_CONCURRENCY` | Ταυτόχρονα jobs ανά worker. Ο βασικός μοχλός throughput — και ο βασικός τρόπος να φας 429 από Zoho/OpenRouter. | `3` | — |
+| `MAX_CONTENT_CHARS` | Όριο κειμένου που φτάνει στο LLM μετά το normalize. | `6000` | — |
+
+### Rule engine
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `BLOCKED_DOMAINS` | Comma-separated domains → `SKIP` (κανόνας 4). Το matching πιάνει και subdomains. Ο engine είναι **καθαρά αρνητικός** (D5). | `''` (κενή λίστα) | — |
+| `DROP_SENDERS` | Comma-separated prefixes/patterns αποστολέα → `SKIP` (κανόνας 2). | `noreply@,no-reply@,mailer-daemon@,postmaster@,bounce@` | — |
+
+### Admin / metrics
+
+| Μεταβλητή | Τι κάνει | Default | Υποχρ. |
+|---|---|---|:--:|
+| `ADMIN_BEARER_TOKEN` | Static bearer για `/admin/shadow-report` (και για `/metrics` όταν απαιτείται auth). **Ελάχιστο 16 χαρακτήρες** (`openssl rand -hex 24`). | — | **ναι** |
+| `METRICS_REQUIRE_AUTH` | `false` → το `/metrics` ανοίγει χωρίς token (μόνο αν είναι σε κλειστό δίκτυο). | `true` | — |
+
+## Εντολές
+
+```bash
+pnpm install
+pnpm build                          # nest build
+pnpm start:dev                      # watch mode
+pnpm start:prod                     # node dist/main
+
+pnpm test                           # 768 unit tests (jest, rootDir: src, *.spec.ts)
+pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
+pnpm test -- path/to/x.spec.ts      # ένα αρχείο
+pnpm test:cov                       # coverage
+pnpm test:e2e                       # 38 e2e (test/jest-e2e.json, *.e2e-spec.ts)
+
+pnpm lint                           # eslint --fix
+pnpm format                         # prettier
+
+pnpm zoho:discover                  # IDs + snapshot στο .zoho-discovery/
+pnpm zoho:discover --exchange-code <code> --service MAIL|DESK
+pnpm zoho:discover --create-folders
+```
+
+## Endpoints
+
+| Endpoint | Auth | Τι επιστρέφει |
+|---|---|---|
+| `GET /health` | — | **Liveness**: Mongo + Redis. 503 με `error.<component>` σε αποτυχία. |
+| `GET /health/ready` | — | **Readiness**: τα παραπάνω **και** ζωντανός BullMQ worker (`triage_worker`). |
+| `GET /metrics` | bearer (αν `METRICS_REQUIRE_AUTH=true`) | Prometheus text format. |
+| `GET /admin/shadow-report?from=&to=` | bearer | Η αναφορά shadow mode (JSON). |
+
+## Δομή του κώδικα
+
+Αναλυτικό δέντρο αρχείων και service interfaces: [`plan/ARCHITECTURE.md`](plan/ARCHITECTURE.md).
+Οι κλειδωμένες αποφάσεις (D1–D15) και το γιατί τους: [`plan/DECISIONS.md`](plan/DECISIONS.md).
+
+Οι τέσσερις αρχές που δεν παραβιάζονται πουθενά:
+
+- `processing/` **ορχηστρώνει** — δεν ξέρει λεπτομέρειες Zoho.
+- `zoho/*` clients είναι **χαζοί HTTP wrappers** — καμία business logic.
+- `classification/` είναι **pure** — normalized input → decision, κανένα I/O.
+- Η πηγή αλήθειας είναι το **Mongo**, όχι ο φάκελος email.
+
+Επιπλέον: κάθε log line φέρει `zohoMessageId` ως correlation id, και **ποτέ
+περιεχόμενο email στα logs** — μόνο IDs, decisions και μετρικές.
+
+## Διάγνωση προβλημάτων
+
+Ένα section ανά σενάριο, με συμπτώματα → διάγνωση → ενέργεια:
+[`docs/RUNBOOK.md`](docs/RUNBOOK.md).
+
+Εκεί βρίσκεται και η ενότητα **[Τι δεν κάνει το service](docs/RUNBOOK.md#τι-δεν-κάνει-το-service)**
+— διάβασέ την πριν σχεδιάσεις κάτι πάνω του.

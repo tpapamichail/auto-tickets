@@ -1,6 +1,6 @@
 # T06 — Repositories
 
-    Status: todo
+    Status: done
     Phase: 1
     depends_on: T05
     blocks: T08, T13, T14, T16, T20, T21, T23
