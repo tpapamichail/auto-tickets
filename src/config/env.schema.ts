@@ -100,6 +100,7 @@ export const envSchema = z.object({
   ZOHO_MAIL_INBOX_FOLDER_ID: nonEmptyString(),
   ZOHO_MAIL_REVIEW_FOLDER_ID: nonEmptyString(),
   ZOHO_MAIL_PROCESSED_FOLDER_ID: nonEmptyString(),
+  ZOHO_MAIL_SKIPPED_FOLDER_ID: nonEmptyString(),
   // D15: το app δεν δημιουργεί ποτέ φακέλους — μόνο επιβεβαιώνει στο boot ότι
   // τα παραπάνω IDs υπάρχουν. Χωρίς τον έλεγχο, ένα λάθος ID φαίνεται μόνο ως
   // αποτυχία μετακίνησης, ένα μήνυμα τη φορά.

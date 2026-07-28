@@ -29,6 +29,7 @@ import { ActResult, ActStage, DESCRIPTION_FALLBACK } from './act.stage';
 const DEPARTMENT_ID = 'dept-1';
 const REVIEW_FOLDER_ID = 'folder-review';
 const PROCESSED_FOLDER_ID = 'folder-processed';
+const SKIPPED_FOLDER_ID = 'folder-skipped';
 
 /** Το πλήρες κείμενο — πάει στο Desk. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -104,6 +105,7 @@ function configStub(overrides: ConfigOverrides = {}): AppConfigService {
     zohoDeskDefaultDepartmentId: DEPARTMENT_ID,
     zohoMailReviewFolderId: REVIEW_FOLDER_ID,
     zohoMailProcessedFolderId: PROCESSED_FOLDER_ID,
+    zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
   };
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
@@ -699,18 +701,24 @@ describe('ActStage — moveForDecision', () => {
     expect(result).toEqual({ moved: true, folderId: REVIEW_FOLDER_ID });
   });
 
-  it('μετακινεί στον φάκελο processed όσα απορρίφθηκαν', async () => {
+  it('μετακινεί στον φάκελο skipped όσα απορρίφθηκαν', async () => {
     const harness = await createHarness();
 
     const result = await harness.stage.moveForDecision(context(), skip);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
-      PROCESSED_FOLDER_ID,
+      SKIPPED_FOLDER_ID,
     );
-    expect(result).toEqual({ moved: true, folderId: PROCESSED_FOLDER_ID });
+    expect(result).toEqual({ moved: true, folderId: SKIPPED_FOLDER_ID });
   });
 
+  /**
+   * Πριν, ό,τι έγινε ticket δεν μετακινούνταν πουθενά — υπήρχε ήδη αντίγραφο
+   * στο Desk. Ο χρήστης το άλλαξε: κάθε μήνυμα πρέπει να καταλήγει σε
+   * φάκελο, ώστε το inbox να αδειάζει. Το `Processed` άλλαξε νόημα: από
+   * «καμία μετακίνηση» σε «κατέληξε σε ticket».
+   */
   it.each([
     [
       'CREATE_TICKET',
@@ -721,14 +729,17 @@ describe('ActStage — moveForDecision', () => {
       { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
     ],
   ] as const)(
-    'δεν μετακινεί το email όταν το αίτημα έγινε ticket (%s)',
+    'μετακινεί στον φάκελο processed όταν το αίτημα έγινε ticket (%s)',
     async (_kind, decision) => {
       const harness = await createHarness();
 
       const result = await harness.stage.moveForDecision(context(), decision);
 
-      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-      expect(result).toEqual({ moved: false });
+      expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+        'msg-1',
+        PROCESSED_FOLDER_ID,
+      );
+      expect(result).toEqual({ moved: true, folderId: PROCESSED_FOLDER_ID });
     },
   );
 
@@ -743,6 +754,18 @@ describe('ActStage — moveForDecision', () => {
 
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος processed', async () => {
     const harness = await createHarness({ zohoMailProcessedFolderId: '' });
+
+    const result = await harness.stage.moveForDecision(
+      context(),
+      createTicketDecision(),
+    );
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+  });
+
+  it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος skipped', async () => {
+    const harness = await createHarness({ zohoMailSkippedFolderId: '' });
 
     const result = await harness.stage.moveForDecision(context(), skip);
 
@@ -759,14 +782,17 @@ describe('ActStage — moveForDecision', () => {
     expect(result).toEqual({ moved: false, warning: 'MOVE_FAILED' });
   });
 
-  it('δεν μετακινεί τίποτα σε shadow mode', async () => {
-    const harness = await createHarness({ shadowMode: true });
+  it.each(ALL_DECISIONS.map((decision) => [decision.kind, decision] as const))(
+    'δεν μετακινεί τίποτα σε shadow mode για απόφαση %s',
+    async (_kind, decision) => {
+      const harness = await createHarness({ shadowMode: true });
 
-    const result = await harness.stage.moveForDecision(context(), needsReview);
+      const result = await harness.stage.moveForDecision(context(), decision);
 
-    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({ moved: false });
-  });
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(result).toEqual({ moved: false });
+    },
+  );
 
   it('θεωρεί shadow mode το config που δεν διαβάζεται και δεν μετακινεί', async () => {
     const harness = await createHarness({

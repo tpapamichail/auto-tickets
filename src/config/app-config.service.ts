@@ -108,6 +108,10 @@ export class AppConfigService {
     return this.get('ZOHO_MAIL_PROCESSED_FOLDER_ID');
   }
 
+  get zohoMailSkippedFolderId(): string {
+    return this.get('ZOHO_MAIL_SKIPPED_FOLDER_ID');
+  }
+
   // ── Zoho Desk — IDs ────────────────────────────────────────
   get zohoDeskOrgId(): string {
     return this.get('ZOHO_DESK_ORG_ID');

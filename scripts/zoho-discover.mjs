@@ -28,7 +28,7 @@ let allOrgs = false; // --all-orgs
 let createFolders = false; // --create-folders
 
 /** Οι φάκελοι εργασίας του service. */
-const WORK_FOLDERS = ['Review', 'Processed'];
+const WORK_FOLDERS = ['Review', 'Processed', 'Skipped'];
 
 // ── output helpers ───────────────────────────────────────────
 const C = process.stdout.isTTY
@@ -262,7 +262,7 @@ async function discoverMail(env) {
   const SYSTEM = ['Inbox', 'Sent', 'Drafts', 'Spam', 'Trash', 'Outbox', 'Archive', 'Templates', 'Snoozed'];
   const shown = folderFilter
     ? folders.filter((f) => f.name.toLowerCase().includes(folderFilter.toLowerCase()))
-    : folders.filter((f) => SYSTEM.includes(f.name) || /review|processed/i.test(f.name));
+    : folders.filter((f) => SYSTEM.includes(f.name) || /review|processed|skipped/i.test(f.name));
 
   say(`\n  ${C.b}Folders${C.r} ${C.dim}(${shown.length} από ${folders.length})${C.r}`);
   for (const f of shown) {
@@ -437,9 +437,11 @@ function printEnvLines(mail, desk) {
     const inbox = pick(mail.folders, 'Inbox');
     const review = pick(mail.folders, 'Review', 'NeedsReview', 'Needs Review');
     const processed = pick(mail.folders, 'Processed', 'Done');
+    const skipped = pick(mail.folders, 'Skipped', 'Skip');
     lines.push(`ZOHO_MAIL_INBOX_FOLDER_ID=${inbox ?? '← διάλεξε από τη λίστα Folders'}`);
     lines.push(`ZOHO_MAIL_REVIEW_FOLDER_ID=${review ?? '← φτιάξε φάκελο "Review" και ξανατρέξε'}`);
     lines.push(`ZOHO_MAIL_PROCESSED_FOLDER_ID=${processed ?? '← φτιάξε φάκελο "Processed" και ξανατρέξε'}`);
+    lines.push(`ZOHO_MAIL_SKIPPED_FOLDER_ID=${skipped ?? '← φτιάξε φάκελο "Skipped" και ξανατρέξε'}`);
   }
   if (desk) {
     lines.push(`ZOHO_DESK_ORG_ID=${desk.org.orgId}`);
@@ -449,7 +451,7 @@ function printEnvLines(mail, desk) {
 
   say();
   for (const l of lines) say(`  ${l}`);
-  say(`\n  ${C.dim}Οι φάκελοι Review/Processed μαντεύονται από το όνομα — επιβεβαίωσέ τους.${C.r}`);
+  say(`\n  ${C.dim}Οι φάκελοι Review/Processed/Skipped μαντεύονται από το όνομα — επιβεβαίωσέ τους.${C.r}`);
 }
 
 // ── snapshot ─────────────────────────────────────────────────

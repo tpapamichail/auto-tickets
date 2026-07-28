@@ -24,6 +24,7 @@ export type ActStageConfig = Pick<
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoMailReviewFolderId'
   | 'zohoMailProcessedFolderId'
+  | 'zohoMailSkippedFolderId'
 >;
 
 /** Tag του D6 — μόνο σήμανση, το priority μένει αυτό που έκρινε το LLM. */
@@ -87,8 +88,9 @@ export interface ActResult {
 /**
  * Το αποτέλεσμα της **μετακίνησης**, που είναι ξεχωριστό βήμα από την
  * εκτέλεση της απόφασης (δες `moveForDecision`). `moved: false` χωρίς
- * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — shadow mode, ή
- * απόφαση που άνοιξε ticket.
+ * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — αποκλειστικά shadow
+ * mode πλέον: και οι τέσσερις αποφάσεις καταλήγουν κάπου (review, processed
+ * ή skipped) όταν το shadow mode είναι κλειστό.
  */
 export interface MoveResult {
   readonly moved: boolean;
@@ -183,12 +185,14 @@ export class ActStage {
       case 'NEEDS_REVIEW':
         return this.move(ctx, 'review');
       case 'SKIP':
-        return this.move(ctx, 'processed');
-      // Ό,τι έγινε ticket μένει εκεί που είναι: το email έχει ήδη αντίγραφο
-      // στο Desk και ο φάκελος δεν προσθέτει τίποτα.
+        return this.move(ctx, 'skipped');
+      // Κάθε μήνυμα καταλήγει σε φάκελο, ώστε το inbox να αδειάζει — το ότι
+      // υπάρχει ήδη αντίγραφο στο Desk δεν είναι πια λόγος να μείνει στη θέση
+      // του. Το «Processed» σημαίνει πλέον «κατέληξε σε ticket», όχι «καμία
+      // μετακίνηση».
       case 'CREATE_TICKET':
       case 'APPEND_TO_TICKET':
-        return { moved: false };
+        return this.move(ctx, 'processed');
       default:
         return assertNever(decision);
     }
@@ -311,10 +315,14 @@ export class ActStage {
     return { executed: true, deskTicketId };
   }
 
-  // ── NEEDS_REVIEW / SKIP ──────────────────────────────────────
+  // ── Μετακίνηση email (καλείται και για τις τέσσερις αποφάσεις) ──
 
   /**
-   * Μετακίνηση του email — **καμία** ενέργεια στο Desk.
+   * Μετακίνηση του email σε φάκελο ανάλογα με την απόφαση — αυτή η μέθοδος
+   * δεν κάνει ποτέ **καμία** ενέργεια στο Desk, ό,τι κι αν προηγήθηκε στο
+   * `execute()`. Κάθε μήνυμα καταλήγει κάπου (review/processed/skipped),
+   * ώστε το inbox να αδειάζει· δεν υπάρχει πια απόφαση που να αφήνει το
+   * μήνυμα εκεί που ήταν εκτός από τις δύο αστοχίες παρακάτω.
    *
    * Δύο αστοχίες αντιμετωπίζονται ίδια, γιατί έχουν την ίδια σωστή έκβαση:
    * το μήνυμα μένει εκεί που είναι, δηλαδή ορατό σε άνθρωπο.
@@ -328,7 +336,7 @@ export class ActStage {
    */
   private async move(
     ctx: PipelineContext,
-    target: 'review' | 'processed',
+    target: 'review' | 'processed' | 'skipped',
   ): Promise<MoveResult> {
     const folderId = this.folderId(target);
 
@@ -356,12 +364,18 @@ export class ActStage {
   }
 
   /** `null` όταν το id λείπει, είναι κενό ή ο getter πετάει. */
-  private folderId(target: 'review' | 'processed'): string | null {
+  private folderId(target: 'review' | 'processed' | 'skipped'): string | null {
     try {
-      const value =
-        target === 'review'
-          ? this.config.zohoMailReviewFolderId
-          : this.config.zohoMailProcessedFolderId;
+      const value = ((): string => {
+        switch (target) {
+          case 'review':
+            return this.config.zohoMailReviewFolderId;
+          case 'processed':
+            return this.config.zohoMailProcessedFolderId;
+          case 'skipped':
+            return this.config.zohoMailSkippedFolderId;
+        }
+      })();
 
       return typeof value === 'string' && value.trim() !== '' ? value : null;
     } catch {

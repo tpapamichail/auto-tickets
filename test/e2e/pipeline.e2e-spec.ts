@@ -70,6 +70,7 @@ const CLASSIFICATION: Classification = {
 
 const REVIEW_FOLDER_ID = 'folder-review';
 const PROCESSED_FOLDER_ID = 'folder-processed';
+const SKIPPED_FOLDER_ID = 'folder-skipped';
 
 /** Μεταβλητό stub του config — κάθε test ρυθμίζει μόνο ό,τι το αφορά. */
 interface ConfigStub {
@@ -80,6 +81,7 @@ interface ConfigStub {
   zohoDeskDefaultDepartmentId: string;
   zohoMailReviewFolderId: string;
   zohoMailProcessedFolderId: string;
+  zohoMailSkippedFolderId: string;
 }
 
 describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)', () => {
@@ -116,6 +118,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       zohoDeskDefaultDepartmentId: 'dept-1',
       zohoMailReviewFolderId: REVIEW_FOLDER_ID,
       zohoMailProcessedFolderId: PROCESSED_FOLDER_ID,
+      zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
     };
 
     const contact: DeskContact = { id: 'contact-1', email: 'x@example.com' };
@@ -213,6 +216,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     config.dropSenders = [...FIXTURE_CONFIG.dropSenders];
     config.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
     config.zohoMailProcessedFolderId = PROCESSED_FOLDER_ID;
+    config.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
     seenByLlm = [];
 
     if (connection.db) {
@@ -384,14 +388,29 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       expect(mapped?.deskTicketId).toBe('ticket-new');
     });
 
-    it('μετακινεί στον φάκελο processed ό,τι απορρίφθηκε από κανόνα', async () => {
+    /**
+     * Πριν, το SKIP μετακινούνταν στο Processed. Ο χρήστης το άλλαξε: το
+     * SKIP έχει τώρα δικό του φάκελο (Skipped), ώστε να ξεχωρίζει από ό,τι
+     * κατέληξε σε ticket.
+     */
+    it('μετακινεί στον φάκελο skipped ό,τι απορρίφθηκε από κανόνα', async () => {
       const autoReply = emailFixtures.find((fixture) =>
         fixture.file.startsWith('03-'),
       )!;
 
       await runFixture(autoReply, 'live-3');
 
-      expect(moveToFolder).toHaveBeenCalledWith('live-3', PROCESSED_FOLDER_ID);
+      expect(moveToFolder).toHaveBeenCalledWith('live-3', SKIPPED_FOLDER_ID);
+    });
+
+    it('μετακινεί στον φάκελο processed ό,τι κατέληξε σε ticket', async () => {
+      const supportRequest = emailFixtures.find((fixture) =>
+        fixture.file.startsWith('12-'),
+      )!;
+
+      await runFixture(supportRequest, 'live-6');
+
+      expect(moveToFolder).toHaveBeenCalledWith('live-6', PROCESSED_FOLDER_ID);
     });
 
     it('κρατά το status όταν αποτύχει η μετακίνηση του email', async () => {

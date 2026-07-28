@@ -415,7 +415,7 @@ describe('ZohoMailClient — listFolders', () => {
       path: '/Inbox',
       type: 'Inbox',
     });
-    expect(folders).toHaveLength(4);
+    expect(folders).toHaveLength(5);
   });
 });
 
@@ -502,6 +502,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
       zohoMailInboxFolderId: '4694303000000008014',
       zohoMailReviewFolderId: '4694303000010059001',
       zohoMailProcessedFolderId: '4694303000010059002',
+      zohoMailSkippedFolderId: '4694303000010059003',
       zohoVerifyFoldersOnBoot: true,
       ...overrides,
     } as unknown as AppConfigService;
@@ -521,7 +522,7 @@ describe('ZohoMailClient — boot check φακέλων', () => {
     return new ZohoMailClient(factory, config);
   }
 
-  it('περνά όταν και τα τρία folder IDs υπάρχουν στον λογαριασμό', async () => {
+  it('περνά όταν και τα τέσσερα folder IDs υπάρχουν στον λογαριασμό', async () => {
     nock(MAIL_HOST)
       .get(`/api/accounts/${ACCOUNT_ID}/folders`)
       .reply(200, FOLDERS);
@@ -554,6 +555,20 @@ describe('ZohoMailClient — boot check φακέλων', () => {
 
     await expect(client.onModuleInit()).rejects.toThrow(
       /ZOHO_MAIL_PROCESSED_FOLDER_ID/,
+    );
+  });
+
+  it('σκάει με το άγνωστο folder id όταν λείπει ο φάκελος skipped', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    const client = bootClient(
+      bootConfig({ zohoMailSkippedFolderId: '9999999999999999998' }),
+    );
+
+    await expect(client.onModuleInit()).rejects.toThrow(
+      /ZOHO_MAIL_SKIPPED_FOLDER_ID/,
     );
   });
 

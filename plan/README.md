@@ -125,7 +125,7 @@ graph TD
 | Blocker | Επηρεάζει | Κατάσταση |
 |---|---|---|
 | Λίστα κατηγοριών για το `category` enum | T19 | **Λύθηκε** 2026-07-27 (D4) |
-| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_PROCESSED_FOLDER_ID` | smoke test | Θέλει scope `ZohoMail.folders.CREATE` και `--create-folders` (D15) |
+| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_PROCESSED_FOLDER_ID`, `ZOHO_MAIL_SKIPPED_FOLDER_ID` | smoke test | Θέλει scope `ZohoMail.folders.CREATE` και `--create-folders` (D15, D16) |
 | `OPENROUTER_MODEL` slug | T18 boot check | **Λύθηκε** 2026-07-28: `google/gemma-4-26b-a4b-it:free` (το αρχικό δεν είχε `structured_outputs`) |
 
 Μόνο το πρώτο μπλοκάρει συγγραφή κώδικα (T19). Τα υπόλοιπα αφορούν το
@@ -140,7 +140,7 @@ graph TD
 ```
 pnpm zoho:discover                          # discovery + snapshot
 pnpm zoho:discover --exchange-code <code> --service MAIL   # code → refresh token
-pnpm zoho:discover --create-folders         # φτιάχνει Review/Processed (D15)
+pnpm zoho:discover --create-folders         # φτιάχνει Review/Processed/Skipped (D15, D16)
 pnpm zoho:discover --folder support         # ψάχνει στους 227 φακέλους
 pnpm zoho:discover --org 660405058          # συγκεκριμένο Desk org
 pnpm zoho:discover --all-orgs               # σάρωση όλων των orgs
