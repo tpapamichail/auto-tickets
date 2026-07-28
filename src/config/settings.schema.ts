@@ -45,6 +45,7 @@ export interface SimpleControl {
     | 'text'
     | 'boolean'
     | 'string-list'
+    | 'account-select'
     | 'folder-select'
     | 'department-select'
     | 'org-select'
@@ -181,9 +182,9 @@ export const SETTINGS_DEFINITION = {
     schema: requiredString(),
     env: 'ZOHO_MAIL_ACCOUNT_ID',
     group: 'zohoMail',
-    control: { type: 'text' },
+    control: { type: 'account-select' },
     label: 'Λογαριασμός Zoho Mail',
-    help: 'Το accountId του λογαριασμού που σαρώνεται.',
+    help: 'Ο λογαριασμός που σαρώνεται — επιλέγεται από τη λίστα του Zoho Mail.',
     required: true,
     restartRequired: false,
   },

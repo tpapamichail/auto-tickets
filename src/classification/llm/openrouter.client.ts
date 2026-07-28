@@ -7,7 +7,22 @@ import type { SettingsSnapshot } from '../../config/settings.types';
 
 interface OpenRouterModelEntry {
   id?: string;
+  name?: string;
   supported_parameters?: string[];
+}
+
+/**
+ * Ένα μοντέλο όπως το βλέπει το API ρυθμίσεων (T31).
+ *
+ * Τα `supportedParameters` περνούν **αυτούσια**: ποιο μοντέλο είναι συμβατό
+ * το κρίνει ο controller, όχι ο client. Έτσι η λίστα μένει πλήρης και το UI
+ * δείχνει τα ασύμβατα απενεργοποιημένα με εξήγηση — ένα μοντέλο που απλώς
+ * λείπει από τη λίστα διαβάζεται ως σφάλμα του συστήματος.
+ */
+export interface OpenRouterModel {
+  readonly id: string;
+  readonly name: string;
+  readonly supportedParameters: readonly string[];
 }
 
 export interface LlmUsage {
@@ -89,17 +104,7 @@ export class OpenRouterClient {
     let entries: OpenRouterModelEntry[];
 
     try {
-      const response = await fetch(`${this.config.openRouterBaseUrl}/models`, {
-        headers: { Authorization: `Bearer ${this.config.openRouterApiKey}` },
-        signal: AbortSignal.timeout(this.config.openRouterTimeoutMs),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const body = (await response.json()) as { data?: OpenRouterModelEntry[] };
-      entries = body.data ?? [];
+      entries = await this.fetchModels();
     } catch (error) {
       return {
         supported: false,
@@ -132,6 +137,46 @@ export class OpenRouterClient {
     }
 
     return { supported: true };
+  }
+
+  /**
+   * Η λίστα μοντέλων για το `model-select` της φόρμας (T31).
+   *
+   * Σε αντίθεση με το `verifyModelSupportsStructuredOutputs`, εδώ η αποτυχία
+   * **πετιέται**: ο controller τη μεταφράζει σε `502` με σαφή αιτία. Κενή
+   * λίστα θα σήμαινε «δεν υπάρχουν μοντέλα» και θα έστελνε τον χρήστη να
+   * ψάχνει λάθος πράγμα.
+   */
+  async listModels(): Promise<OpenRouterModel[]> {
+    const entries = await this.fetchModels();
+
+    return entries
+      .filter((entry) => typeof entry.id === 'string' && entry.id !== '')
+      .map((entry) => ({
+        id: entry.id as string,
+        // Χωρίς εμπορικό όνομα, το slug είναι ό,τι καλύτερο έχουμε να δείξουμε.
+        name: entry.name ?? (entry.id as string),
+        supportedParameters: entry.supported_parameters ?? [],
+      }));
+  }
+
+  /**
+   * `GET /models` — η μία κλήση που τροφοδοτεί και τον έλεγχο του D10 και τη
+   * λίστα του UI. Δηλωμένη μία φορά ώστε ο έλεγχος και η λίστα να μη μπορούν
+   * να διαφωνήσουν για το τι υποστηρίζει ένα μοντέλο.
+   */
+  private async fetchModels(): Promise<OpenRouterModelEntry[]> {
+    const response = await fetch(`${this.config.openRouterBaseUrl}/models`, {
+      headers: { Authorization: `Bearer ${this.config.openRouterApiKey}` },
+      signal: AbortSignal.timeout(this.config.openRouterTimeoutMs),
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const body = (await response.json()) as { data?: OpenRouterModelEntry[] };
+    return body.data ?? [];
   }
 
   async complete(request: CompletionRequest): Promise<CompletionResult> {

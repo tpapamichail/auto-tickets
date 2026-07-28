@@ -1,0 +1,403 @@
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Get,
+  Logger,
+  Put,
+  Query,
+  UnprocessableEntityException,
+  UseGuards,
+} from '@nestjs/common';
+
+import { OpenRouterClient } from '../classification/llm/openrouter.client';
+import { SettingsVersionConflictError } from '../common/errors/domain-errors';
+import { ReadinessService } from '../config/readiness.service';
+import type { ReadinessProblem } from '../config/readiness.service';
+import { SETTINGS_FORM_SCHEMA, SETTING_KEYS } from '../config/settings.schema';
+import type { SettingKey, SettingsFormSchema } from '../config/settings.schema';
+import { SettingsService } from '../config/settings.service';
+import type { SettingSource, SettingsSnapshot } from '../config/settings.types';
+import { SettingsRepository } from '../persistence/repositories/settings.repository';
+import { ZohoDeskClient } from '../zoho/desk/zoho-desk.client';
+import {
+  MAIL_FOLDER_SETTING_KEYS,
+  ZohoMailClient,
+} from '../zoho/mail/zoho-mail.client';
+import type { MailFolderSettings } from '../zoho/mail/zoho-mail.client';
+import { parseUpdateSettings } from './dto/update-settings.dto';
+import { BearerGuard } from './bearer.guard';
+
+/** Πόσες εγγραφές ιστορικού επιστρέφει το `GET .../history` χωρίς `?limit=`. */
+const DEFAULT_HISTORY_LIMIT = 20;
+const MAX_HISTORY_LIMIT = 200;
+
+/**
+ * Ποιος έκανε την αλλαγή. Το API έχει **ένα** static bearer token (T23), οπότε
+ * δεν υπάρχει ταυτότητα χρήστη να καταγραφεί — και το token δεν γράφεται
+ * πουθενά, ούτε σε hash: το ιστορικό διαβάζεται από το ίδιο API.
+ */
+const CHANGED_BY = 'admin-api';
+
+/** Οι ρυθμίσεις που, αν αγγιχτούν, απαιτούν έλεγχο φακέλων πριν την εγγραφή. */
+const FOLDER_RELATED_KEYS: readonly SettingKey[] = [
+  'zohoMailAccountId',
+  ...MAIL_FOLDER_SETTING_KEYS,
+];
+
+const DEPARTMENT_RELATED_KEYS: readonly SettingKey[] = [
+  'zohoDeskOrgId',
+  'zohoDeskDefaultDepartmentId',
+];
+
+/** Ό,τι επιστρέφουν το `GET` και το `PUT` — ένα σχήμα, μία ανάγνωση στο UI. */
+export interface SettingsView {
+  readonly values: Record<string, unknown>;
+  readonly version: number;
+  readonly resolvedFrom: Record<string, SettingSource>;
+  readonly ready: boolean;
+  readonly problems: readonly ReadinessProblem[];
+}
+
+export interface SettingsHistoryView {
+  readonly entries: readonly {
+    readonly version: number;
+    readonly changes: readonly { key: string; from: unknown; to: unknown }[];
+    readonly changedAt: Date;
+    readonly changedBy: string;
+  }[];
+}
+
+/**
+ * Το REST συμβόλαιο των ρυθμίσεων (T31) — η βάση πάνω στην οποία χτίζεται το
+ * UI της επόμενης φάσης.
+ *
+ * ── Τα τρία βήματα του `PUT`, με αυτή τη σειρά ───────────────────────
+ * 1. **zod** (`update-settings.dto.ts`) → `400` με λάθος ανά πεδίο.
+ * 2. **σημασιολογικοί έλεγχοι** πάνω στο **υποψήφιο** snapshot → `422` με
+ *    `problems`. Το «υποψήφιο» είναι κρίσιμο: ένα PUT που αλλάζει ταυτόχρονα
+ *    org και department πρέπει να ελέγξει το department ως προς το **νέο**
+ *    org, αλλιώς περνά ρύθμιση που σκάει στο πρώτο ticket.
+ * 3. **`expectedVersion`** (optimistic locking του T27) → `409`.
+ *
+ * Γράψιμο γίνεται **μόνο** αν περάσουν και τα τρία (D18).
+ *
+ * ── Τι δεν εκτίθεται ποτέ ────────────────────────────────────────────
+ * Κανένα bootstrap secret (D17): τα `values` και το `resolvedFrom` χτίζονται
+ * από το `SETTING_KEYS` ως **whitelist**, όχι από ό,τι έτυχε να υπάρχει στο
+ * snapshot ή στη βάση, και το ίδιο ισχύει για τις αλλαγές του ιστορικού. Τα
+ * secrets δεν είναι καν στη βάση — αλλά η απάντηση δεν στηρίζεται σε αυτό.
+ */
+@UseGuards(BearerGuard)
+@Controller('admin/settings')
+export class SettingsController {
+  private readonly logger = new Logger(SettingsController.name);
+
+  constructor(
+    private readonly settings: SettingsService,
+    private readonly readiness: ReadinessService,
+    private readonly repository: SettingsRepository,
+    private readonly mail: ZohoMailClient,
+    private readonly desk: ZohoDeskClient,
+    private readonly openRouter: OpenRouterClient,
+  ) {}
+
+  /**
+   * Τιμές **και** κατάσταση readiness σε μία κλήση: το UI δείχνει τι λείπει
+   * χωρίς δεύτερο round-trip.
+   */
+  @Get()
+  async read(): Promise<SettingsView> {
+    return this.view(await this.settings.snapshot());
+  }
+
+  /** Το schema της φόρμας (T26) — από αυτό χτίζεται όλο το UI. */
+  @Get('schema')
+  schema(): SettingsFormSchema {
+    return SETTINGS_FORM_SCHEMA;
+  }
+
+  @Get('history')
+  async history(@Query('limit') limit?: string): Promise<SettingsHistoryView> {
+    const entries = await this.repository.history(parseLimit(limit));
+
+    return {
+      entries: entries.map((entry) => ({
+        version: entry.version,
+        // Whitelist και εδώ: ό,τι δεν είναι γνωστή ρύθμιση δεν επιστρέφεται.
+        changes: entry.changes.filter((change) => isSettingKey(change.key)),
+        changedAt: entry.changedAt,
+        changedBy: entry.changedBy,
+      })),
+    };
+  }
+
+  @Put()
+  async update(@Body() body: unknown): Promise<SettingsView> {
+    // ── Βήμα 1: τύποι και εύρη ────────────────────────────────────
+    const parsed = parseUpdateSettings(body);
+    if (!parsed.ok) {
+      throw new BadRequestException({
+        statusCode: 400,
+        message: 'Οι ρυθμίσεις που στάλθηκαν δεν είναι έγκυρες.',
+        errors: parsed.errors,
+      });
+    }
+
+    // ── Βήμα 2: σημασιολογικοί έλεγχοι στο **υποψήφιο** snapshot ──
+    const current = await this.settings.snapshot();
+    const candidate = { ...valuesOf(current), ...parsed.values };
+    const touched = Object.keys(parsed.values) as SettingKey[];
+
+    const problems = await this.validate(candidate, touched);
+    if (problems.length > 0) {
+      throw new UnprocessableEntityException({ statusCode: 422, problems });
+    }
+
+    // ── Βήμα 3: expectedVersion ───────────────────────────────────
+    let snapshot: SettingsSnapshot;
+    try {
+      snapshot = await this.settings.update(parsed.values, {
+        expectedVersion: parsed.expectedVersion,
+        changedBy: CHANGED_BY,
+      });
+    } catch (error) {
+      if (error instanceof SettingsVersionConflictError) {
+        throw new ConflictException({
+          statusCode: 409,
+          message: error.message,
+          expectedVersion: error.expectedVersion,
+          currentVersion: error.actualVersion,
+        });
+      }
+      throw error;
+    }
+
+    // Το gate του D18 αίρεται στην αμέσως επόμενη κλήση, χωρίς αναμονή TTL.
+    this.readiness.invalidate();
+
+    return this.view(snapshot);
+  }
+
+  /**
+   * Οι έλεγχοι που πριν το D18 έτρεχαν στο boot, τώρα **πριν την αποθήκευση**.
+   *
+   * Δύο κανόνες που τους ορίζουν:
+   *
+   * 1. **Τρέχουν μόνο όταν το PUT αγγίζει τη σχετική ομάδα ρυθμίσεων.** Μια
+   *    αλλαγή στο `shadowMode` δεν έχει λόγο να χτυπήσει το Zoho, και ένα
+   *    σύστημα που ρυθμίζεται σταδιακά (D18) δεν πρέπει να μπλοκάρεται επειδή
+   *    λείπει ακόμη μια ρύθμιση άλλης ομάδας.
+   * 2. **Μπλοκάρει μόνο το βέβαιο «όχι».** Ένας έλεγχος που δεν μπόρεσε να
+   *    τρέξει (Zoho/OpenRouter απροσπέλαστα) δεν είναι αποτυχημένος έλεγχος:
+   *    το μπλοκάρισμα θα ξαναέφτιαχνε το αδιέξοδο του D18 — με λάθος
+   *    accountId κάθε κλήση Mail αποτυγχάνει, άρα ο διορθωμένος λογαριασμός
+   *    δεν θα μπορούσε ποτέ να σωθεί. Το `/health/ready` το αναφέρει ούτως ή
+   *    άλλως, με ρητή αιτία.
+   */
+  private async validate(
+    candidate: Record<string, unknown>,
+    touched: readonly SettingKey[],
+  ): Promise<ReadinessProblem[]> {
+    const problems: ReadinessProblem[] = [];
+    const touches = (keys: readonly SettingKey[]): boolean =>
+      keys.some((key) => touched.includes(key));
+
+    if (touches(FOLDER_RELATED_KEYS)) {
+      problems.push(...(await this.checkFolders(candidate)));
+    }
+
+    if (touched.includes('openRouterModel')) {
+      problems.push(...(await this.checkModel(candidate)));
+    }
+
+    if (touches(DEPARTMENT_RELATED_KEYS)) {
+      problems.push(...(await this.checkDepartment(candidate)));
+    }
+
+    return problems;
+  }
+
+  private async checkFolders(
+    candidate: Record<string, unknown>,
+  ): Promise<ReadinessProblem[]> {
+    const accountId = stringOf(candidate.zohoMailAccountId);
+    const folders = MAIL_FOLDER_SETTING_KEYS.map((key) => ({
+      key,
+      value: stringOf(candidate[key]),
+    }));
+
+    // Ημιτελής ρύθμιση: ο έλεγχος θα ρωτούσε το Zoho με κενό id και θα
+    // παρήγαγε παραπλανητικό σφάλμα. Το `MISSING_SETTING` το λέει το readiness.
+    if (accountId === null || folders.some((folder) => folder.value === null)) {
+      return [];
+    }
+
+    const settings = {
+      zohoMailAccountId: accountId,
+      ...Object.fromEntries(
+        folders.map((folder) => [folder.key, folder.value]),
+      ),
+    } as MailFolderSettings;
+
+    const verification = await this.mail.verifyFolders(settings);
+
+    if (verification.ok) {
+      return [];
+    }
+
+    if (verification.reason === 'unreachable') {
+      this.logger.warn(
+        `Ο έλεγχος φακέλων δεν ολοκληρώθηκε πριν την αποθήκευση: ${verification.detail}`,
+      );
+      return [];
+    }
+
+    return verification.missing.map((key) => ({
+      code: 'FOLDER_NOT_FOUND' as const,
+      setting: key,
+      detail: verification.detail,
+    }));
+  }
+
+  private async checkModel(
+    candidate: Record<string, unknown>,
+  ): Promise<ReadinessProblem[]> {
+    const model = stringOf(candidate.openRouterModel);
+    if (model === null) {
+      return [];
+    }
+
+    const verification =
+      await this.openRouter.verifyModelSupportsStructuredOutputs(model);
+
+    if (verification.supported) {
+      return [];
+    }
+
+    if (verification.reason === 'unreachable') {
+      this.logger.warn(
+        `Ο έλεγχος μοντέλου δεν ολοκληρώθηκε πριν την αποθήκευση: ${verification.detail}`,
+      );
+      return [];
+    }
+
+    return [
+      {
+        code: 'MODEL_UNSUPPORTED',
+        setting: 'openRouterModel',
+        detail: verification.detail,
+      },
+    ];
+  }
+
+  /**
+   * «Ανήκει το τμήμα στον οργανισμό;» — ο μόνος από τους τρεις ελέγχους που
+   * ζει **μόνο** εδώ: το readiness δεν τον κάνει, γιατί έχει νόημα τη στιγμή
+   * που υπάρχει υποψήφια τιμή και χρήστης να τη διορθώσει (T29).
+   */
+  private async checkDepartment(
+    candidate: Record<string, unknown>,
+  ): Promise<ReadinessProblem[]> {
+    const orgId = stringOf(candidate.zohoDeskOrgId);
+    const departmentId = stringOf(candidate.zohoDeskDefaultDepartmentId);
+
+    if (orgId === null || departmentId === null) {
+      return [];
+    }
+
+    let departments: { id: string; name: string }[];
+    try {
+      departments = await this.desk.listDepartments(orgId);
+    } catch (error) {
+      this.logger.warn(
+        `Ο έλεγχος τμήματος δεν ολοκληρώθηκε πριν την αποθήκευση: το Zoho Desk ` +
+          `δεν απάντησε (${describe(error)}).`,
+      );
+      return [];
+    }
+
+    if (departments.some((department) => department.id === departmentId)) {
+      return [];
+    }
+
+    const known = departments
+      .map((department) => `${department.name} (${department.id})`)
+      .join(', ');
+
+    return [
+      {
+        code: 'DEPARTMENT_NOT_IN_ORG',
+        setting: 'zohoDeskDefaultDepartmentId',
+        detail:
+          `Το τμήμα "${departmentId}" δεν ανήκει στον οργανισμό "${orgId}". ` +
+          (known === ''
+            ? 'Ο οργανισμός δεν έχει κανένα ενεργό τμήμα προσβάσιμο από το token.'
+            : `Διαθέσιμα τμήματα: ${known}.`),
+      },
+    ];
+  }
+
+  private async view(snapshot: SettingsSnapshot): Promise<SettingsView> {
+    const readiness = await this.readiness.check();
+
+    return {
+      values: valuesOf(snapshot),
+      version: snapshot.version,
+      resolvedFrom: Object.fromEntries(
+        SETTING_KEYS.map((key) => [key, snapshot.resolvedFrom[key]]),
+      ),
+      ready: readiness.ready,
+      problems: readiness.problems,
+    };
+  }
+}
+
+/**
+ * Οι **γνωστές** ρυθμίσεις ενός snapshot, χωρίς τα `version`/`resolvedFrom`
+ * και χωρίς ό,τι άλλο τυχόν κουβαλά. Whitelist, όχι αφαίρεση: μια μελλοντική
+ * προσθήκη πεδίου στο snapshot δεν μπορεί να διαρρεύσει από εδώ.
+ */
+function valuesOf(snapshot: SettingsSnapshot): Record<string, unknown> {
+  const source = snapshot as unknown as Record<string, unknown>;
+  const values: Record<string, unknown> = {};
+
+  for (const key of SETTING_KEYS) {
+    if (source[key] !== undefined) {
+      values[key] = source[key];
+    }
+  }
+
+  return values;
+}
+
+function isSettingKey(key: string): key is SettingKey {
+  return (SETTING_KEYS as readonly string[]).includes(key);
+}
+
+/** Κενό string = απούσα τιμή (ίδιος κανόνας με το `requireSetting`, T28). */
+function stringOf(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function parseLimit(raw: string | undefined): number {
+  if (raw === undefined) {
+    return DEFAULT_HISTORY_LIMIT;
+  }
+
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HISTORY_LIMIT) {
+    throw new BadRequestException(
+      `Η παράμετρος 'limit' πρέπει να είναι ακέραιος από 1 έως ${MAX_HISTORY_LIMIT}.`,
+    );
+  }
+
+  return limit;
+}
+
+/** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά URL ή σώμα απάντησης. */
+function describe(error: unknown): string {
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : 'unknown_error';
+}

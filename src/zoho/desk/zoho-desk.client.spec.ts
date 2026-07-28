@@ -351,6 +351,92 @@ describe('ZohoDeskClient — addComment', () => {
   });
 });
 
+/**
+ * Discovery για τη φόρμα ρυθμίσεων (T31): τα IDs επιλέγονται από λίστα αντί
+ * να ανακαλύπτονται με script. Τα ονόματα των πεδίων είναι αυτά που είδε
+ * ζωντανά το `scripts/zoho-discover.mjs` — `companyName`, όχι `name`.
+ */
+describe('ZohoDeskClient — listOrganizations', () => {
+  it('χαρτογραφεί id/companyName σε { id, name }', async () => {
+    nock(DESK_HOST)
+      .get('/api/v1/organizations')
+      .reply(200, {
+        data: [
+          { id: 660405058, companyName: 'Pointer', portalName: 'pointergr' },
+          {
+            id: '919565358',
+            portalName: 'pointergr1774953979901',
+          },
+        ],
+      });
+
+    const { client } = createHarness();
+
+    await expect(client.listOrganizations()).resolves.toEqual([
+      { id: '660405058', name: 'Pointer' },
+      { id: '919565358', name: 'pointergr1774953979901' },
+    ]);
+  });
+
+  it('πετά ZohoApiError σε αποτυχία — ποτέ κενή λίστα', async () => {
+    nock(DESK_HOST).get('/api/v1/organizations').times(5).reply(500);
+
+    const { client } = createHarness();
+
+    await expect(client.listOrganizations()).rejects.toBeInstanceOf(
+      ZohoApiError,
+    );
+  });
+});
+
+describe('ZohoDeskClient — listDepartments', () => {
+  /**
+   * Το δεύτερο τμήμα έχει **αριθμητικό** id και χωρίς `isDefault` — και τα δύο
+   * τα κανονικοποιεί ο client.
+   *
+   * Το id είναι σκόπιμα μικρό: τα πραγματικά ids του Desk (`1320663…044`)
+   * ξεπερνούν το `Number.MAX_SAFE_INTEGER`, οπότε ως JSON **αριθμοί** θα είχαν
+   * ήδη χαλάσει μέσα στο `JSON.parse` — γι' αυτό το Zoho τα στέλνει ως strings.
+   * Ένα fixture με τέτοιο αριθμό θα έλεγχε μια περίπτωση που δεν υπάρχει.
+   */
+  const DEPARTMENTS = {
+    data: [
+      { id: '1320663000000006907', name: 'Support', isDefault: true },
+      { id: 1320663, name: 'Sales' },
+    ],
+  };
+
+  it('ζητά μόνο τα ενεργά departments του αποθηκευμένου org', async () => {
+    nock(DESK_HOST, { reqheaders: { orgId: ORG_ID } })
+      .get('/api/v1/departments')
+      .query({ isEnabled: 'true' })
+      .reply(200, DEPARTMENTS);
+
+    const { client } = createHarness();
+
+    await expect(client.listDepartments()).resolves.toEqual([
+      { id: '1320663000000006907', name: 'Support', isDefault: true },
+      { id: '1320663', name: 'Sales', isDefault: false },
+    ]);
+  });
+
+  /**
+   * Ο χρήστης αλλάζει org στη φόρμα και βλέπει αμέσως τα departments του —
+   * πριν σωθεί οτιδήποτε. Το ίδιο μονοπάτι επικυρώνει το «ανήκει το τμήμα στο
+   * org;» πάνω στις **υποψήφιες** τιμές.
+   */
+  it('στέλνει το orgId της παραμέτρου, όχι της αποθηκευμένης ρύθμισης', async () => {
+    nock(DESK_HOST, { reqheaders: { orgId: '919565358' } })
+      .get('/api/v1/departments')
+      .query({ isEnabled: 'true' })
+      .reply(200, DEPARTMENTS);
+
+    const { client } = createHarness();
+
+    await expect(client.listDepartments('919565358')).resolves.toHaveLength(2);
+  });
+});
+
 describe('ZohoDeskClient — orgId σε κάθε προσπάθεια (και retries)', () => {
   it('ξαναστέλνει το header orgId σε επανάληψη μετά από 429', async () => {
     const seenOrgHeaders: Array<string | undefined> = [];

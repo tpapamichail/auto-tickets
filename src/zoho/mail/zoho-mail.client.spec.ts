@@ -10,6 +10,7 @@ import { SettingsService } from '../../config/settings.service';
 import type { SettingsSnapshot } from '../../config/settings.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import {
+  ZohoMailAccountWire,
   ZohoMailApiEnvelope,
   ZohoMailContentWire,
   ZohoMailFolderWire,
@@ -438,6 +439,76 @@ describe('ZohoMailClient — listFolders', () => {
   });
 });
 
+/**
+ * `GET /api/accounts` — η λίστα λογαριασμών του token (T31).
+ *
+ * Υπάρχει επειδή το `zohoMailAccountId` είναι **υποχρεωτική** ρύθμιση: χωρίς
+ * αυτό το endpoint θα ήταν το μοναδικό ID που ο χρήστης πρέπει ακόμη να βρει
+ * τρέχοντας script.
+ */
+describe('ZohoMailClient — listAccounts', () => {
+  it('χαρτογραφεί accountId/primaryEmailAddress/accountDisplayName', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailAccountWire[]>>('accounts.json');
+    nock(MAIL_HOST).get('/api/accounts').reply(200, fixture);
+
+    const { client } = createClient();
+
+    const accounts = await client.listAccounts();
+
+    expect(accounts[0]).toEqual({
+      accountId: '4694303000000008002',
+      primaryEmail: 'thomas@pointer.gr',
+      displayName: 'thomaspb',
+    });
+  });
+
+  /** Το `primaryEmailAddress` λείπει σε λογαριασμούς τύπου alias/group. */
+  it('πέφτει στο mailboxAddress όταν λείπει το primaryEmailAddress', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailAccountWire[]>>('accounts.json');
+    nock(MAIL_HOST).get('/api/accounts').reply(200, fixture);
+
+    const { client } = createClient();
+
+    const accounts = await client.listAccounts();
+
+    expect(accounts[1]).toEqual({
+      accountId: '4694303000000008003',
+      primaryEmail: 'support@pointer.gr',
+      displayName: '',
+    });
+  });
+
+  it('πετά ZohoApiError όταν το Zoho δεν απαντά — ποτέ κενή λίστα', async () => {
+    nock(MAIL_HOST).get('/api/accounts').times(5).reply(503);
+
+    const { client } = createClient();
+
+    await expect(client.listAccounts()).rejects.toBeInstanceOf(ZohoApiError);
+  });
+});
+
+/**
+ * Το `listFolders()` δέχεται **προαιρετικό** accountId (T31): το UI ζητά τους
+ * φακέλους ενός λογαριασμού που ο χρήστης μόλις διάλεξε και δεν έχει σωθεί
+ * ακόμη πουθενά — και το ίδιο μονοπάτι επικυρώνει τους υποψήφιους φακέλους
+ * πριν την αποθήκευση.
+ */
+describe('ZohoMailClient — listFolders με ρητό accountId', () => {
+  it('χρησιμοποιεί τον λογαριασμό της παραμέτρου αντί της αποθηκευμένης ρύθμισης', async () => {
+    const fixture =
+      loadFixture<ZohoMailApiEnvelope<ZohoMailFolderWire[]>>('folders.json');
+    nock(MAIL_HOST).get('/api/accounts/OTHER-ACC/folders').reply(200, fixture);
+
+    const { client } = createClient();
+
+    const folders = await client.listFolders('OTHER-ACC');
+
+    expect(folders).toHaveLength(6);
+  });
+});
+
 describe('ZohoMailClient — κληρονομεί τη συμπεριφορά retry/backoff/401 του ZohoHttpClient', () => {
   it('429 → backoff → επιτυχία στην τρίτη προσπάθεια', async () => {
     let calls = 0;
@@ -617,6 +688,23 @@ describe('ZohoMailClient — έλεγχος φακέλων (D15)', () => {
     expect(result.ok === false && result.detail).toMatch(
       /ZOHO_MAIL_SKIPPED_FOLDER_ID/,
     );
+  });
+
+  /**
+   * T31: το validation πριν την αποθήκευση τρέχει πάνω στο **υποψήφιο**
+   * snapshot. Ένα PUT που αλλάζει ταυτόχρονα λογαριασμό και φακέλους πρέπει να
+   * ελέγξει τους νέους φακέλους στον **νέο** λογαριασμό — αλλιώς περνά ρύθμιση
+   * που θα σκάσει στην πρώτη μετακίνηση μηνύματος.
+   */
+  it('ελέγχει τους φακέλους του υποψήφιου λογαριασμού, όχι του αποθηκευμένου', async () => {
+    nock(MAIL_HOST).get('/api/accounts/NEW-ACC/folders').reply(200, FOLDERS);
+
+    const result = await bootClient().verifyFolders({
+      ...bootSettings(),
+      zohoMailAccountId: 'NEW-ACC',
+    });
+
+    expect(result).toEqual({ ok: true });
   });
 
   it('επιστρέφει unreachable —όχι exception— όταν το Zoho δεν απαντά', async () => {

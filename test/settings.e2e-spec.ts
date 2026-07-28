@@ -1,0 +1,503 @@
+import { INestApplication } from '@nestjs/common';
+import { MongooseModule, getConnectionToken } from '@nestjs/mongoose';
+import { Test } from '@nestjs/testing';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { Connection } from 'mongoose';
+import request from 'supertest';
+import { App } from 'supertest/types';
+
+import { OpenRouterClient } from '../src/classification/llm/openrouter.client';
+import { AppConfigService } from '../src/config/app-config.service';
+import { ReadinessService } from '../src/config/readiness.service';
+import {
+  SETTINGS_DEFINITION,
+  SETTING_KEYS,
+} from '../src/config/settings.schema';
+import { SettingsService } from '../src/config/settings.service';
+import { DiscoveryController } from '../src/admin/discovery.controller';
+import { SettingsController } from '../src/admin/settings.controller';
+import { BearerGuard } from '../src/admin/bearer.guard';
+import { MetricsService } from '../src/metrics/metrics.service';
+import { PersistenceModule } from '../src/persistence/persistence.module';
+import { ZohoDeskClient } from '../src/zoho/desk/zoho-desk.client';
+import { ZohoMailClient } from '../src/zoho/mail/zoho-mail.client';
+
+const ADMIN_TOKEN = 'e2e-admin-token-0123456789';
+
+/** Ένα «secret» που δεν είναι στη βάση (D17) και δεν πρέπει να διαρρεύσει. */
+const BOOTSTRAP_SECRET = 'sk-or-v1-δεν-πρέπει-να-φανεί-ποτέ';
+
+interface SettingsViewBody {
+  values: Record<string, unknown>;
+  version: number;
+  resolvedFrom: Record<string, string>;
+  ready: boolean;
+  problems: { code: string; setting: string; detail: string }[];
+}
+
+interface ErrorBody {
+  statusCode: number;
+  message?: string;
+  errors?: { setting: string; message: string }[];
+  problems?: { code: string; setting: string; detail: string }[];
+  expectedVersion?: number;
+  currentVersion?: number | null;
+}
+
+interface HistoryBody {
+  entries: {
+    version: number;
+    changes: { key: string; from: unknown; to: unknown }[];
+    changedAt: string;
+    changedBy: string;
+  }[];
+}
+
+/** Οι υποχρεωτικές ρυθμίσεις, όπως θα τις έστελνε η φόρμα με ένα PUT. */
+const FULL_CONFIG = {
+  zohoMailAccountId: 'ACC-1',
+  zohoMailInboxFolderId: 'F-inbox',
+  zohoMailReviewFolderId: 'F-review',
+  zohoMailTicketedFolderId: 'F-ticketed',
+  zohoMailSkippedFolderId: 'F-skipped',
+  zohoDeskOrgId: 'ORG-1',
+  zohoDeskDefaultDepartmentId: 'DEP-1',
+  openRouterModel: 'vendor/model-x',
+};
+
+/**
+ * **End-to-end του API ρυθμίσεων** (T31) — το συμβόλαιο πάνω στο οποίο θα
+ * χτιστεί το Nuxt UI, πάνω σε αληθινή Mongo.
+ *
+ * Τι είναι πραγματικό και τι όχι:
+ *
+ * - **Mongo: `MongoMemoryReplSet`.** Replica set επειδή το `save()` γράφει
+ *   ρύθμιση και ιστορικό μέσα σε transaction (T32) — σε standalone instance
+ *   κάθε PUT θα έσκαγε. Ό,τι γράφεται ελέγχεται με αληθινές αναγνώσεις.
+ * - **`SettingsService`, `ReadinessService`, repositories: πραγματικά.** Η
+ *   αλυσίδα Mongo → env → default, το optimistic locking και το ιστορικό
+ *   είναι ακριβώς αυτό που ελέγχεται εδώ.
+ * - **Zoho / OpenRouter: stubs.** Είναι τα σύνορα του συστήματος· πραγματικές
+ *   κλήσεις θα σήμαιναν χρέωση tokens σε κάθε `pnpm test:e2e`.
+ */
+describe('API ρυθμίσεων (e2e)', () => {
+  let mongod: MongoMemoryReplSet;
+  let connection: Connection;
+  let app: INestApplication<App>;
+
+  let verifyFolders: jest.Mock;
+  let verifyModel: jest.Mock;
+  let listAccounts: jest.Mock;
+  let listFolders: jest.Mock;
+  let listOrganizations: jest.Mock;
+  let listDepartments: jest.Mock;
+  let listModels: jest.Mock;
+
+  /** Οι τιμές του περιβάλλοντος πριν τα tests — επιστρέφονται στο τέλος. */
+  const savedEnv = new Map<string, string | undefined>();
+
+  const get = (path: string) =>
+    request(app.getHttpServer())
+      .get(path)
+      .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+
+  const put = (body: unknown) =>
+    request(app.getHttpServer())
+      .put('/admin/settings')
+      .set('Authorization', `Bearer ${ADMIN_TOKEN}`)
+      .send(body as object);
+
+  const currentSettings = async (): Promise<SettingsViewBody> =>
+    (await get('/admin/settings').expect(200)).body as SettingsViewBody;
+
+  beforeAll(async () => {
+    // Το περιβάλλον του runner δεν επιτρέπεται να καθορίζει το αποτέλεσμα: η
+    // αλυσίδα του D17 διαβάζει `process.env`, οπότε το test ξεκινά από
+    // **αρύθμιστο** σύστημα και ορίζει ρητά τη μία μεταβλητή που το αφορά.
+    for (const key of SETTING_KEYS) {
+      const name = SETTINGS_DEFINITION[key].env;
+      savedEnv.set(name, process.env[name]);
+      delete process.env[name];
+    }
+    // Μία ρύθμιση από το `.env`: αποδεικνύει ότι το `resolvedFrom` ξεχωρίζει
+    // env από βάση, και ότι η εγγραφή στη βάση την υπερισχύει.
+    process.env.MAX_CONTENT_CHARS = '4321';
+
+    mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+
+    verifyFolders = jest.fn().mockResolvedValue({ ok: true });
+    verifyModel = jest.fn().mockResolvedValue({ supported: true });
+    listAccounts = jest.fn().mockResolvedValue([
+      {
+        accountId: 'ACC-1',
+        primaryEmail: 'thomas@pointer.gr',
+        displayName: 'thomaspb',
+      },
+    ]);
+    listFolders = jest
+      .fn()
+      .mockResolvedValue([
+        { folderId: 'F-inbox', name: 'Inbox', path: '/Inbox', type: 'Inbox' },
+      ]);
+    listOrganizations = jest
+      .fn()
+      .mockResolvedValue([{ id: 'ORG-1', name: 'Pointer' }]);
+    listDepartments = jest
+      .fn()
+      .mockResolvedValue([{ id: 'DEP-1', name: 'Support', isDefault: true }]);
+    listModels = jest.fn().mockResolvedValue([
+      {
+        id: 'vendor/model-x',
+        name: 'Vendor: Model X',
+        supportedParameters: ['structured_outputs'],
+      },
+      { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+    ]);
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [MongooseModule.forRoot(mongod.getUri()), PersistenceModule],
+      controllers: [SettingsController, DiscoveryController],
+      providers: [
+        BearerGuard,
+        SettingsService,
+        ReadinessService,
+        {
+          provide: AppConfigService,
+          useValue: {
+            adminBearerToken: ADMIN_TOKEN,
+            openRouterApiKey: BOOTSTRAP_SECRET,
+          },
+        },
+        {
+          provide: ZohoMailClient,
+          useValue: { verifyFolders, listAccounts, listFolders },
+        },
+        {
+          provide: ZohoDeskClient,
+          useValue: { listOrganizations, listDepartments },
+        },
+        {
+          provide: OpenRouterClient,
+          useValue: {
+            verifyModelSupportsStructuredOutputs: verifyModel,
+            listModels,
+          },
+        },
+        {
+          provide: MetricsService,
+          useValue: {
+            setSettingsReady: jest.fn(),
+            recordSettingsProblem: jest.fn(),
+          },
+        },
+      ],
+    }).compile();
+
+    connection = moduleRef.get<Connection>(getConnectionToken());
+    await connection.syncIndexes();
+
+    app = moduleRef.createNestApplication();
+    await app.init();
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+    delete process.env.MAX_CONTENT_CHARS;
+
+    await app?.close();
+    await connection?.close();
+    await mongod?.stop();
+  }, 30_000);
+
+  /** Το D18 στην πράξη: το API απαντά **πριν** ρυθμιστεί οτιδήποτε. */
+  describe('αρύθμιστο σύστημα', () => {
+    it('το GET /admin/settings απαντά κανονικά και λέει τι λείπει', async () => {
+      const body = await currentSettings();
+
+      expect(body.version).toBe(0);
+      expect(body.ready).toBe(false);
+      expect(body.problems.map((problem) => problem.code)).toContain(
+        'MISSING_SETTING',
+      );
+      expect(body.values.zohoMailAccountId).toBeUndefined();
+    });
+
+    it('το schema της φόρμας είναι διαθέσιμο πριν υπάρξει καμία ρύθμιση', async () => {
+      const response = await get('/admin/settings/schema').expect(200);
+      const body = response.body as { fields: { key: string }[] };
+
+      expect(body.fields.map((field) => field.key)).toEqual([...SETTING_KEYS]);
+    });
+
+    it('το ιστορικό είναι κενό, όχι σφάλμα', async () => {
+      const response = await get('/admin/settings/history').expect(200);
+
+      expect((response.body as HistoryBody).entries).toEqual([]);
+    });
+
+    it('η τιμή του .env φαίνεται ως env, όχι ως db', async () => {
+      const body = await currentSettings();
+
+      expect(body.values.maxContentChars).toBe(4321);
+      expect(body.resolvedFrom.maxContentChars).toBe('env');
+      expect(body.resolvedFrom.shadowMode).toBe('default');
+    });
+  });
+
+  describe('χωρίς bearer token', () => {
+    it.each([
+      '/admin/settings',
+      '/admin/settings/schema',
+      '/admin/settings/history',
+      '/admin/discovery/mail/accounts',
+      '/admin/discovery/mail/folders',
+      '/admin/discovery/desk/organizations',
+      '/admin/discovery/desk/departments',
+      '/admin/discovery/llm/models',
+    ])('GET %s → 401', async (path) => {
+      await request(app.getHttpServer()).get(path).expect(401);
+    });
+
+    it('PUT /admin/settings → 401', async () => {
+      await request(app.getHttpServer())
+        .put('/admin/settings')
+        .send({ values: {}, expectedVersion: 0 })
+        .expect(401);
+    });
+  });
+
+  describe('PUT που δεν περνά το validation δεν γράφει τίποτα', () => {
+    it('άκυρος τύπος → 400 με το όνομα του πεδίου', async () => {
+      const response = await put({
+        values: { pollPageSize: 'πολλά' },
+        expectedVersion: 0,
+      }).expect(400);
+      const body = response.body as ErrorBody;
+
+      expect(body.errors?.[0].setting).toBe('pollPageSize');
+      expect((await currentSettings()).version).toBe(0);
+    });
+
+    it('ανύπαρκτο folder id → 422 FOLDER_NOT_FOUND και καμία εγγραφή', async () => {
+      verifyFolders.mockResolvedValueOnce({
+        ok: false,
+        reason: 'missing',
+        missing: ['zohoMailReviewFolderId'],
+        detail: 'Ο φάκελος 12345 δεν υπάρχει στον λογαριασμό.',
+      });
+
+      const response = await put({
+        values: { ...FULL_CONFIG, zohoMailReviewFolderId: '12345' },
+        expectedVersion: 0,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'FOLDER_NOT_FOUND',
+        setting: 'zohoMailReviewFolderId',
+      });
+
+      // Το επόμενο GET δίνει τις παλιές τιμές: τίποτα δεν γράφτηκε.
+      const after = await currentSettings();
+      expect(after.version).toBe(0);
+      expect(after.values.zohoMailAccountId).toBeUndefined();
+    });
+
+    it('μοντέλο χωρίς structured_outputs → 422 MODEL_UNSUPPORTED', async () => {
+      verifyModel.mockResolvedValueOnce({
+        supported: false,
+        reason: 'unsupported',
+        detail: 'Το μοντέλο "vendor/weak" δεν υποστηρίζει structured_outputs.',
+      });
+
+      const response = await put({
+        values: { openRouterModel: 'vendor/weak' },
+        expectedVersion: 0,
+      }).expect(422);
+
+      expect((response.body as ErrorBody).problems?.[0].code).toBe(
+        'MODEL_UNSUPPORTED',
+      );
+      expect((await currentSettings()).version).toBe(0);
+    });
+
+    it('ξεπερασμένο expectedVersion σε κενή βάση → 409', async () => {
+      await put({ values: { shadowMode: false }, expectedVersion: 7 }).expect(
+        409,
+      );
+    });
+  });
+
+  describe('επιτυχής PUT', () => {
+    it('γράφει, αυξάνει το version και επιστρέφει το νέο snapshot', async () => {
+      const response = await put({
+        values: { ...FULL_CONFIG, shadowMode: false },
+        expectedVersion: 0,
+      }).expect(200);
+      const body = response.body as SettingsViewBody;
+
+      expect(body.version).toBe(1);
+      expect(body.values.zohoMailAccountId).toBe('ACC-1');
+      expect(body.values.shadowMode).toBe(false);
+      expect(body.ready).toBe(true);
+      expect(verifyFolders).toHaveBeenCalled();
+      expect(verifyModel).toHaveBeenCalledWith('vendor/model-x');
+      expect(listDepartments).toHaveBeenCalledWith('ORG-1');
+    });
+
+    it('το GET δείχνει τις νέες τιμές με resolvedFrom: db', async () => {
+      const body = await currentSettings();
+
+      expect(body.version).toBe(1);
+      expect(body.values.zohoDeskOrgId).toBe('ORG-1');
+      expect(body.resolvedFrom.zohoDeskOrgId).toBe('db');
+      // Ό,τι δεν στάλθηκε δεν γράφτηκε: το env εξακολουθεί να ισχύει.
+      expect(body.resolvedFrom.maxContentChars).toBe('env');
+      expect(body.ready).toBe(true);
+      expect(body.problems).toEqual([]);
+    });
+
+    it('το ιστορικό έχει την εγγραφή με τα πεδία που άλλαξαν', async () => {
+      const response = await get('/admin/settings/history').expect(200);
+      const body = response.body as HistoryBody;
+
+      expect(body.entries).toHaveLength(1);
+      expect(body.entries[0].version).toBe(1);
+      expect(body.entries[0].changedBy).toBe('admin-api');
+
+      const changed = body.entries[0].changes.map((change) => change.key);
+      expect(changed).toContain('zohoMailAccountId');
+      expect(changed).toContain('shadowMode');
+    });
+
+    it('δεύτερο PUT με το παλιό version → 409 με το τρέχον version', async () => {
+      const response = await put({
+        values: { shadowMode: true },
+        expectedVersion: 0,
+      }).expect(409);
+      const body = response.body as ErrorBody;
+
+      expect(body.expectedVersion).toBe(0);
+      expect(body.currentVersion).toBe(1);
+      expect((await currentSettings()).values.shadowMode).toBe(false);
+    });
+
+    it('PUT με το σωστό version περνά και δίνει version 2', async () => {
+      const response = await put({
+        values: { shadowMode: true },
+        expectedVersion: 1,
+      }).expect(200);
+
+      expect((response.body as SettingsViewBody).version).toBe(2);
+    });
+  });
+
+  describe('discovery', () => {
+    it('mail/accounts, mail/folders, desk/*, llm/models απαντούν λίστες', async () => {
+      const accounts = await get('/admin/discovery/mail/accounts').expect(200);
+      const folders = await get('/admin/discovery/mail/folders').expect(200);
+      const organizations = await get(
+        '/admin/discovery/desk/organizations',
+      ).expect(200);
+      const departments = await get(
+        '/admin/discovery/desk/departments?orgId=ORG-1',
+      ).expect(200);
+      const models = await get('/admin/discovery/llm/models').expect(200);
+
+      expect(accounts.body).toEqual([
+        { id: 'ACC-1', name: 'thomaspb', primaryEmail: 'thomas@pointer.gr' },
+      ]);
+      expect(folders.body).toEqual([
+        { id: 'F-inbox', path: '/Inbox', name: 'Inbox' },
+      ]);
+      expect(organizations.body).toEqual([{ id: 'ORG-1', name: 'Pointer' }]);
+      expect(departments.body).toEqual([
+        { id: 'DEP-1', name: 'Support', isDefault: true },
+      ]);
+      // Και τα δύο μοντέλα, με σημαία — κανένα δεν φιλτράρεται.
+      expect(models.body).toEqual([
+        {
+          id: 'vendor/model-x',
+          name: 'Vendor: Model X',
+          supportsStructuredOutputs: true,
+        },
+        {
+          id: 'vendor/legacy',
+          name: 'Vendor: Legacy',
+          supportsStructuredOutputs: false,
+        },
+      ]);
+    });
+
+    it('αποτυχία του Zoho → 502, ποτέ κενή λίστα', async () => {
+      listFolders.mockRejectedValueOnce(new Error('boom'));
+
+      const response = await get(
+        '/admin/discovery/mail/folders?accountId=ACC-Δ',
+      ).expect(502);
+
+      expect((response.body as ErrorBody).message).toMatch(/Zoho Mail/);
+      expect(response.body).not.toEqual([]);
+    });
+  });
+
+  /**
+   * Το ρητό acceptance του D17: τα bootstrap secrets δεν είναι στη βάση και
+   * **δεν** εκτίθενται από κανένα endpoint — ούτε masked, ούτε μέσω του
+   * `resolvedFrom`, ούτε μέσω μηνύματος σφάλματος, ούτε μέσω του ιστορικού.
+   */
+  describe('κανένα secret δεν διαρρέει', () => {
+    it('καμία απάντηση δεν περιέχει bearer token ή κλειδί API', async () => {
+      // Σειριακά, όχι με `Promise.all`: ο ίδιος supertest server με πολλές
+      // ταυτόχρονες συνδέσεις δίνει σποραδικά ECONNRESET — θόρυβος που δεν
+      // έχει σχέση με αυτό που ελέγχεται εδώ.
+      const bodies: string[] = [];
+      for (const path of [
+        '/admin/settings',
+        '/admin/settings/schema',
+        '/admin/settings/history',
+        '/admin/discovery/mail/accounts',
+        '/admin/discovery/llm/models',
+      ]) {
+        bodies.push(JSON.stringify((await get(path)).body));
+      }
+
+      const failed = await put({
+        values: { ZOHO_CLIENT_SECRET: 'x' },
+        expectedVersion: 2,
+      }).expect(400);
+      bodies.push(JSON.stringify(failed.body));
+
+      for (const body of bodies) {
+        expect(body).not.toContain(ADMIN_TOKEN);
+        expect(body).not.toContain(BOOTSTRAP_SECRET);
+        expect(body).not.toContain('sk-or-v1');
+      }
+    });
+
+    it('το schema της φόρμας δηλώνει μόνο λειτουργικές ρυθμίσεις', async () => {
+      const response = await get('/admin/settings/schema').expect(200);
+      const body = response.body as { fields: { env: string }[] };
+      const envNames = body.fields.map((field) => field.env);
+
+      for (const secret of [
+        'ZOHO_CLIENT_SECRET',
+        'ZOHO_CLIENT_ID',
+        'ZOHO_MAIL_REFRESH_TOKEN',
+        'ZOHO_DESK_REFRESH_TOKEN',
+        'OPENROUTER_API_KEY',
+        'ADMIN_BEARER_TOKEN',
+        'TOKEN_ENCRYPTION_KEY',
+        'MONGO_URI',
+      ]) {
+        expect(envNames).not.toContain(secret);
+      }
+    });
+  });
+});

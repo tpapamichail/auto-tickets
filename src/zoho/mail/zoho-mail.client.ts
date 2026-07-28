@@ -7,8 +7,10 @@ import { SettingsService } from '../../config/settings.service';
 import { requireSetting } from '../../config/settings.types';
 import { MailMessageSummary } from '../../processing/pipeline.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
+import { MailAccount } from './dto/mail-account.dto';
 import { MailFolder } from './dto/mail-folder.dto';
 import {
+  ZohoMailAccountWire,
   ZohoMailApiEnvelope,
   ZohoMailContentWire,
   ZohoMailFolderWire,
@@ -36,8 +38,17 @@ export type MailFolderSettingKey = (typeof MAIL_FOLDER_SETTING_KEYS)[number];
  * Ό,τι ακριβώς χρειάζεται ο έλεγχος — όχι ολόκληρο snapshot. Έτσι τον καλεί
  * και το validation **πριν** την αποθήκευση (T31), που δουλεύει πάνω σε τιμές
  * που δεν έχουν γραφτεί ακόμη πουθενά.
+ *
+ * Το `zohoMailAccountId` είναι προαιρετικό και υπάρχει ακριβώς για εκείνη την
+ * κλήση: ένα PUT που αλλάζει **ταυτόχρονα** λογαριασμό και φακέλους πρέπει να
+ * ελέγξει τους νέους φακέλους στον **νέο** λογαριασμό. Όταν λείπει, ισχύει ο
+ * αποθηκευμένος λογαριασμός — δηλαδή ό,τι έκανε ο έλεγχος πάντα (readiness).
  */
-export type MailFolderSettings = Readonly<Record<MailFolderSettingKey, string>>;
+export type MailFolderSettings = Readonly<
+  Record<MailFolderSettingKey, string>
+> & {
+  readonly zohoMailAccountId?: string;
+};
 
 /** Το αποτέλεσμα του ελέγχου του D15 — ποτέ exception, πάντα απάντηση. */
 export type FolderVerification =
@@ -112,7 +123,7 @@ export class ZohoMailClient {
     let folders: MailFolder[];
 
     try {
-      folders = await this.listFolders();
+      folders = await this.listFolders(settings.zohoMailAccountId);
     } catch {
       // Σκόπιμα δεν προωθείται το σφάλμα: μπορεί να περιέχει URL/σώμα.
       return {
@@ -230,16 +241,40 @@ export class ZohoMailClient {
     });
   }
 
-  /** `GET /folders` — όλοι οι φάκελοι του λογαριασμού. */
-  async listFolders(): Promise<MailFolder[]> {
+  /**
+   * `GET /folders` — όλοι οι φάκελοι ενός λογαριασμού.
+   *
+   * Χωρίς όρισμα ισχύει ο λογαριασμός των ρυθμίσεων. Με όρισμα, ο λογαριασμός
+   * που ζήτησε ο καλών: το UI δείχνει φακέλους ενός λογαριασμού που ο χρήστης
+   * μόλις διάλεξε και δεν έχει αποθηκευτεί ακόμη (T31).
+   */
+  async listFolders(accountId?: string): Promise<MailFolder[]> {
     const response = await this.http.json<
       ZohoMailApiEnvelope<ZohoMailFolderWire[]>
     >({
       method: 'GET',
-      path: `/api/accounts/${await this.accountId()}/folders`,
+      path: `/api/accounts/${accountId ?? (await this.accountId())}/folders`,
     });
 
     return (response.data ?? []).map(toMailFolder);
+  }
+
+  /**
+   * `GET /api/accounts` — οι λογαριασμοί στους οποίους έχει πρόσβαση το token.
+   *
+   * **Πετά** σε αποτυχία (δεν επιστρέφει κενή λίστα): ο καλών τη μεταφράζει σε
+   * `502`. Κενή λίστα θα σήμαινε «δεν υπάρχουν λογαριασμοί» και θα έστελνε τον
+   * χρήστη να ψάχνει λάθος πράγμα.
+   */
+  async listAccounts(): Promise<MailAccount[]> {
+    const response = await this.http.json<
+      ZohoMailApiEnvelope<ZohoMailAccountWire[]>
+    >({
+      method: 'GET',
+      path: '/api/accounts',
+    });
+
+    return (response.data ?? []).map(toMailAccount);
   }
 }
 
@@ -272,6 +307,19 @@ function toMailMessageSummary(wire: ZohoMailMessageWire): MailMessageSummary {
     ...summary,
     ...(name !== undefined ? { fromName: name } : {}),
     ...(hasAttachment !== undefined ? { hasAttachment } : {}),
+  };
+}
+
+/**
+ * `ZohoMailAccountWire` → `MailAccount`. Το `primaryEmailAddress` λείπει σε
+ * λογαριασμούς που δεν το δηλώνουν (alias/group) — ίδιο fallback με το
+ * `scripts/zoho-discover.mjs`, ώστε script και API να δείχνουν τα ίδια.
+ */
+function toMailAccount(wire: ZohoMailAccountWire): MailAccount {
+  return {
+    accountId: String(wire.accountId),
+    primaryEmail: wire.primaryEmailAddress ?? wire.mailboxAddress ?? '',
+    displayName: wire.accountDisplayName ?? '',
   };
 }
 

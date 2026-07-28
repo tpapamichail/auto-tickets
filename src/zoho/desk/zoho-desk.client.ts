@@ -5,10 +5,20 @@ import { SettingsService } from '../../config/settings.service';
 import { requireSetting } from '../../config/settings.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import { CreateContactInput, DeskContact } from './dto/contact.dto';
+import {
+  DeskDepartment,
+  DeskDepartmentWire,
+  DeskOrganization,
+  DeskOrganizationWire,
+} from './dto/desk-discovery.dto';
 import { CreateTicketInput, DeskTicket } from './dto/ticket.dto';
 
 interface ContactSearchResponse {
   readonly data?: readonly DeskContact[];
+}
+
+interface DeskListResponse<T> {
+  readonly data?: readonly T[];
 }
 
 /**
@@ -104,6 +114,46 @@ export class ZohoDeskClient {
     });
   }
 
+  /**
+   * `GET /api/v1/organizations` — τα orgs στα οποία έχει πρόσβαση το token.
+   *
+   * **Χωρίς header orgId**: εδώ ρωτάμε ποια orgs υπάρχουν, δεν δουλεύουμε μέσα
+   * σε κάποιο. Με το header, ένα λάθος αποθηκευμένο orgId (D14: το production
+   * org απαντά 403 στο token του demo) θα εμπόδιζε ακριβώς την κλήση που
+   * υπάρχει για να διορθωθεί.
+   */
+  async listOrganizations(): Promise<DeskOrganization[]> {
+    const response = await this.http.json<
+      DeskListResponse<DeskOrganizationWire>
+    >({
+      method: 'GET',
+      path: '/api/v1/organizations',
+    });
+
+    return (response.data ?? []).map(toDeskOrganization);
+  }
+
+  /**
+   * `GET /api/v1/departments?isEnabled=true` — τα ενεργά τμήματα ενός org.
+   *
+   * Χωρίς όρισμα ισχύει το org των ρυθμίσεων. Με όρισμα, το org που ζήτησε ο
+   * καλών: το UI δείχνει τμήματα καθώς ο χρήστης αλλάζει org (πριν σωθεί
+   * τίποτα) και το validation του T31 ελέγχει το υποψήφιο τμήμα ως προς το
+   * **υποψήφιο** org.
+   */
+  async listDepartments(orgId?: string): Promise<DeskDepartment[]> {
+    const response = await this.http.json<DeskListResponse<DeskDepartmentWire>>(
+      {
+        method: 'GET',
+        path: '/api/v1/departments',
+        query: { isEnabled: true },
+        headers: orgId === undefined ? await this.headers() : { orgId },
+      },
+    );
+
+    return (response.data ?? []).map(toDeskDepartment);
+  }
+
   async addComment(ticketId: string, body: string): Promise<void> {
     await this.http.send({
       method: 'POST',
@@ -112,4 +162,24 @@ export class ZohoDeskClient {
       headers: await this.headers(),
     });
   }
+}
+
+/**
+ * `DeskOrganizationWire` → `DeskOrganization`. Το όνομα του org είναι το
+ * `companyName`· το `portalName` είναι το fallback που χρησιμοποιεί και το
+ * `scripts/zoho-discover.mjs` (η τεκμηρίωση λέει σκέτο `name` — δεν υπάρχει).
+ */
+function toDeskOrganization(wire: DeskOrganizationWire): DeskOrganization {
+  return {
+    id: String(wire.id),
+    name: wire.companyName ?? wire.portalName ?? '',
+  };
+}
+
+function toDeskDepartment(wire: DeskDepartmentWire): DeskDepartment {
+  return {
+    id: String(wire.id),
+    name: wire.name,
+    isDefault: wire.isDefault === true,
+  };
 }

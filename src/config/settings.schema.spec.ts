@@ -288,6 +288,9 @@ describe('SETTINGS_FORM_SCHEMA', () => {
     const controlOf = (key: string) =>
       SETTINGS_FORM_SCHEMA.fields.find((field) => field.key === key)?.control;
 
+    // T31: ο λογαριασμός επιλέγεται από λίστα (`GET /admin/discovery/mail/
+    // accounts`) — ήταν το μοναδικό υποχρεωτικό ID που έμενε να βρεθεί με script.
+    expect(controlOf('zohoMailAccountId')?.type).toBe('account-select');
     expect(controlOf('zohoMailInboxFolderId')?.type).toBe('folder-select');
     expect(controlOf('zohoMailSkippedFolderId')?.type).toBe('folder-select');
     expect(controlOf('zohoDeskOrgId')?.type).toBe('org-select');

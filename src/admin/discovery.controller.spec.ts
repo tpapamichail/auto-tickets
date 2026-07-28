@@ -1,0 +1,296 @@
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { App } from 'supertest/types';
+
+import { OpenRouterClient } from '../classification/llm/openrouter.client';
+import { ZohoApiError } from '../common/errors/domain-errors';
+import { AppConfigService } from '../config/app-config.service';
+import { ZohoDeskClient } from '../zoho/desk/zoho-desk.client';
+import { ZohoMailClient } from '../zoho/mail/zoho-mail.client';
+import { BearerGuard } from './bearer.guard';
+import {
+  DISCOVERY_CACHE_TTL_MS,
+  DiscoveryController,
+} from './discovery.controller';
+
+const ADMIN_TOKEN = 'super-secret-admin-token-1234';
+
+const ACCOUNTS = [
+  {
+    accountId: 'ACC-1',
+    primaryEmail: 'thomas@pointer.gr',
+    displayName: 'thomaspb',
+  },
+  { accountId: 'ACC-2', primaryEmail: 'support@pointer.gr', displayName: '' },
+];
+
+const FOLDERS = [
+  { folderId: 'F-1', name: 'Inbox', path: '/Inbox', type: 'Inbox' },
+  { folderId: 'F-2', name: 'Review', path: '/Review', type: 'Personal' },
+];
+
+const ORGANIZATIONS = [
+  { id: '660405058', name: 'Pointer' },
+  { id: '919565358', name: 'pointergr1774953979901' },
+];
+
+const DEPARTMENTS = [
+  { id: 'DEP-1', name: 'Support', isDefault: true },
+  { id: 'DEP-2', name: 'Sales', isDefault: false },
+];
+
+const MODELS = [
+  {
+    id: 'vendor/model-x',
+    name: 'Vendor: Model X',
+    supportedParameters: ['tools', 'structured_outputs'],
+  },
+  { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+];
+
+interface ErrorBody {
+  statusCode: number;
+  message: string;
+}
+
+describe('DiscoveryController', () => {
+  let app: INestApplication<App>;
+
+  let listAccounts: jest.Mock;
+  let listFolders: jest.Mock;
+  let listOrganizations: jest.Mock;
+  let listDepartments: jest.Mock;
+  let listModels: jest.Mock;
+
+  const get = (path: string) =>
+    request(app.getHttpServer())
+      .get(path)
+      .set('Authorization', `Bearer ${ADMIN_TOKEN}`);
+
+  beforeEach(async () => {
+    listAccounts = jest.fn().mockResolvedValue(ACCOUNTS);
+    listFolders = jest.fn().mockResolvedValue(FOLDERS);
+    listOrganizations = jest.fn().mockResolvedValue(ORGANIZATIONS);
+    listDepartments = jest.fn().mockResolvedValue(DEPARTMENTS);
+    listModels = jest.fn().mockResolvedValue(MODELS);
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [DiscoveryController],
+      providers: [
+        BearerGuard,
+        {
+          provide: AppConfigService,
+          useValue: { adminBearerToken: ADMIN_TOKEN },
+        },
+        {
+          provide: ZohoMailClient,
+          useValue: { listAccounts, listFolders },
+        },
+        {
+          provide: ZohoDeskClient,
+          useValue: { listOrganizations, listDepartments },
+        },
+        { provide: OpenRouterClient, useValue: { listModels } },
+      ],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    jest.restoreAllMocks();
+  });
+
+  describe('αυθεντικοποίηση', () => {
+    it.each([
+      '/admin/discovery/mail/accounts',
+      '/admin/discovery/mail/folders',
+      '/admin/discovery/desk/organizations',
+      '/admin/discovery/desk/departments',
+      '/admin/discovery/llm/models',
+    ])('χωρίς bearer → 401 (%s)', async (path) => {
+      await request(app.getHttpServer()).get(path).expect(401);
+    });
+  });
+
+  describe('GET /admin/discovery/mail/accounts', () => {
+    it('επιστρέφει { id, name, primaryEmail }', async () => {
+      const response = await get('/admin/discovery/mail/accounts').expect(200);
+
+      expect(response.body).toEqual([
+        { id: 'ACC-1', name: 'thomaspb', primaryEmail: 'thomas@pointer.gr' },
+        {
+          // Χωρίς displayName, το email είναι η μόνη ετικέτα που αναγνωρίζει
+          // ο χρήστης — κενό όνομα στη λίστα δεν επιλέγεται.
+          id: 'ACC-2',
+          name: 'support@pointer.gr',
+          primaryEmail: 'support@pointer.gr',
+        },
+      ]);
+    });
+  });
+
+  describe('GET /admin/discovery/mail/folders', () => {
+    it('επιστρέφει { id, path, name }', async () => {
+      const response = await get('/admin/discovery/mail/folders').expect(200);
+
+      expect(response.body).toEqual([
+        { id: 'F-1', path: '/Inbox', name: 'Inbox' },
+        { id: 'F-2', path: '/Review', name: 'Review' },
+      ]);
+      expect(listFolders).toHaveBeenCalledWith(undefined);
+    });
+
+    it('περνά το ?accountId= στον client — οι φάκελοι εξαρτώνται από τον λογαριασμό', async () => {
+      await get('/admin/discovery/mail/folders?accountId=ACC-9').expect(200);
+
+      expect(listFolders).toHaveBeenCalledWith('ACC-9');
+    });
+  });
+
+  describe('GET /admin/discovery/desk', () => {
+    it('organizations → { id, name }', async () => {
+      const response = await get('/admin/discovery/desk/organizations').expect(
+        200,
+      );
+
+      expect(response.body).toEqual(ORGANIZATIONS);
+    });
+
+    it('departments → { id, name, isDefault }', async () => {
+      const response = await get('/admin/discovery/desk/departments').expect(
+        200,
+      );
+
+      expect(response.body).toEqual(DEPARTMENTS);
+      expect(listDepartments).toHaveBeenCalledWith(undefined);
+    });
+
+    it('περνά το ?orgId= ώστε το UI να δείχνει τμήματα πριν σωθεί το org', async () => {
+      await get('/admin/discovery/desk/departments?orgId=919565358').expect(
+        200,
+      );
+
+      expect(listDepartments).toHaveBeenCalledWith('919565358');
+    });
+  });
+
+  describe('GET /admin/discovery/llm/models', () => {
+    /**
+     * Τα ασύμβατα μοντέλα **δεν** φιλτράρονται: το UI τα δείχνει
+     * απενεργοποιημένα με εξήγηση. Ένα μοντέλο που λείπει από τη λίστα
+     * διαβάζεται ως σφάλμα του συστήματος, όχι ως ασυμβατότητα (D10).
+     */
+    it('επιστρέφει ΟΛΑ τα μοντέλα, με σημαία supportsStructuredOutputs', async () => {
+      const response = await get('/admin/discovery/llm/models').expect(200);
+
+      expect(response.body).toEqual([
+        {
+          id: 'vendor/model-x',
+          name: 'Vendor: Model X',
+          supportsStructuredOutputs: true,
+        },
+        {
+          id: 'vendor/legacy',
+          name: 'Vendor: Legacy',
+          supportsStructuredOutputs: false,
+        },
+      ]);
+    });
+  });
+
+  describe('αποτυχία → 502, ποτέ κενή λίστα', () => {
+    it('αποτυχία του Zoho Mail → 502 με σαφή αιτία', async () => {
+      listAccounts.mockRejectedValue(
+        new ZohoApiError({
+          service: 'MAIL',
+          method: 'GET',
+          endpoint: '/api/accounts',
+          status: 401,
+          attempts: 2,
+        }),
+      );
+
+      const response = await get('/admin/discovery/mail/accounts').expect(502);
+      const body = response.body as ErrorBody;
+
+      expect(body.message).toMatch(/Zoho Mail/);
+      expect(body.message).toMatch(/401/);
+    });
+
+    it('αποτυχία του Zoho Desk → 502', async () => {
+      listOrganizations.mockRejectedValue(new Error('boom'));
+
+      const response = await get('/admin/discovery/desk/organizations').expect(
+        502,
+      );
+
+      expect((response.body as ErrorBody).message).toMatch(/Zoho Desk/);
+    });
+
+    it('αποτυχία του OpenRouter → 502', async () => {
+      listModels.mockRejectedValue(new Error('HTTP 500'));
+
+      const response = await get('/admin/discovery/llm/models').expect(502);
+
+      expect((response.body as ErrorBody).message).toMatch(/OpenRouter/);
+    });
+
+    it('το μήνυμα σφάλματος δεν κουβαλά το κείμενο του υποκείμενου σφάλματος', async () => {
+      listModels.mockRejectedValue(new Error('key sk-or-v1-μυστικό'));
+
+      const response = await get('/admin/discovery/llm/models').expect(502);
+
+      expect(JSON.stringify(response.body)).not.toContain('sk-or-v1');
+    });
+  });
+
+  describe('cache 60 δευτερολέπτων', () => {
+    it('δεύτερη κλήση μέσα στο παράθυρο δεν ξαναχτυπά το Zoho', async () => {
+      await get('/admin/discovery/mail/accounts').expect(200);
+      const second = await get('/admin/discovery/mail/accounts').expect(200);
+
+      expect(listAccounts).toHaveBeenCalledTimes(1);
+      expect(second.body).toEqual([
+        { id: 'ACC-1', name: 'thomaspb', primaryEmail: 'thomas@pointer.gr' },
+        {
+          id: 'ACC-2',
+          name: 'support@pointer.gr',
+          primaryEmail: 'support@pointer.gr',
+        },
+      ]);
+    });
+
+    it('διαφορετική παράμετρος → ξεχωριστή εγγραφή cache', async () => {
+      await get('/admin/discovery/mail/folders?accountId=ACC-1').expect(200);
+      await get('/admin/discovery/mail/folders?accountId=ACC-2').expect(200);
+
+      expect(listFolders).toHaveBeenCalledTimes(2);
+    });
+
+    it('το cache λήγει μετά τα 60 δευτερόλεπτα', async () => {
+      const start = Date.now();
+      await get('/admin/discovery/desk/departments').expect(200);
+
+      jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(start + DISCOVERY_CACHE_TTL_MS + 1);
+      await get('/admin/discovery/desk/departments').expect(200);
+
+      expect(listDepartments).toHaveBeenCalledTimes(2);
+    });
+
+    /** Μια αποτυχία δεν επιτρέπεται να «κολλήσει» για ένα λεπτό. */
+    it('η αποτυχία δεν μπαίνει στο cache', async () => {
+      listOrganizations.mockRejectedValueOnce(new Error('boom'));
+
+      await get('/admin/discovery/desk/organizations').expect(502);
+      await get('/admin/discovery/desk/organizations').expect(200);
+
+      expect(listOrganizations).toHaveBeenCalledTimes(2);
+    });
+  });
+});

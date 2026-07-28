@@ -1,6 +1,6 @@
 # T31 — Admin API: ρυθμίσεις + discovery
 
-    Status: todo
+    Status: done
     Phase: 8
     depends_on: T28, T29
     blocks: — (το UI της επόμενης φάσης πατά πάνω σε αυτό το συμβόλαιο)

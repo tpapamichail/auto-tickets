@@ -408,3 +408,71 @@ describe('OpenRouterClient — έλεγχος μοντέλου (D10)', () => {
     ).resolves.toMatchObject({ supported: false, reason: 'unreachable' });
   });
 });
+
+/**
+ * `listModels()` (T31): η λίστα που τροφοδοτεί το `model-select` της φόρμας.
+ *
+ * Ο client μένει **χαζός** — επιστρέφει τα `supported_parameters` όπως ήρθαν
+ * και δεν κρίνει τίποτα. Ποιο μοντέλο είναι συμβατό το υπολογίζει ο
+ * controller, ώστε τα ασύμβατα να φαίνονται απενεργοποιημένα αντί να λείπουν.
+ */
+describe('OpenRouterClient — listModels', () => {
+  function modelsBody(models: unknown[]) {
+    return { data: models };
+  }
+
+  it('επιστρέφει ΟΛΑ τα μοντέλα, μαζί με τα ασύμβατα', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(
+        200,
+        modelsBody([
+          {
+            id: MODEL,
+            name: 'Vendor: Model X',
+            supported_parameters: ['tools', 'structured_outputs'],
+          },
+          { id: 'vendor/legacy', name: 'Vendor: Legacy' },
+        ]),
+      );
+
+    const client = await createClient();
+
+    await expect(client.listModels()).resolves.toEqual([
+      {
+        id: MODEL,
+        name: 'Vendor: Model X',
+        supportedParameters: ['tools', 'structured_outputs'],
+      },
+      { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+    ]);
+  });
+
+  it('χρησιμοποιεί το slug ως όνομα όταν το OpenRouter δεν δίνει name', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(200, modelsBody([{ id: MODEL }]));
+
+    const client = await createClient();
+
+    await expect(client.listModels()).resolves.toEqual([
+      { id: MODEL, name: MODEL, supportedParameters: [] },
+    ]);
+  });
+
+  it('πετά —όχι κενή λίστα— όταν το /models απαντά με σφάλμα', async () => {
+    nock(HOST).get(`${BASE_PATH}/models`).reply(500, 'boom');
+
+    const client = await createClient();
+
+    await expect(client.listModels()).rejects.toThrow();
+  });
+
+  it('πετά όταν το OpenRouter είναι απροσπέλαστο', async () => {
+    nock(HOST).get(`${BASE_PATH}/models`).replyWithError('ECONNREFUSED');
+
+    const client = await createClient();
+
+    await expect(client.listModels()).rejects.toThrow();
+  });
+});
