@@ -1,9 +1,14 @@
 import { z } from 'zod';
+import { ENV_TO_SETTING } from './settings.schema';
 
 /**
- * Πηγή αλήθειας: `.env.example` (root). Κάθε μεταβλητή εκεί έχει
- * αντίστοιχο πεδίο εδώ. Χωρίς default σημαίνει: το app κάνει crash στο
- * boot αν λείπει — ΚΑΜΙΑ σιωπηλή default τιμή σε secrets/IDs.
+ * **Μόνο οι bootstrap μεταβλητές** (D17): ό,τι χρειάζεται για να σηκωθεί η
+ * εφαρμογή — runtime, υποδομή, κρυπτογραφία, secrets, region, transport και
+ * το `QUEUE_CONCURRENCY` (ο worker το παίρνει στην κατασκευή του).
+ *
+ * Οι λειτουργικές ρυθμίσεις ζουν στο `settings.schema.ts` και δεν
+ * επαναλαμβάνονται εδώ. Χωρίς default σημαίνει: το app κάνει crash στο boot
+ * αν λείπει — ΚΑΜΙΑ σιωπηλή default τιμή σε secrets/IDs.
  */
 
 const nonEmptyString = (message = 'είναι υποχρεωτικό πεδίο') =>
@@ -17,17 +22,6 @@ const booleanFromString = (defaultValue?: 'true' | 'false') => {
     defaultValue === undefined ? base : base.default(defaultValue);
   return withDefault.transform((value) => value === 'true');
 };
-
-const commaSeparatedList = (defaultValue = '') =>
-  z
-    .string()
-    .default(defaultValue)
-    .transform((value) =>
-      value
-        .split(',')
-        .map((item) => item.trim().toLowerCase())
-        .filter((item) => item.length > 0),
-    );
 
 const positiveInt = (defaultValue: number) =>
   z.coerce
@@ -43,19 +37,8 @@ const nonNegativeInt = (defaultValue: number) =>
     .nonnegative('δεν μπορεί να είναι αρνητικός')
     .default(defaultValue);
 
-const confidenceThreshold = (defaultValue: number) =>
-  z.coerce
-    .number('πρέπει να είναι αριθμός')
-    .min(0, 'πρέπει να είναι μεταξύ 0 και 1')
-    .max(1, 'πρέπει να είναι μεταξύ 0 και 1')
-    .default(defaultValue);
-
-const requiredUrl = () => z.url({ error: () => 'πρέπει να είναι έγκυρο URL' });
-
 const urlWithDefault = (defaultValue: string) =>
-  requiredUrl().default(defaultValue);
-
-const optionalUrl = () => requiredUrl().optional();
+  z.url({ error: () => 'πρέπει να είναι έγκυρο URL' }).default(defaultValue);
 
 export const envSchema = z.object({
   // ── App ────────────────────────────────────────────────────
@@ -95,21 +78,6 @@ export const envSchema = z.object({
   ZOHO_MAIL_REFRESH_TOKEN: nonEmptyString(),
   ZOHO_DESK_REFRESH_TOKEN: nonEmptyString(),
 
-  // ── Zoho Mail — IDs ────────────────────────────────────────
-  ZOHO_MAIL_ACCOUNT_ID: nonEmptyString(),
-  ZOHO_MAIL_INBOX_FOLDER_ID: nonEmptyString(),
-  ZOHO_MAIL_REVIEW_FOLDER_ID: nonEmptyString(),
-  ZOHO_MAIL_TICKETED_FOLDER_ID: nonEmptyString(),
-  ZOHO_MAIL_SKIPPED_FOLDER_ID: nonEmptyString(),
-  // D15: το app δεν δημιουργεί ποτέ φακέλους — μόνο επιβεβαιώνει στο boot ότι
-  // τα παραπάνω IDs υπάρχουν. Χωρίς τον έλεγχο, ένα λάθος ID φαίνεται μόνο ως
-  // αποτυχία μετακίνησης, ένα μήνυμα τη φορά.
-  ZOHO_VERIFY_FOLDERS_ON_BOOT: booleanFromString('true'),
-
-  // ── Zoho Desk — IDs ────────────────────────────────────────
-  ZOHO_DESK_ORG_ID: nonEmptyString(),
-  ZOHO_DESK_DEFAULT_DEPARTMENT_ID: nonEmptyString(),
-
   // ── Token encryption (secret) ──────────────────────────────
   TOKEN_ENCRYPTION_KEY: z
     .string()
@@ -119,61 +87,53 @@ export const envSchema = z.object({
       'πρέπει να είναι hex string ακριβώς 64 χαρακτήρων (32 bytes) — π.χ. από `openssl rand -hex 32`',
     ),
 
-  // ── OpenRouter ─────────────────────────────────────────────
+  // ── OpenRouter (secret, region, transport) ────────────────
   OPENROUTER_API_KEY: nonEmptyString(),
   OPENROUTER_BASE_URL: urlWithDefault('https://openrouter.ai/api/v1'),
-  OPENROUTER_MODEL: nonEmptyString(),
-  OPENROUTER_APP_URL: optionalUrl(),
-  OPENROUTER_APP_TITLE: nonEmptyString().default('zoho-triage'),
   OPENROUTER_TIMEOUT_MS: positiveInt(30000),
   OPENROUTER_MAX_RETRIES: nonNegativeInt(2),
-  OPENROUTER_VERIFY_MODEL_ON_BOOT: booleanFromString('true'),
-  OPENROUTER_ENABLE_PROMPT_CACHE: booleanFromString('false'),
 
-  // ── Κατώφλια ταξινόμησης ───────────────────────────────────
-  LLM_SUPPORT_CONFIDENCE_THRESHOLD: confidenceThreshold(0.75),
-  LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD: confidenceThreshold(0.85),
-  LLM_CIRCUIT_BREAKER_FAILURES: positiveInt(5),
-  LLM_CIRCUIT_BREAKER_COOLDOWN_MS: positiveInt(600000),
-
-  // ── Pipeline ───────────────────────────────────────────────
-  SHADOW_MODE: booleanFromString('true'),
-  /**
-   * Διακόπτης του κύκλου polling. Default `true`: η παραγωγή δεν χρειάζεται
-   * να θυμηθεί να τον ανάψει.
-   *
-   * Υπάρχει επειδή από το T22 το `AppModule` φορτώνει το `IngestionModule`,
-   * οπότε **κάθε** boot —και ένα e2e test ή ένα τοπικό τρέξιμο χωρίς έγκυρα
-   * credentials— ξεκινά να χτυπά το πραγματικό Zoho Mail. Ο διακόπτης αφορά
-   * μόνο τον poller· ο claim reaper (Mongo/Redis, καμία κλήση Zoho) μένει
-   * ενεργός ώστε να μη σταματά ποτέ το δίχτυ ασφαλείας του D9.
-   */
-  POLLER_ENABLED: booleanFromString('true'),
-  POLL_INTERVAL_SECONDS: positiveInt(90),
-  POLL_PAGE_SIZE: positiveInt(50),
-  POLL_MAX_PAGES: positiveInt(20),
-  POLL_OVERLAP_MINUTES: nonNegativeInt(10),
-  CLAIM_REAPER_STALE_MINUTES: positiveInt(15),
-  // Πάνω από τόσες ανακτήσεις, το μήνυμα γίνεται FAILED αντί να ξανα-μπαίνει
-  // στην ουρά επ' άπειρον (T14).
-  CLAIM_REAPER_MAX_ATTEMPTS: positiveInt(5),
+  // ── Worker ─────────────────────────────────────────────────
+  // D17: εξαίρεση — ο worker του BullMQ παίρνει το concurrency στην
+  // κατασκευή του, οπότε η αλλαγή του απαιτεί restart.
   QUEUE_CONCURRENCY: positiveInt(3),
-  MAX_CONTENT_CHARS: positiveInt(6000),
 
-  // ── Rule engine ────────────────────────────────────────────
-  BLOCKED_DOMAINS: commaSeparatedList(''),
-  DROP_SENDERS: commaSeparatedList(
-    'noreply@,no-reply@,mailer-daemon@,postmaster@,bounce@',
-  ),
-
-  // ── Admin / metrics ────────────────────────────────────────
+  // ── Admin (secret) ─────────────────────────────────────────
   ADMIN_BEARER_TOKEN: z
     .string()
     .min(16, 'πρέπει να έχει τουλάχιστον 16 χαρακτήρες'),
-  METRICS_REQUIRE_AUTH: booleanFromString('true'),
 });
 
-export type EnvConfig = z.infer<typeof envSchema>;
+/** Οι bootstrap μεταβλητές, τυποποιημένες. */
+export type BootstrapEnv = z.infer<typeof envSchema>;
+
+/**
+ * Ό,τι βλέπει το `AppConfigService` — **μόνο** bootstrap (D17). Οι
+ * λειτουργικές ρυθμίσεις δεν περνούν από εδώ: τις διαβάζει ο `SettingsService`
+ * κατευθείαν από το περιβάλλον, ως τελευταίο fallback μετά τη Mongo.
+ *
+ * Ο **τύπος** αυτός δεν αλλάζει με το T34: παραμένει μόνο bootstrap, ώστε ο
+ * `AppConfigService` να μην αποκτά πρόσβαση σε λειτουργικές ρυθμίσεις μέσω
+ * του `ConfigService<EnvConfig, true>`. Το πραγματικό αντικείμενο που
+ * επιστρέφει το `validateEnv` **έχει επιπλέον** τα raw strings των
+ * λειτουργικών (βλ. `validateEnv` πιο κάτω) — αυτό αφορά μόνο τη μεταφορά
+ * τους μέσω `process.env`, όχι το typed API.
+ */
+export type EnvConfig = BootstrapEnv;
+
+/**
+ * Ό,τι επιστρέφει πραγματικά το `validateEnv` (T34): οι bootstrap,
+ * τυποποιημένες, **και** όποιες λειτουργικές μεταβλητές υπήρχαν στο input,
+ * ως raw strings. Ξεχωριστός τύπος από το `EnvConfig` που βλέπει το
+ * `AppConfigService` — αυτό δεν είναι το typed API κανενός service, είναι
+ * απλώς το σχήμα του αντικειμένου που περνά στο `process.env`
+ * (`assignVariablesToProcess`).
+ *
+ * Το index signature είναι `unknown`, όχι `string`: τα bootstrap πεδία του
+ * `EnvConfig` έχουν ήδη δικό τους, ακριβή τύπο (`number`, `boolean`, …) και
+ * πρέπει να συνυπάρχουν με τα raw strings των λειτουργικών χωρίς σύγκρουση.
+ */
+export type ValidatedEnv = EnvConfig & Record<string, unknown>;
 
 /**
  * Μετατρέπει κενά strings ('') σε undefined ώστε προαιρετικές/με-default
@@ -192,28 +152,89 @@ function blankToUndefined(
   return cleaned;
 }
 
-function formatZodError(error: z.ZodError): string {
-  const lines = error.issues.map((issue) => {
-    const path = issue.path.join('.') || '(root)';
-    return `  - ${path}: ${issue.message}`;
-  });
+interface EnvProblem {
+  path: string;
+  message: string;
+}
+
+function formatProblems(problems: EnvProblem[]): string {
+  const lines = problems.map(
+    (problem) => `  - ${problem.path}: ${problem.message}`,
+  );
   return [
-    `Μη έγκυρες μεταβλητές περιβάλλοντος (${error.issues.length}):`,
+    `Μη έγκυρες μεταβλητές περιβάλλοντος (${problems.length}):`,
     ...lines,
   ].join('\n');
 }
 
 /**
+ * Επιλέγει από το (ήδη καθαρισμένο) input μόνο ό,τι αντιστοιχεί σε
+ * λειτουργική ρύθμιση (`ENV_TO_SETTING`, T26), **αυτούσιο** — καμία
+ * επικύρωση, καμία μετατροπή τύπου. Λείπουσα μεταβλητή δεν εμφανίζεται καν
+ * ως κλειδί (T34): ένα `undefined` ή κενό string θα σκέπαζε το default που
+ * υπολογίζει ο `SettingsService`.
+ */
+function operationalRawFromEnv(
+  cleaned: Record<string, string | undefined>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const envName of Object.keys(ENV_TO_SETTING)) {
+    const value = cleaned[envName];
+    if (value === undefined) continue;
+    result[envName] = value;
+  }
+  return result;
+}
+
+/**
  * Validate-on-boot entrypoint — περνιέται ως `validate` στο
- * `ConfigModule.forRoot()`. Αν σκάσει, το Nest crash-άρει στο bootstrap.
- * Το μήνυμα σφάλματος απαριθμεί ΟΛΑ τα λάθη ταυτόχρονα, όχι μόνο το πρώτο.
+ * `ConfigModule.forRoot()`. Το `@nestjs/config` αναθέτει στο `process.env`
+ * **μόνο** ό,τι επιστρέφει αυτή η συνάρτηση (`assignVariablesToProcess`) — γι'
+ * αυτό ο ρόλος της είναι διπλός (T34):
+ *
+ * 1. **Επικυρώνει** τις bootstrap μεταβλητές. Αν σκάσει, το Nest crash-άρει
+ *    στο bootstrap. Το μήνυμα σφάλματος απαριθμεί ΟΛΑ τα λάθη ταυτόχρονα,
+ *    όχι μόνο το πρώτο.
+ * 2. **Προωθεί** τις λειτουργικές μεταβλητές αυτούσιες (raw strings, χωρίς
+ *    zod) — δεν τις επικυρώνει, μόνο τις μεταφέρει. Χωρίς αυτό, μια τιμή που
+ *    ζει σε αρχείο `.env` (δηλαδή κάθε τοπικό περιβάλλον) δεν φτάνει ποτέ στο
+ *    `process.env`, άρα ούτε στον `SettingsService.readEnv()` — μόνο οι
+ *    πραγματικές μεταβλητές περιβάλλοντος (Docker/K8s, `export`) θα δούλευαν.
+ *
+ * Οι λειτουργικές ρυθμίσεις **δεν** επικυρώνονται εδώ, σκόπιμα:
+ *
+ * - **D18**: άκυρη λειτουργική τιμή πρέπει να δίνει warn + default, όχι να
+ *   ρίχνει το boot. Αυτό το κάνει ήδη σωστά ο `SettingsService.readEnv()` —
+ *   δύο σημεία επικύρωσης θα σήμαιναν δύο διαφορετικές συμπεριφορές για το
+ *   ίδιο λάθος.
+ * - **Μία πηγή αλήθειας**: το `settings.schema.ts` είναι ο ορισμός των
+ *   λειτουργικών (T26)· το `env.schema.ts` δεν ξαναδηλώνει τους κανόνες τους.
+ *
+ * Και δεν **απαιτούνται** πια στο boot (D18): η εφαρμογή σηκώνεται αρύθμιστη,
+ * το `/health/ready` απαντά 503 με τη λίστα των ελλείψεων και ο
+ * `ReadinessService` κρατά poller και worker σε παύση μέχρι να συμπληρωθούν.
+ * Ένα deployment χωρίς folder id δεν πρέπει να εμποδίζει την ίδια την
+ * εφαρμογή που θα το όριζε να σηκωθεί.
+ *
+ * Ο διαχωρισμός του D17 παραμένει άθικτος σε επίπεδο **API**: το
+ * `AppConfigService` δεν αποκτά νέους getters — το `process.env` είναι απλώς
+ * ο δίαυλος μεταφοράς.
  */
 export function validateEnv(
   raw: Record<string, string | undefined>,
-): EnvConfig {
-  const result = envSchema.safeParse(blankToUndefined(raw));
-  if (!result.success) {
-    throw new Error(formatZodError(result.error));
+): ValidatedEnv {
+  const cleaned = blankToUndefined(raw);
+  const bootstrap = envSchema.safeParse(cleaned);
+
+  if (!bootstrap.success) {
+    const problems: EnvProblem[] = bootstrap.error.issues.map((issue) => ({
+      path: issue.path.join('.') || '(root)',
+      message: issue.message,
+    }));
+    throw new Error(formatProblems(problems));
   }
-  return result.data;
+
+  const operationalRaw = operationalRawFromEnv(cleaned);
+
+  return { ...bootstrap.data, ...operationalRaw };
 }

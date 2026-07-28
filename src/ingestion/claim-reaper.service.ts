@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Queue } from 'bullmq';
 
-import { AppConfigService } from '../config/app-config.service';
+import { SettingsService } from '../config/settings.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import {
   TRIAGE_QUEUE,
@@ -15,8 +15,9 @@ import { TRIAGE_JOB_ID_PREFIX } from './poller.service';
  * Μέγιστος αριθμός φορών που ο reaper ξανα-βάζει στην ουρά ένα CLAIMED
  * μήνυμα πριν το χαρακτηρίσει οριστικά FAILED.
  *
- * Η τιμή έρχεται από `CLAIM_REAPER_MAX_ATTEMPTS` (default 5) — τα thresholds
- * είναι env vars, όχι constants, ώστε να ρυθμίζονται χωρίς redeploy.
+ * Η τιμή έρχεται από το `claimReaperMaxAttempts` του `SettingsService`
+ * (default 5) — τα thresholds είναι ρυθμίσεις, όχι constants, ώστε να
+ * αλλάζουν χωρίς redeploy (D17).
  */
 
 /**
@@ -42,7 +43,7 @@ export class ClaimReaperService {
   constructor(
     private readonly processedMessages: ProcessedMessageRepository,
     @Inject(TRIAGE_QUEUE) private readonly queue: Queue<TriageJobData>,
-    private readonly config: AppConfigService,
+    private readonly settings: SettingsService,
   ) {}
 
   /**
@@ -55,8 +56,12 @@ export class ClaimReaperService {
 
   /** Public entrypoint — testable χωρίς να περιμένεις το cron scheduler. */
   async reapStaleClaims(): Promise<void> {
+    // Ένα snapshot ανά κύκλο: και τα δύο κατώφλια πρέπει να προέρχονται από
+    // την ίδια έκδοση ρυθμίσεων, αλλιώς ένας κύκλος θα μπορούσε να μαζέψει
+    // με το παλιό όριο και να χαρακτηρίσει FAILED με το νέο.
+    const settings = await this.settings.snapshot();
     const staleThreshold = new Date(
-      Date.now() - this.config.claimReaperStaleMinutes * 60_000,
+      Date.now() - settings.claimReaperStaleMinutes * 60_000,
     );
 
     const staleMessages = await this.processedMessages.findStale(
@@ -69,7 +74,10 @@ export class ClaimReaperService {
 
     for (const message of staleMessages) {
       try {
-        const reEnqueued = await this.reapOne(message.zohoMessageId);
+        const reEnqueued = await this.reapOne(
+          message.zohoMessageId,
+          settings.claimReaperMaxAttempts,
+        );
         if (reEnqueued) {
           reEnqueuedCount += 1;
         }
@@ -91,13 +99,14 @@ export class ClaimReaperService {
    * Επεξεργάζεται μία εγγραφή. Επιστρέφει `true` αν ξανα-μπήκε στην ουρά,
    * `false` αν χαρακτηρίστηκε `FAILED`.
    */
-  private async reapOne(zohoMessageId: string): Promise<boolean> {
+  private async reapOne(
+    zohoMessageId: string,
+    maxAttempts: number,
+  ): Promise<boolean> {
     // Χρησιμοποιούμε την επιστρεφόμενη τιμή του incrementAttempts —
     // ξαναδιάβασμα από τη βάση θα εισήγαγε race condition.
     const attempts =
       await this.processedMessages.incrementAttempts(zohoMessageId);
-
-    const maxAttempts = this.config.claimReaperMaxAttempts;
 
     if (attempts > maxAttempts) {
       await this.processedMessages.markStatus(zohoMessageId, {

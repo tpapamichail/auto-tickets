@@ -4,6 +4,7 @@ import {
   DecisionPath as PersistedDecisionPath,
 } from '../persistence/schemas/processed-message.schema';
 import { RedactionHit } from '../common/text/redactor';
+import type { SettingsSnapshot } from '../config/settings.types';
 import {
   DECISION_PATHS,
   DecisionPath,
@@ -26,7 +27,6 @@ const TestModel = mongoose.model(
 function buildSummary(): MailMessageSummary {
   return {
     messageId: '1234567890',
-    threadId: 'thread-1',
     folderId: 'folder-1',
     fromAddress: 'pelatis@example.com',
     subject: 'Πρόβλημα με το hosting',
@@ -150,11 +150,17 @@ describe('Decision', () => {
   });
 });
 
+/** Ελάχιστο, έγκυρο snapshot — μόνο ό,τι χρειάζεται αυτό το test file. */
+function buildSettings(): SettingsSnapshot {
+  return { version: 1 } as unknown as SettingsSnapshot;
+}
+
 describe('PipelineContext', () => {
-  it('ξεκινά με μόνο το id και το summary — όλα τα υπόλοιπα προαιρετικά', () => {
+  it('ξεκινά με μόνο το id, το summary και το settings (D17, T30) — όλα τα υπόλοιπα προαιρετικά', () => {
     const context: PipelineContext = {
       zohoMessageId: '1234567890',
       summary: buildSummary(),
+      settings: buildSettings(),
     };
 
     expect(context.bodyText).toBeUndefined();
@@ -168,6 +174,7 @@ describe('PipelineContext', () => {
     const context: PipelineContext = {
       zohoMessageId: '1234567890',
       summary: buildSummary(),
+      settings: buildSettings(),
       rawHeaders: { 'auto-submitted': 'auto-replied' },
       bodyText: 'πλήρες κείμενο με κωδικό: hunter22',
       redactedText: 'πλήρες κείμενο με [REDACTED]',
@@ -192,7 +199,6 @@ describe('MailMessageSummary', () => {
         'messageId',
         'receivedTime',
         'subject',
-        'threadId',
       ].sort(),
     );
     expect(summary.receivedTime).toBeInstanceOf(Date);
@@ -202,7 +208,6 @@ describe('MailMessageSummary', () => {
     // @ts-expect-error — λείπει το receivedTime
     const incomplete: MailMessageSummary = {
       messageId: '1',
-      threadId: 't',
       folderId: 'f',
       fromAddress: 'a@b.gr',
       subject: 's',

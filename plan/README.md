@@ -70,6 +70,17 @@ graph TD
   T22 --> T25[T25 README + runbook]
 ```
 
+### Φάση 8 — ρυθμίσεις στη βάση (D17, D18)
+
+```mermaid
+graph TD
+  T26[T26 settings schema] --> T27[T27 persistence]
+  T27 --> T28[T28 SettingsService]
+  T28 --> T29[T29 UNCONFIGURED]
+  T28 --> T30[T30 snapshot ανά job]
+  T29 --> T31[T31 admin API]
+```
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -85,6 +96,19 @@ graph TD
 | **6** | T13, T21 | 2 παράλληλα |
 | **7** | T22 | Ενοποίηση pipeline |
 | **8** | T25 | Τεκμηρίωση, μετά το πράσινο E2E |
+| **9** | T26 | Ο διαχωρισμός bootstrap ↔ λειτουργικών· όλα κρέμονται από αυτόν |
+| **10** | T27 | Mongo |
+| **11** | T28 | Ο service — αγγίζει ~13 καταναλωτές, μόνος του |
+| **12** | T30 | Snapshot ανά job |
+| **13** | T32, T33 | Transactions (μετά το replica set), type-check στα tests |
+| **14** | T29 | `UNCONFIGURED` — αναιρεί τα D10/D15 |
+| **15** | T34 | Το env fallback δεν διαδιδόταν — βρέθηκε από το T29 |
+| **16** | T31 | Admin API — πατά στους ελέγχους του T29 |
+
+> Τα T29/T30 σχεδιάστηκαν παράλληλα αλλά έτρεξαν σειριακά: δεν έχουν κοινά
+> αρχεία, όμως τρέχουν και τα δύο `pnpm test` στο ίδιο working tree, οπότε
+> ένα προσωρινά κόκκινο test του ενός παραπλανά τον άλλον. Παράλληλα μόνο με
+> ξεχωριστό worktree.
 
 > Το T16 (rule engine) εξαρτάται από T02/T03/T04/T06 — όλα έτοιμα στο τέλος
 > του wave 3, γι' αυτό μπαίνει στο wave 4 παρότι ανήκει στη «Φάση 4».
@@ -119,6 +143,15 @@ graph TD
 | T23 | Admin shadow-report endpoint | 6 | T02, T06 |
 | T24 | Health, metrics, graceful shutdown | 7 | T02, T11 |
 | T25 | README & runbook | 7 | T22 |
+| T26 | Settings schema — bootstrap ↔ λειτουργικές | 8 | — |
+| T27 | `app_settings` + `settings_history` | 8 | T26 |
+| T28 | `SettingsService` — Mongo → env → default | 8 | T26, T27 |
+| T29 | Κατάσταση `UNCONFIGURED` + readiness | 8 | T28 |
+| T30 | Snapshot ρυθμίσεων ανά job | 8 | T28 |
+| T31 | Admin API: ρυθμίσεις + discovery | 8 | T28, T29 |
+| T32 | Ατομική αποθήκευση ρυθμίσεων με transaction | 8 | T27 |
+| T33 | Type-check και στα tests | 8 | T30 |
+| T34 | Διάδοση του env fallback στις λειτουργικές | 8 | T29 |
 
 ## Ανοιχτά blockers
 
@@ -161,6 +194,15 @@ node scripts/zoho-discover.mjs --diff demo.json production.json
 2. Μην αγγίξεις αρχεία εκτός της λίστας `files` του task σου.
 3. Το task τελειώνει με **πράσινα tests**, όχι με «γράφτηκε ο κώδικας».
 4. Μην υλοποιήσεις τίποτα από τα non-goals (ενότητα 9 του meta-prompt):
-   web UI, multi-tenancy, απαντήσεις σε πελάτες, attachments, Docker/K8s,
-   CI, επιπλέον caching.
+   multi-tenancy, απαντήσεις σε πελάτες, attachments, Docker/K8s, CI,
+   επιπλέον caching.
+
+   > **Αναθεώρηση με τη Φάση 8.** Το «web UI» έπαψε να είναι non-goal: το
+   > UI έρχεται σε επόμενη φάση, σε Nuxt monorepo. Η Φάση 8 χτίζει **μόνο**
+   > το API πάνω στο οποίο θα πατήσει — κανένα task της δεν γράφει frontend.
+   > Το «επιπλέον caching» δεν καλύπτει το TTL cache του `SettingsService`,
+   > που είναι ρητή απόφαση (D17).
+   >
+   > Το multi-tenancy **παραμένει** non-goal: η αποθήκευση ρυθμίσεων είναι
+   > single-tenant by design (ένα singleton document).
 5. Σε κάθε αμφιβολία για συμπεριφορά: **`NEEDS_REVIEW`, ποτέ σιωπηλή απόρριψη.**

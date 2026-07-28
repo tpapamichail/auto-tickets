@@ -1,5 +1,6 @@
 import { Classification } from '../classification/llm/classification.schema';
 import { RedactionHit } from '../common/text/redactor';
+import type { SettingsSnapshot } from '../config/settings.types';
 
 /**
  * Το **συμβόλαιο της pipeline**. Ό,τι περνά ανάμεσα στα stages
@@ -153,10 +154,10 @@ export type DecisionKind = (typeof DECISION_KINDS)[number];
 
 /**
  * Ό,τι κουβαλά η pipeline από stage σε stage. Ξεκινά με **μόνο** το
- * `zohoMessageId` και το `summary`· κάθε stage προσθέτει το δικό του πεδίο.
- * Όλα τα υπόλοιπα είναι προαιρετικά ακριβώς επειδή σε κάθε σημείο η pipeline
- * μπορεί να τερματίσει νωρίς (π.χ. rule #1 → `SKIP` χωρίς να ζητηθεί ποτέ
- * σώμα από το LLM).
+ * `zohoMessageId`, το `summary` και το `settings`· κάθε stage προσθέτει το
+ * δικό του πεδίο. Όλα τα υπόλοιπα είναι προαιρετικά ακριβώς επειδή σε κάθε
+ * σημείο η pipeline μπορεί να τερματίσει νωρίς (π.χ. rule #1 → `SKIP` χωρίς
+ * να ζητηθεί ποτέ σώμα από το LLM).
  *
  * Κρίσιμη διάκριση: `bodyText` είναι το **πλήρες** κείμενο και πηγαίνει στο
  * Desk· `redactedText` είναι αυτό που —και μόνο αυτό— φεύγει προς το LLM.
@@ -165,6 +166,18 @@ export type DecisionKind = (typeof DECISION_KINDS)[number];
 export interface PipelineContext {
   zohoMessageId: string;
   summary: MailMessageSummary;
+  /**
+   * Οι ρυθμίσεις όπως ίσχυαν όταν ξεκίνησε αυτό το job (D17, T30). Η
+   * `TriagePipeline.run()` καλεί `SettingsService.snapshot()` **μία φορά**,
+   * πριν το `fetchContent`, και το αποτέλεσμα ταξιδεύει εδώ αμετάβλητο μέχρι
+   * το τέλος. Τα stages διαβάζουν **μόνο** από εδώ — ποτέ δικιά τους κλήση
+   * `snapshot()` — αλλιώς ένα μήνυμα θα μπορούσε να περάσει το `llm` stage με
+   * το παλιό κατώφλι και το `act` stage με το νέο. **Δεν** είναι
+   * προαιρετικό: ένα job χωρίς ρυθμίσεις δεν μπορεί να ξεκινήσει. Το
+   * αντικείμενο είναι ήδη immutable (το `SettingsService` το παγώνει) και το
+   * `readonly` εδώ εμποδίζει ένα stage να το αντικαταστήσει με δικό του.
+   */
+  readonly settings: SettingsSnapshot;
   /** Headers από `GET /messages/{id}/originalmessage` (D7), lowercase κλειδιά. */
   rawHeaders?: Record<string, string>;
   /**

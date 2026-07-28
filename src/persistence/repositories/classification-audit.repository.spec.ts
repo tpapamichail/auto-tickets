@@ -33,6 +33,7 @@ describe('ClassificationAuditRepository (integration, mongodb-memory-server)', (
     outputTokens: 5,
     latencyMs: 123,
     promptVersion: 'v1',
+    settingsVersion: 4,
   };
 
   beforeAll(async () => {

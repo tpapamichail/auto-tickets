@@ -1,0 +1,640 @@
+import { z } from 'zod';
+
+/**
+ * Η **μοναδική** πηγή αλήθειας για τις λειτουργικές ρυθμίσεις (D17).
+ *
+ * Κάθε ρύθμιση δηλώνεται μία φορά στο `SETTINGS_DEFINITION`, μαζί με το zod
+ * schema της, το όνομα της αντίστοιχης env μεταβλητής και τα metadata που
+ * χρειάζεται το UI για να χτίσει τη φόρμα. Όλα τα υπόλοιπα —το zod object του
+ * API, οι default τιμές, το mapping env → ρύθμιση, το schema της φόρμας—
+ * **παράγονται** από εδώ· δύο ξεχωριστοί ορισμοί θα απέκλιναν.
+ *
+ * Τα κλειδιά της βάσης και του API είναι camelCase. Η μόνη θέση όπου
+ * συνυπάρχουν οι δύο γραφές είναι το πεδίο `env` κάθε ορισμού.
+ *
+ * Τι ΔΕΝ ζει εδώ: οι bootstrap μεταβλητές (`env.schema.ts`) — υποδομή,
+ * secrets, region, transport, `QUEUE_CONCURRENCY`.
+ */
+
+// ── Metadata: τύποι ────────────────────────────────────────────
+/** Οι ομάδες της φόρμας, με τη σειρά που εμφανίζονται στο UI. */
+export const SETTING_GROUPS = [
+  { key: 'zohoMail', label: 'Zoho Mail' },
+  { key: 'zohoDesk', label: 'Zoho Desk' },
+  { key: 'openRouter', label: 'OpenRouter' },
+  { key: 'classification', label: 'Ταξινόμηση' },
+  { key: 'ingestion', label: 'Συλλογή μηνυμάτων' },
+  { key: 'pipeline', label: 'Επεξεργασία' },
+  { key: 'rules', label: 'Κανόνες' },
+  { key: 'admin', label: 'Διαχείριση' },
+] as const;
+
+export type SettingGroup = (typeof SETTING_GROUPS)[number]['key'];
+
+/** Αριθμητικό control — τα όρια ταξιδεύουν στο UI μαζί με τον τύπο. */
+export interface NumberControl {
+  type: 'number';
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+/** Ό,τι δεν χρειάζεται παραμέτρους: το είδος του widget αρκεί. */
+export interface SimpleControl {
+  type:
+    | 'text'
+    | 'boolean'
+    | 'string-list'
+    | 'account-select'
+    | 'folder-select'
+    | 'department-select'
+    | 'org-select'
+    | 'model-select';
+}
+
+export type SettingControl = NumberControl | SimpleControl;
+
+export interface SettingDefinition {
+  /** Το zod της **τιμής** (όχι του string του env) — validation του API. */
+  schema: z.ZodType;
+  /** Το όνομα της env μεταβλητής, για το fallback του D17. */
+  env: string;
+  group: SettingGroup;
+  control: SettingControl;
+  label: string;
+  help?: string;
+  /** `true` μόνο όταν η απουσία της κάνει το σύστημα άχρηστο (D18). */
+  required: boolean;
+  /** `true` όταν η αλλαγή δεν πιάνει χωρίς restart — το UI το δηλώνει. */
+  restartRequired: boolean;
+}
+
+// ── Δομικά στοιχεία των schemas ────────────────────────────────
+const REQUIRED_MESSAGE = 'είναι υποχρεωτικό πεδίο';
+
+const requiredString = () =>
+  z.string(REQUIRED_MESSAGE).min(1, REQUIRED_MESSAGE);
+
+const optionalUrl = () => z.url('πρέπει να είναι έγκυρο URL').optional();
+
+const booleanValue = (defaultValue: boolean) =>
+  z.boolean('πρέπει να είναι true ή false').default(defaultValue);
+
+const textWithDefault = (defaultValue: string) =>
+  z.string(REQUIRED_MESSAGE).min(1, REQUIRED_MESSAGE).default(defaultValue);
+
+/**
+ * Οι λίστες φτάνουν από το API ως `string[]`. Το normalization —trim,
+ * lowercase, πέταμα των κενών— μένει ίδιο με ό,τι έκανε το comma-separated
+ * parsing του `.env`, ώστε ο rule engine να βλέπει ό,τι έβλεπε πάντα.
+ */
+export function normalizeStringList(values: readonly string[]): string[] {
+  return values
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => value.length > 0);
+}
+
+const stringList = (defaultValue: readonly string[]) =>
+  z
+    .array(
+      z.string('πρέπει να είναι κείμενο'),
+      'πρέπει να είναι λίστα από κείμενα',
+    )
+    .transform(normalizeStringList)
+    .default(normalizeStringList(defaultValue));
+
+interface NumberSettingOptions {
+  default: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  integer?: boolean;
+}
+
+function boundsMessage(
+  min: number | undefined,
+  max: number | undefined,
+): {
+  minMessage: string;
+  maxMessage: string;
+} {
+  if (min !== undefined && max !== undefined) {
+    const message = `πρέπει να είναι μεταξύ ${min} και ${max}`;
+    return { minMessage: message, maxMessage: message };
+  }
+  const minMessage =
+    min === 1
+      ? 'πρέπει να είναι θετικός αριθμός'
+      : min === 0
+        ? 'δεν μπορεί να είναι αρνητικός'
+        : `πρέπει να είναι τουλάχιστον ${min}`;
+  return { minMessage, maxMessage: `πρέπει να είναι το πολύ ${max}` };
+}
+
+/**
+ * Παράγει **μαζί** το zod schema και το control του UI, ώστε τα όρια να μην
+ * μπορούν να αποκλίνουν ανάμεσα στο validation και στη φόρμα.
+ */
+function numberSetting(options: NumberSettingOptions): {
+  schema: z.ZodDefault<z.ZodNumber>;
+  control: NumberControl;
+} {
+  const { minMessage, maxMessage } = boundsMessage(options.min, options.max);
+
+  let schema = z.number('πρέπει να είναι αριθμός');
+  if (options.integer !== false) {
+    schema = schema.int('πρέπει να είναι ακέραιος');
+  }
+  if (options.min !== undefined) {
+    schema = schema.min(options.min, minMessage);
+  }
+  if (options.max !== undefined) {
+    schema = schema.max(options.max, maxMessage);
+  }
+
+  const control: NumberControl = { type: 'number' };
+  if (options.min !== undefined) control.min = options.min;
+  if (options.max !== undefined) control.max = options.max;
+  if (options.step !== undefined) control.step = options.step;
+
+  return { schema: schema.default(options.default), control };
+}
+
+const positiveInt = (defaultValue: number) =>
+  numberSetting({ default: defaultValue, min: 1 });
+
+const nonNegativeInt = (defaultValue: number) =>
+  numberSetting({ default: defaultValue, min: 0 });
+
+const confidenceThreshold = (defaultValue: number) =>
+  numberSetting({
+    default: defaultValue,
+    min: 0,
+    max: 1,
+    step: 0.05,
+    integer: false,
+  });
+
+// ── Ο ορισμός ──────────────────────────────────────────────────
+export const SETTINGS_DEFINITION = {
+  // ── Zoho Mail ────────────────────────────────────────────────
+  zohoMailAccountId: {
+    schema: requiredString(),
+    env: 'ZOHO_MAIL_ACCOUNT_ID',
+    group: 'zohoMail',
+    control: { type: 'account-select' },
+    label: 'Λογαριασμός Zoho Mail',
+    help: 'Ο λογαριασμός που σαρώνεται — επιλέγεται από τη λίστα του Zoho Mail.',
+    required: true,
+    restartRequired: false,
+  },
+  zohoMailInboxFolderId: {
+    schema: requiredString(),
+    env: 'ZOHO_MAIL_INBOX_FOLDER_ID',
+    group: 'zohoMail',
+    control: { type: 'folder-select' },
+    label: 'Φάκελος εισερχομένων',
+    help: 'Ο φάκελος που σαρώνει ο poller.',
+    required: true,
+    restartRequired: false,
+  },
+  zohoMailReviewFolderId: {
+    schema: requiredString(),
+    env: 'ZOHO_MAIL_REVIEW_FOLDER_ID',
+    group: 'zohoMail',
+    control: { type: 'folder-select' },
+    label: 'Φάκελος ανθρώπινου ελέγχου',
+    help: 'Εκεί καταλήγουν όσα μηνύματα χρειάζονται έλεγχο (NEEDS_REVIEW).',
+    required: true,
+    restartRequired: false,
+  },
+  zohoMailTicketedFolderId: {
+    schema: requiredString(),
+    env: 'ZOHO_MAIL_TICKETED_FOLDER_ID',
+    group: 'zohoMail',
+    control: { type: 'folder-select' },
+    label: 'Φάκελος όσων έγιναν ticket',
+    help: 'Εκεί καταλήγουν όσα μηνύματα δημιούργησαν ή ενημέρωσαν ticket.',
+    required: true,
+    restartRequired: false,
+  },
+  zohoMailSkippedFolderId: {
+    schema: requiredString(),
+    env: 'ZOHO_MAIL_SKIPPED_FOLDER_ID',
+    group: 'zohoMail',
+    control: { type: 'folder-select' },
+    label: 'Φάκελος όσων παραλείφθηκαν',
+    help: 'Εκεί καταλήγουν τα μηνύματα που απορρίπτονται από τους κανόνες (SKIP).',
+    required: true,
+    restartRequired: false,
+  },
+  zohoVerifyFoldersOnBoot: {
+    schema: booleanValue(true),
+    env: 'ZOHO_VERIFY_FOLDERS_ON_BOOT',
+    group: 'zohoMail',
+    control: { type: 'boolean' },
+    label: 'Έλεγχος φακέλων στο boot',
+    help: 'Επιβεβαιώνει στην εκκίνηση ότι τα folder IDs υπάρχουν (D15).',
+    required: false,
+    restartRequired: true,
+  },
+
+  // ── Zoho Desk ────────────────────────────────────────────────
+  zohoDeskOrgId: {
+    schema: requiredString(),
+    env: 'ZOHO_DESK_ORG_ID',
+    group: 'zohoDesk',
+    control: { type: 'org-select' },
+    label: 'Οργανισμός Desk',
+    help: 'Συνοδεύει ως header κάθε κλήση προς το Zoho Desk.',
+    required: true,
+    restartRequired: false,
+  },
+  zohoDeskDefaultDepartmentId: {
+    schema: requiredString(),
+    env: 'ZOHO_DESK_DEFAULT_DEPARTMENT_ID',
+    group: 'zohoDesk',
+    control: { type: 'department-select' },
+    label: 'Προεπιλεγμένο τμήμα',
+    help: 'Το τμήμα στο οποίο δημιουργούνται τα tickets.',
+    required: true,
+    restartRequired: false,
+  },
+
+  // ── OpenRouter ───────────────────────────────────────────────
+  openRouterModel: {
+    schema: requiredString(),
+    env: 'OPENROUTER_MODEL',
+    group: 'openRouter',
+    control: { type: 'model-select' },
+    label: 'Μοντέλο',
+    help: 'Πρέπει να υποστηρίζει structured_outputs (D10).',
+    required: true,
+    restartRequired: false,
+  },
+  openRouterAppUrl: {
+    schema: optionalUrl(),
+    env: 'OPENROUTER_APP_URL',
+    group: 'openRouter',
+    control: { type: 'text' },
+    label: 'URL εφαρμογής',
+    help: 'Προαιρετικό — φαίνεται στο dashboard του OpenRouter.',
+    required: false,
+    restartRequired: false,
+  },
+  openRouterAppTitle: {
+    schema: textWithDefault('zoho-triage'),
+    env: 'OPENROUTER_APP_TITLE',
+    group: 'openRouter',
+    control: { type: 'text' },
+    label: 'Όνομα εφαρμογής',
+    help: 'Προαιρετικό — φαίνεται στο dashboard του OpenRouter.',
+    required: false,
+    restartRequired: false,
+  },
+  openRouterVerifyModelOnBoot: {
+    schema: booleanValue(true),
+    env: 'OPENROUTER_VERIFY_MODEL_ON_BOOT',
+    group: 'openRouter',
+    control: { type: 'boolean' },
+    label: 'Έλεγχος μοντέλου στο boot',
+    help: 'Επιβεβαιώνει στην εκκίνηση ότι το μοντέλο έχει structured_outputs.',
+    required: false,
+    restartRequired: true,
+  },
+  openRouterEnablePromptCache: {
+    schema: booleanValue(false),
+    env: 'OPENROUTER_ENABLE_PROMPT_CACHE',
+    group: 'openRouter',
+    control: { type: 'boolean' },
+    label: 'Prompt caching',
+    help: 'Μόνο σε μοντέλα που υποστηρίζουν cache_control.',
+    required: false,
+    restartRequired: false,
+  },
+
+  // ── Ταξινόμηση ───────────────────────────────────────────────
+  llmSupportConfidenceThreshold: {
+    ...confidenceThreshold(0.75),
+    env: 'LLM_SUPPORT_CONFIDENCE_THRESHOLD',
+    group: 'classification',
+    label: 'Κατώφλι εμπιστοσύνης για SUPPORT',
+    help: 'Κάτω από αυτό, το μήνυμα πάει για ανθρώπινο έλεγχο.',
+    required: false,
+    restartRequired: false,
+  },
+  llmNotSupportConfidenceThreshold: {
+    ...confidenceThreshold(0.85),
+    env: 'LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD',
+    group: 'classification',
+    label: 'Κατώφλι εμπιστοσύνης για NOT_SUPPORT',
+    help: 'Υψηλότερο κατώφλι: η απόρριψη κοστίζει περισσότερο από τον έλεγχο.',
+    required: false,
+    restartRequired: false,
+  },
+  llmCircuitBreakerFailures: {
+    ...positiveInt(5),
+    env: 'LLM_CIRCUIT_BREAKER_FAILURES',
+    group: 'classification',
+    label: 'Αποτυχίες πριν ανοίξει ο διακόπτης',
+    required: false,
+    restartRequired: false,
+  },
+  llmCircuitBreakerCooldownMs: {
+    ...positiveInt(600000),
+    env: 'LLM_CIRCUIT_BREAKER_COOLDOWN_MS',
+    group: 'classification',
+    label: 'Χρόνος αναμονής του διακόπτη (ms)',
+    required: false,
+    restartRequired: false,
+  },
+
+  // ── Συλλογή μηνυμάτων ────────────────────────────────────────
+  pollerEnabled: {
+    schema: booleanValue(true),
+    env: 'POLLER_ENABLED',
+    group: 'ingestion',
+    control: { type: 'boolean' },
+    label: 'Ενεργός poller',
+    help: 'Όταν είναι κλειστός, το instance δεν σαρώνει εισερχόμενα.',
+    required: false,
+    restartRequired: false,
+  },
+  pollIntervalSeconds: {
+    ...positiveInt(90),
+    env: 'POLL_INTERVAL_SECONDS',
+    group: 'ingestion',
+    label: 'Συχνότητα σάρωσης (δευτ.)',
+    required: false,
+    restartRequired: false,
+  },
+  pollPageSize: {
+    ...positiveInt(50),
+    env: 'POLL_PAGE_SIZE',
+    group: 'ingestion',
+    label: 'Μηνύματα ανά σελίδα',
+    required: false,
+    restartRequired: false,
+  },
+  pollMaxPages: {
+    ...positiveInt(20),
+    env: 'POLL_MAX_PAGES',
+    group: 'ingestion',
+    label: 'Μέγιστες σελίδες ανά κύκλο',
+    required: false,
+    restartRequired: false,
+  },
+  pollOverlapMinutes: {
+    ...nonNegativeInt(10),
+    env: 'POLL_OVERLAP_MINUTES',
+    group: 'ingestion',
+    label: 'Επικάλυψη watermark (λεπτά)',
+    help: 'Πόσο πίσω ξαναδιαβάζει ο poller, ώστε να μη χάνονται μηνύματα.',
+    required: false,
+    restartRequired: false,
+  },
+  claimReaperStaleMinutes: {
+    ...positiveInt(15),
+    env: 'CLAIM_REAPER_STALE_MINUTES',
+    group: 'ingestion',
+    label: 'Όριο εγκατάλειψης claim (λεπτά)',
+    required: false,
+    restartRequired: false,
+  },
+  claimReaperMaxAttempts: {
+    ...positiveInt(5),
+    env: 'CLAIM_REAPER_MAX_ATTEMPTS',
+    group: 'ingestion',
+    label: 'Μέγιστες ανακτήσεις ανά μήνυμα',
+    help: 'Πάνω από τόσες, το μήνυμα γίνεται FAILED αντί για ατέρμονο retry.',
+    required: false,
+    restartRequired: false,
+  },
+
+  // ── Επεξεργασία ──────────────────────────────────────────────
+  shadowMode: {
+    schema: booleanValue(true),
+    env: 'SHADOW_MODE',
+    group: 'pipeline',
+    control: { type: 'boolean' },
+    label: 'Shadow mode',
+    help: 'Καταγράφει αποφάσεις χωρίς να δημιουργεί tickets ή να μετακινεί μηνύματα.',
+    required: false,
+    restartRequired: false,
+  },
+  maxContentChars: {
+    ...positiveInt(6000),
+    env: 'MAX_CONTENT_CHARS',
+    group: 'pipeline',
+    label: 'Μέγιστοι χαρακτήρες κειμένου',
+    help: 'Πόσο κείμενο του μηνύματος φτάνει στο μοντέλο.',
+    required: false,
+    restartRequired: false,
+  },
+
+  // ── Κανόνες ──────────────────────────────────────────────────
+  blockedDomains: {
+    schema: stringList([]),
+    env: 'BLOCKED_DOMAINS',
+    group: 'rules',
+    control: { type: 'string-list' },
+    label: 'Αποκλεισμένα domains',
+    help: 'Το matching πιάνει και subdomains.',
+    required: false,
+    restartRequired: false,
+  },
+  dropSenders: {
+    schema: stringList([
+      'noreply@',
+      'no-reply@',
+      'mailer-daemon@',
+      'postmaster@',
+      'bounce@',
+    ]),
+    env: 'DROP_SENDERS',
+    group: 'rules',
+    control: { type: 'string-list' },
+    label: 'Αποστολείς προς απόρριψη',
+    help: 'Ταιριάζει σε πρόθεμα της διεύθυνσης του αποστολέα.',
+    required: false,
+    restartRequired: false,
+  },
+
+  // ── Διαχείριση ───────────────────────────────────────────────
+  metricsRequireAuth: {
+    schema: booleanValue(true),
+    env: 'METRICS_REQUIRE_AUTH',
+    group: 'admin',
+    control: { type: 'boolean' },
+    label: 'Το /metrics απαιτεί bearer token',
+    required: false,
+    restartRequired: false,
+  },
+} as const satisfies Record<string, SettingDefinition>;
+
+export type SettingKey = keyof typeof SETTINGS_DEFINITION;
+
+export const SETTING_KEYS = Object.keys(SETTINGS_DEFINITION) as SettingKey[];
+
+// ── Παράγωγα ───────────────────────────────────────────────────
+type SettingsShape = {
+  [K in SettingKey]: (typeof SETTINGS_DEFINITION)[K]['schema'];
+};
+
+const settingsShape = Object.fromEntries(
+  SETTING_KEYS.map((key) => [key, SETTINGS_DEFINITION[key].schema]),
+) as SettingsShape;
+
+/** Το zod object των λειτουργικών ρυθμίσεων — validation του API (T31). */
+export const settingsSchema = z.object(settingsShape);
+
+export type Settings = z.infer<typeof settingsSchema>;
+
+/**
+ * Οι ρυθμίσεις χωρίς λογικό default: η απουσία τους αφήνει το σύστημα
+ * αρύθμιστο. Η λίστα ορίζει την κατάσταση `UNCONFIGURED` του D18.
+ */
+export const REQUIRED_SETTINGS: readonly SettingKey[] = SETTING_KEYS.filter(
+  (key) => SETTINGS_DEFINITION[key].required,
+);
+
+/**
+ * Η default τιμή κάθε ρύθμισης, όπως τη δηλώνει το ίδιο της το zod: parse του
+ * `undefined` επιστρέφει το default όπου υπάρχει. Καμία δεύτερη γραφή των
+ * τιμών — μία πηγή, το `SETTINGS_DEFINITION`.
+ */
+function defaultOf(key: SettingKey): unknown {
+  const result = SETTINGS_DEFINITION[key].schema.safeParse(undefined);
+  return result.success ? result.data : undefined;
+}
+
+export const SETTINGS_DEFAULTS: Readonly<Partial<Settings>> = Object.freeze(
+  Object.fromEntries(
+    SETTING_KEYS.map((key) => [key, defaultOf(key)]).filter(
+      ([, value]) => value !== undefined,
+    ),
+  ) as Partial<Settings>,
+);
+
+/** `'POLL_PAGE_SIZE' → 'pollPageSize'` — το fallback του D17 (T28). */
+export const ENV_TO_SETTING: Readonly<Record<string, SettingKey>> =
+  Object.freeze(
+    Object.fromEntries(
+      SETTING_KEYS.map((key) => [SETTINGS_DEFINITION[key].env, key]),
+    ) as Record<string, SettingKey>,
+  );
+
+export interface SettingsFormField {
+  key: SettingKey;
+  label: string;
+  help?: string;
+  group: SettingGroup;
+  control: SettingControl;
+  env: string;
+  required: boolean;
+  restartRequired: boolean;
+  default?: unknown;
+}
+
+export interface SettingsFormSchema {
+  groups: { key: SettingGroup; label: string }[];
+  fields: SettingsFormField[];
+}
+
+function formFieldOf(key: SettingKey): SettingsFormField {
+  const definition = SETTINGS_DEFINITION[key];
+  const field: SettingsFormField = {
+    key,
+    label: definition.label,
+    group: definition.group,
+    control: { ...definition.control },
+    env: definition.env,
+    required: definition.required,
+    restartRequired: definition.restartRequired,
+  };
+  if ('help' in definition) field.help = definition.help;
+  const defaultValue = defaultOf(key);
+  if (defaultValue !== undefined) field.default = defaultValue;
+  return field;
+}
+
+/**
+ * Ό,τι επιστρέφει το `GET /admin/settings/schema` (T31): μόνο σειριοποιήσιμα
+ * δεδομένα — κανένα zod object, καμία συνάρτηση δεν διαρρέει προς το UI.
+ */
+export const SETTINGS_FORM_SCHEMA: SettingsFormSchema = {
+  groups: SETTING_GROUPS.map((group) => ({ ...group })),
+  fields: SETTING_KEYS.map(formFieldOf),
+};
+
+export interface EnvSettingIssue {
+  setting: SettingKey;
+  env: string;
+  message: string;
+}
+
+export interface SettingsFromEnv {
+  values: Partial<Settings>;
+  issues: EnvSettingIssue[];
+}
+
+/**
+ * Το env δίνει πάντα strings· η ρύθμιση θέλει τον τελικό της τύπο. Η
+ * μετατροπή οδηγείται από το `control.type`, ώστε να μη χρειάζεται δεύτερο
+ * zod schema ανά ρύθμιση — οι κανόνες validation μένουν ένας.
+ *
+ * Ό,τι δεν μετατρέπεται μένει ως έχει: το zod θα το απορρίψει με το δικό του
+ * μήνυμα (π.χ. `SHADOW_MODE=ναι`).
+ */
+function coerceEnvValue(control: SettingControl, raw: string): unknown {
+  switch (control.type) {
+    case 'number':
+      return Number(raw);
+    case 'boolean':
+      return raw === 'true' ? true : raw === 'false' ? false : raw;
+    // Στο `.env` οι λίστες είναι comma-separated· το split είναι η **μόνη**
+    // θέση όπου επιβιώνει αυτή η γραφή (το API στέλνει array).
+    case 'string-list':
+      return raw.split(',');
+    default:
+      return raw;
+  }
+}
+
+/**
+ * Διαβάζει όσες λειτουργικές ρυθμίσεις υπάρχουν στο περιβάλλον, περασμένες
+ * από το ίδιο zod με το API. Κενή ή απούσα μεταβλητή σημαίνει «δεν ορίστηκε»
+ * — πέφτει στο επόμενο σκαλί της αλυσίδας (default), δεν είναι λάθος.
+ *
+ * Δεν πετά ποτέ: κάθε άκυρη τιμή επιστρέφεται ως issue ώστε ο καλών να
+ * αποφασίσει (T28: warn + default, χωρίς crash στο boot — D18).
+ */
+export function readSettingsFromEnv(
+  raw: Record<string, string | undefined>,
+): SettingsFromEnv {
+  const values: Record<string, unknown> = {};
+  const issues: EnvSettingIssue[] = [];
+
+  for (const key of SETTING_KEYS) {
+    const definition = SETTINGS_DEFINITION[key];
+    const rawValue = raw[definition.env];
+    if (rawValue === undefined || rawValue === '') continue;
+
+    const result = definition.schema.safeParse(
+      coerceEnvValue(definition.control, rawValue),
+    );
+    if (result.success) {
+      values[key] = result.data;
+      continue;
+    }
+    for (const issue of result.error.issues) {
+      issues.push({
+        setting: key,
+        env: definition.env,
+        message: issue.message,
+      });
+    }
+  }
+
+  return { values: values, issues };
+}

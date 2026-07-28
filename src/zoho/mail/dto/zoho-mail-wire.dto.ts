@@ -61,6 +61,21 @@ export interface ZohoMailContentWire {
 }
 
 /**
+ * Ένα στοιχείο του `GET /api/accounts`. Σχήμα **επιβεβαιωμένο** από το
+ * `scripts/zoho-discover.mjs` (`a.accountId`, `a.primaryEmailAddress ??
+ * a.mailboxAddress`, `a.accountDisplayName`) πάνω σε πραγματικό λογαριασμό.
+ *
+ * Το `accountId` έρχεται άλλοτε ως αριθμός και άλλοτε ως string — γι' αυτό ο
+ * client το περνά από `String()`, όπως ακριβώς κάνει και το script.
+ */
+export interface ZohoMailAccountWire {
+  readonly accountId: string | number;
+  readonly accountDisplayName?: string;
+  readonly primaryEmailAddress?: string;
+  readonly mailboxAddress?: string;
+}
+
+/**
  * Ένα στοιχείο του `GET /folders`. Σχήμα **επιβεβαιωμένο** από το
  * `scripts/zoho-discover.mjs` (`f.folderName`, `f.folderType`) πάνω σε
  * πραγματικό λογαριασμό.

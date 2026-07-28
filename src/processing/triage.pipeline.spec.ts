@@ -1,6 +1,10 @@
 import { Logger } from '@nestjs/common';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 import { Classification } from '../classification/llm/classification.schema';
+import { SettingsService } from '../config/settings.service';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
 import {
   ProcessedMessageRepository,
@@ -57,9 +61,13 @@ function claimRecord(): ProcessedMessage {
   };
 }
 
+/** Το snapshot που η pipeline παίρνει μία φορά ανά job (D17, T30). */
+const SETTINGS = { shadowMode: true } as unknown as SettingsSnapshot;
+
 interface Harness {
   pipeline: TriagePipeline;
   calls: string[];
+  snapshot: jest.Mock<Promise<SettingsSnapshot>, []>;
   findByMessageId: jest.Mock<Promise<ProcessedMessage | null>, [string]>;
   markStatus: jest.Mock<Promise<void>, [string, StatusPatch]>;
   fetch: jest.Mock<Promise<string>, [PipelineContext]>;
@@ -79,6 +87,13 @@ function createHarness(
   overrides: {
     ruleOutcome?: DecisionOutcome | null;
     record?: ProcessedMessage | null;
+    /**
+     * Τιμές που θα επέστρεφε το `SettingsService.snapshot()` σε διαδοχικές
+     * κλήσεις. Το T30 εγγυάται **ακριβώς μία** κλήση ανά job — άρα μόνο η
+     * πρώτη τιμή πρέπει ποτέ να φανεί σε ένα stage, ό,τι κι αν θα επέστρεφε
+     * μια (ανύπαρκτη σε αυτή την pipeline) δεύτερη κλήση.
+     */
+    settingsSequence?: readonly SettingsSnapshot[];
   } = {},
 ): Harness {
   const calls: string[] = [];
@@ -137,6 +152,16 @@ function createHarness(
   const recordFailure = jest.fn<void, [string]>();
   const setPipeline = jest.fn<void, [TriageJobHandler]>();
 
+  const sequence = overrides.settingsSequence ?? [SETTINGS];
+  const snapshot = jest.fn<Promise<SettingsSnapshot>, []>();
+  sequence.forEach((value, index) => {
+    if (index === sequence.length - 1) {
+      snapshot.mockResolvedValue(value);
+    } else {
+      snapshot.mockResolvedValueOnce(value);
+    }
+  });
+
   const pipeline = new TriagePipeline(
     { setPipeline } as unknown as TriageProcessor,
     { findByMessageId, markStatus } as unknown as ProcessedMessageRepository,
@@ -147,11 +172,13 @@ function createHarness(
     { execute: act } as unknown as ActStage,
     { execute: finalize } as unknown as FinalizeStage,
     { recordFailure } as unknown as MetricsService,
+    { snapshot } as unknown as SettingsService,
   );
 
   return {
     pipeline,
     calls,
+    snapshot,
     findByMessageId,
     markStatus,
     fetch,
@@ -384,5 +411,81 @@ describe('TriagePipeline — logs', () => {
       expect(JSON.stringify(call)).toContain('msg-1');
       expect(JSON.stringify(call)).not.toContain('μυστικό περιεχόμενο');
     }
+  });
+});
+
+describe('TriagePipeline — ένα snapshot ρυθμίσεων ανά job (D17, T30)', () => {
+  it('διαβάζει τις ρυθμίσεις μία φορά και τις κουβαλά το context σε κάθε stage', async () => {
+    const harness = createHarness();
+
+    await harness.pipeline.run('msg-1');
+
+    // Μία ανάγνωση: αλλιώς ένα μήνυμα θα μπορούσε να περάσει το llm stage με
+    // το παλιό κατώφλι και το act stage με το νέο — ταξινόμηση που δεν
+    // αντιστοιχεί σε καμία ρύθμιση που υπήρξε ποτέ.
+    expect(harness.snapshot).toHaveBeenCalledTimes(1);
+    expect(harness.normalize.mock.calls[0][0].settings).toBe(SETTINGS);
+    expect(harness.rules.mock.calls[0][0].settings).toBe(SETTINGS);
+    expect(harness.llm.mock.calls[0][0].settings).toBe(SETTINGS);
+    expect(harness.act.mock.calls[0][0].settings).toBe(SETTINGS);
+    expect(harness.finalize.mock.calls[0][0].settings).toBe(SETTINGS);
+  });
+
+  /**
+   * Το κεντρικό test του T30. Το stubbed service θα έδινε **άλλη** τιμή σε
+   * δεύτερη κλήση — αν οποιοδήποτε στάδιο διάβαζε ρυθμίσεις μόνο του (αντί
+   * από το context), αυτό το test θα το έπιανε.
+   *
+   * Πριν το T30 το `PipelineContext` δεν είχε καν πεδίο `settings` — αυτό το
+   * assertion αποτύγχανε με `undefined !== SETTINGS_V1` (πραγματικό
+   * assertion failure, όχι σφάλμα compile, αφού το ts-jest δεν κάνει type
+   * check στα specs). Το επιβεβαίωσα κόκκινο πριν γράψω το `ctx.settings`
+   * πεδίο στο `pipeline.types.ts` και το wiring στο `triage.pipeline.ts`.
+   */
+  it('η απόφαση ακολουθεί το πρώτο snapshot ακόμη κι αν το service θα επέστρεφε άλλη τιμή σε δεύτερη κλήση', async () => {
+    const SETTINGS_V1 = {
+      shadowMode: true,
+      marker: 'v1',
+    } as unknown as SettingsSnapshot;
+    const SETTINGS_V2 = {
+      shadowMode: false,
+      marker: 'v2',
+    } as unknown as SettingsSnapshot;
+
+    const harness = createHarness({
+      settingsSequence: [SETTINGS_V1, SETTINGS_V2],
+    });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.snapshot).toHaveBeenCalledTimes(1);
+    expect(harness.fetch.mock.calls[0][0].settings).toBe(SETTINGS_V1);
+    expect(harness.normalize.mock.calls[0][0].settings).toBe(SETTINGS_V1);
+    expect(harness.rules.mock.calls[0][0].settings).toBe(SETTINGS_V1);
+    expect(harness.llm.mock.calls[0][0].settings).toBe(SETTINGS_V1);
+    expect(harness.act.mock.calls[0][0].settings).toBe(SETTINGS_V1);
+    expect(harness.finalize.mock.calls[0][0].settings).toBe(SETTINGS_V1);
+    expect(harness.act.mock.calls[0][0].settings).not.toBe(SETTINGS_V2);
+  });
+});
+
+/**
+ * Acceptance του T30: κανένα stage δεν κάνει inject τον `SettingsService`.
+ * Στατικός, grep-style έλεγχος πάνω στην πηγή — ρητός, χωρίς να χρειάζεται
+ * να στηθεί DI για να το αποδείξει.
+ */
+describe('T30 — κανένα stage δεν κάνει inject τον SettingsService', () => {
+  const stageFiles = [
+    'fetch-content.stage.ts',
+    'normalize.stage.ts',
+    'rule.stage.ts',
+    'llm.stage.ts',
+    'act.stage.ts',
+    'finalize.stage.ts',
+  ];
+
+  it.each(stageFiles)('%s δεν αναφέρει SettingsService', (file) => {
+    const source = readFileSync(join(__dirname, 'stages', file), 'utf8');
+    expect(source).not.toContain('SettingsService');
   });
 });

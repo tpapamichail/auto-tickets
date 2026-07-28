@@ -9,9 +9,10 @@ import {
 } from '../../../test/fixtures/emails';
 import { normalize } from '../../common/text/normalizer';
 import { redact } from '../../common/text/redactor';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { ThreadTicketMap } from '../../persistence/schemas/thread-ticket-map.schema';
-import { AppConfigService } from '../../config/app-config.service';
+import type { RuleEngineSettings } from './rule-engine.service';
 import { PipelineContext } from '../../processing/pipeline.types';
 import { parseHeaderBlock } from './auto-submitted.rule';
 import { RuleEngineService, RuleOutcome } from './rule-engine.service';
@@ -46,7 +47,7 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
         },
   );
 
-  const config = {
+  const settings: RuleEngineSettings = {
     blockedDomains: [
       ...(fixture.config?.blockedDomains ?? FIXTURE_CONFIG.blockedDomains),
     ],
@@ -58,7 +59,6 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       RuleEngineService,
-      { provide: AppConfigService, useValue: config },
       { provide: ThreadTicketMapRepository, useValue: { findByThreadId } },
     ],
   }).compile();
@@ -82,10 +82,16 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
     bodyText: normalized.text,
     redactedText: redacted.text,
     redactionHits: redacted.hits,
+    // Ο rule engine δεν διαβάζει ποτέ το `ctx.settings` — τα `blockedDomains`
+    // / `dropSenders` του περνάνε ως ξεχωριστή δεύτερη παράμετρος στο
+    // `evaluate()`. Το `settings` του context υπάρχει μόνο επειδή το T30 το
+    // έκανε υποχρεωτικό πεδίο· ο ίδιος πίνακας του `RuleEngineSettings` αρκεί
+    // ως στενό cast.
+    settings: settings as unknown as SettingsSnapshot,
   };
 
   return {
-    outcome: await service.evaluate(ctx),
+    outcome: await service.evaluate(ctx, settings),
     normalizedText: normalized.text,
     wasTruncated: normalized.wasTruncated,
     redactedText: redacted.text,

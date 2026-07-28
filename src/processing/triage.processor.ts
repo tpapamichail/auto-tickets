@@ -4,15 +4,26 @@ import {
   Logger,
   OnApplicationBootstrap,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
-import { Job, Worker } from 'bullmq';
+import { DelayedError, Job, Worker } from 'bullmq';
 import Redis from 'ioredis';
 import { AppConfigService } from '../config/app-config.service';
+import { ReadinessService } from '../config/readiness.service';
 import { TRIAGE_QUEUE_NAME, TriageJobData } from '../queue/queue.constants';
 import { createTriageRedisConnection } from '../queue/queue.module';
 
 /** DI token για τις ρυθμίσεις του worker (prefix override στα tests). */
 export const TRIAGE_WORKER_OPTIONS = Symbol('TRIAGE_WORKER_OPTIONS');
+
+/**
+ * Πόσο αργότερα ξαναδοκιμάζεται ένα job που βρήκε αρύθμιστο instance.
+ *
+ * Ίσο με το TTL του readiness cache: μικρότερο θα ξαναρωτούσε πριν αλλάξει η
+ * απάντηση, μεγαλύτερο θα κρατούσε την ουρά ακίνητη ενώ οι ρυθμίσεις έχουν
+ * ήδη διορθωθεί.
+ */
+export const UNCONFIGURED_RETRY_DELAY_MS = 30_000;
 
 /** Ό,τι εκτελείται για ένα triage job — η pipeline του T22. */
 export type TriageJobHandler = (job: Job<TriageJobData>) => Promise<void>;
@@ -65,6 +76,14 @@ export class TriageProcessor
     @Inject(AppConfigService) private readonly config: TriageWorkerConfig,
     @Inject(TRIAGE_WORKER_OPTIONS)
     private readonly options: TriageWorkerOptions,
+    /**
+     * Το gate του D18. `@Optional()` επειδή ο worker είναι **μεταφορά**: το
+     * `ProcessingModule` σηκώνεται σκόπιμα χωρίς Mongo, Zoho και LLM (δες το
+     * σχόλιο της κλάσης), ενώ ο `ReadinessService` τα χρειάζεται όλα. Στην
+     * εφαρμογή έρχεται από το global `ReadinessModule`· εκεί που λείπει,
+     * λείπει και η pipeline — ένας worker χωρίς stages δεν έχει τι να χαλάσει.
+     */
+    @Optional() private readonly readiness?: ReadinessService,
   ) {}
 
   /**
@@ -83,8 +102,10 @@ export class TriageProcessor
     this.worker = new Worker<TriageJobData, void>(
       TRIAGE_QUEUE_NAME,
       // Arrow function, όχι `this.process` — κρατά το `this` και επιτρέπει
-      // στα tests να κάνουν spy πάνω στο instance.
-      (job) => this.process(job),
+      // στα tests να κάνουν spy πάνω στο instance. Το `token` περνά μαζί: το
+      // `moveToDelayed` του BullMQ το απαιτεί για να αποδείξει ότι το job
+      // ανήκει σε αυτόν τον worker.
+      (job, token) => this.process(job, token),
       {
         connection: this.connection,
         prefix: this.options.prefix,
@@ -125,7 +146,7 @@ export class TriageProcessor
    * που κάνει retry με το `attempts`/`backoff` του T11 και τελικά σημειώνει
    * το job `failed` (`removeOnFail: false` — τίποτα δεν χάνεται σιωπηλά).
    */
-  async process(job: Job<TriageJobData>): Promise<void> {
+  async process(job: Job<TriageJobData>, token?: string): Promise<void> {
     const { zohoMessageId } = job.data;
 
     this.log(zohoMessageId, 'triage job received', 'log', {
@@ -133,7 +154,45 @@ export class TriageProcessor
       attempt: job.attemptsMade + 1,
     });
 
+    if (await this.isUnconfigured()) {
+      await this.postpone(job, token);
+      return;
+    }
+
     await this.handler?.(job);
+  }
+
+  /**
+   * Κατάσταση `UNCONFIGURED` (D18): ο worker **δεν σταματά** και το job **δεν
+   * αποτυγχάνει** — επιστρέφει στην ουρά με καθυστέρηση.
+   *
+   * Γιατί όχι `throw`: μια αποτυχία θα μετρούσε προσπάθεια, θα εξαντλούσε τα
+   * `attempts` του T11 και θα κατέληγε σε `failed` — δηλαδή ένα μήνυμα που
+   * μπήκε στην ουρά **πριν** χαλάσει η ρύθμιση θα χανόταν για λόγο άσχετο με
+   * το ίδιο. Γιατί όχι `worker.pause()`: ένας σταματημένος worker δεν
+   * ξαναρχίζει μόνος του, και το D18 απαιτεί το gate να αίρεται χωρίς restart.
+   *
+   * Το `moveToDelayed` του BullMQ γράφει `skipAttempt`, οπότε το `attemptsMade`
+   * μένει ανέγγιχτο· το `DelayedError` λέει στον worker «το job μετακινήθηκε,
+   * μη το σημειώσεις ούτε completed ούτε failed».
+   */
+  private async postpone(
+    job: Job<TriageJobData>,
+    token?: string,
+  ): Promise<never> {
+    this.log(job.data.zohoMessageId, 'triage job postponed', 'debug', {
+      jobId: job.id ?? 'unknown',
+      delayMs: UNCONFIGURED_RETRY_DELAY_MS,
+      reason: 'unconfigured',
+    });
+
+    await job.moveToDelayed(Date.now() + UNCONFIGURED_RETRY_DELAY_MS, token);
+    throw new DelayedError();
+  }
+
+  /** Χωρίς gate (σκελετός του T15) τίποτα δεν εμποδίζει την κατανάλωση. */
+  private async isUnconfigured(): Promise<boolean> {
+    return this.readiness !== undefined && !(await this.readiness.isReady());
   }
 
   /**
@@ -182,7 +241,7 @@ export class TriageProcessor
   private log(
     zohoMessageId: string,
     event: string,
-    level: 'log' | 'warn' | 'error',
+    level: 'log' | 'warn' | 'error' | 'debug',
     fields: Record<string, string | number> = {},
   ): void {
     const suffix = Object.entries(fields)

@@ -1,7 +1,8 @@
-import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import nock from 'nock';
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { OpenRouterClient } from './openrouter.client';
 
 const HOST = 'https://openrouter.test';
@@ -10,28 +11,55 @@ const MODEL = 'vendor/model-x';
 
 type ConfigOverrides = Partial<Record<string, unknown>>;
 
-function configStub(overrides: ConfigOverrides = {}): AppConfigService {
-  return {
-    openRouterApiKey: 'test-key',
-    openRouterBaseUrl: `${HOST}${BASE_PATH}`,
-    openRouterModel: MODEL,
-    openRouterAppUrl: 'https://app.test',
-    openRouterAppTitle: 'zoho-triage',
-    openRouterTimeoutMs: 500,
-    openRouterMaxRetries: 2,
-    openRouterVerifyModelOnBoot: false,
-    openRouterEnablePromptCache: false,
-    ...overrides,
-  } as unknown as AppConfigService;
+/**
+ * Ο διαχωρισμός του D17 φαίνεται εδώ: κλειδί, base url και transport μένουν
+ * bootstrap (`AppConfigService`), ενώ μοντέλο, attribution και τα δύο flags
+ * είναι **λειτουργικές** ρυθμίσεις και έρχονται από τον `SettingsService`.
+ */
+const BOOTSTRAP_DEFAULTS: Record<string, unknown> = {
+  openRouterApiKey: 'test-key',
+  openRouterBaseUrl: `${HOST}${BASE_PATH}`,
+  openRouterTimeoutMs: 500,
+  openRouterMaxRetries: 2,
+};
+
+const SETTINGS_DEFAULTS: Record<string, unknown> = {
+  openRouterModel: MODEL,
+  openRouterAppUrl: 'https://app.test',
+  openRouterAppTitle: 'zoho-triage',
+  openRouterVerifyModelOnBoot: false,
+  openRouterEnablePromptCache: false,
+};
+
+function pick(
+  base: Record<string, unknown>,
+  overrides: ConfigOverrides,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = { ...base };
+  for (const key of Object.keys(base)) {
+    if (key in overrides) {
+      values[key] = overrides[key];
+    }
+  }
+  return values;
 }
 
 async function createClient(
   overrides: ConfigOverrides = {},
 ): Promise<OpenRouterClient> {
+  const settings = pick(SETTINGS_DEFAULTS, overrides) as SettingsSnapshot;
+
   const moduleRef = await Test.createTestingModule({
     providers: [
       OpenRouterClient,
-      { provide: AppConfigService, useValue: configStub(overrides) },
+      {
+        provide: AppConfigService,
+        useValue: pick(BOOTSTRAP_DEFAULTS, overrides),
+      },
+      {
+        provide: SettingsService,
+        useValue: { snapshot: () => Promise.resolve(settings) },
+      },
     ],
   }).compile();
 
@@ -288,20 +316,23 @@ describe('OpenRouterClient — retries', () => {
   });
 });
 
-describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () => {
+/**
+ * Ο έλεγχος του D10 — ότι το μοντέλο υποστηρίζει `structured_outputs` —
+ * **δεν καταργήθηκε, μετακόμισε** (T29/D18): δεν κρασάρει πια το boot αλλά
+ * απαντά με αποτέλεσμα, το οποίο ο `ReadinessService` μεταφράζει σε
+ * `MODEL_UNSUPPORTED` και το `/health/ready` σε 503.
+ */
+describe('OpenRouterClient — έλεγχος μοντέλου (D10)', () => {
   function modelsBody(models: unknown[]) {
     return { data: models };
   }
 
-  it('δεν χτυπά καθόλου το /models όταν ο έλεγχος είναι απενεργοποιημένος', async () => {
-    const scope = nock(HOST)
-      .get(`${BASE_PATH}/models`)
-      .reply(200, modelsBody([]));
+  it('δεν έχει πια boot check — τίποτα δεν τρέχει στο onModuleInit', async () => {
+    const client = await createClient();
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: false });
-    await client.onModuleInit();
-
-    expect(scope.isDone()).toBe(false);
+    expect(
+      (client as unknown as { onModuleInit?: unknown }).onModuleInit,
+    ).toBeUndefined();
   });
 
   it('περνά όταν το μοντέλο δηλώνει structured_outputs', async () => {
@@ -317,24 +348,30 @@ describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () 
         ]),
       );
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
-    await expect(client.onModuleInit()).resolves.toBeUndefined();
+    const client = await createClient();
+
+    await expect(
+      client.verifyModelSupportsStructuredOutputs(MODEL),
+    ).resolves.toEqual({ supported: true });
     expect(scope.isDone()).toBe(true);
   });
 
-  it('σκάει στο boot όταν το μοντέλο δεν υποστηρίζει structured_outputs', async () => {
+  it('δεν πετά όταν το μοντέλο δεν υποστηρίζει structured_outputs — το εξηγεί', async () => {
     nock(HOST)
       .get(`${BASE_PATH}/models`)
       .reply(200, modelsBody([{ id: MODEL, supported_parameters: ['tools'] }]));
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    const client = await createClient();
+    const result = await client.verifyModelSupportsStructuredOutputs(MODEL);
 
-    await expect(client.onModuleInit()).rejects.toThrow(
+    expect(result.supported).toBe(false);
+    expect(result).toMatchObject({ reason: 'unsupported' });
+    expect(result.supported === false && result.detail).toMatch(
       /structured_outputs[\s\S]*NEEDS_REVIEW/,
     );
   });
 
-  it('σκάει στο boot με το slug στο μήνυμα όταν το μοντέλο δεν υπάρχει', async () => {
+  it('ονομάζει το slug όταν το μοντέλο δεν υπάρχει στη λίστα', async () => {
     nock(HOST)
       .get(`${BASE_PATH}/models`)
       .reply(
@@ -344,32 +381,98 @@ describe('OpenRouterClient — έλεγχος μοντέλου στο boot', () 
         ]),
       );
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
+    const client = await createClient();
+    const result = await client.verifyModelSupportsStructuredOutputs(MODEL);
 
-    await expect(client.onModuleInit()).rejects.toThrow(MODEL);
+    expect(result).toMatchObject({ supported: false, reason: 'unknown-model' });
+    expect(result.supported === false && result.detail).toContain(MODEL);
   });
 
-  it('προειδοποιεί χωρίς να σκάσει όταν το /models είναι απροσπέλαστο', async () => {
+  it('επιστρέφει unreachable —όχι exception— όταν το /models είναι απροσπέλαστο', async () => {
     nock(HOST).get(`${BASE_PATH}/models`).replyWithError('ECONNREFUSED');
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
-    const warn = jest
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => undefined);
+    const client = await createClient();
 
-    await expect(client.onModuleInit()).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalled();
+    await expect(
+      client.verifyModelSupportsStructuredOutputs(MODEL),
+    ).resolves.toMatchObject({ supported: false, reason: 'unreachable' });
   });
 
-  it('προειδοποιεί χωρίς να σκάσει όταν το /models απαντά με σφάλμα HTTP', async () => {
+  it('επιστρέφει unreachable όταν το /models απαντά με σφάλμα HTTP', async () => {
     nock(HOST).get(`${BASE_PATH}/models`).reply(500, 'boom');
 
-    const client = await createClient({ openRouterVerifyModelOnBoot: true });
-    const warn = jest
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => undefined);
+    const client = await createClient();
 
-    await expect(client.onModuleInit()).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalled();
+    await expect(
+      client.verifyModelSupportsStructuredOutputs(MODEL),
+    ).resolves.toMatchObject({ supported: false, reason: 'unreachable' });
+  });
+});
+
+/**
+ * `listModels()` (T31): η λίστα που τροφοδοτεί το `model-select` της φόρμας.
+ *
+ * Ο client μένει **χαζός** — επιστρέφει τα `supported_parameters` όπως ήρθαν
+ * και δεν κρίνει τίποτα. Ποιο μοντέλο είναι συμβατό το υπολογίζει ο
+ * controller, ώστε τα ασύμβατα να φαίνονται απενεργοποιημένα αντί να λείπουν.
+ */
+describe('OpenRouterClient — listModels', () => {
+  function modelsBody(models: unknown[]) {
+    return { data: models };
+  }
+
+  it('επιστρέφει ΟΛΑ τα μοντέλα, μαζί με τα ασύμβατα', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(
+        200,
+        modelsBody([
+          {
+            id: MODEL,
+            name: 'Vendor: Model X',
+            supported_parameters: ['tools', 'structured_outputs'],
+          },
+          { id: 'vendor/legacy', name: 'Vendor: Legacy' },
+        ]),
+      );
+
+    const client = await createClient();
+
+    await expect(client.listModels()).resolves.toEqual([
+      {
+        id: MODEL,
+        name: 'Vendor: Model X',
+        supportedParameters: ['tools', 'structured_outputs'],
+      },
+      { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+    ]);
+  });
+
+  it('χρησιμοποιεί το slug ως όνομα όταν το OpenRouter δεν δίνει name', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(200, modelsBody([{ id: MODEL }]));
+
+    const client = await createClient();
+
+    await expect(client.listModels()).resolves.toEqual([
+      { id: MODEL, name: MODEL, supportedParameters: [] },
+    ]);
+  });
+
+  it('πετά —όχι κενή λίστα— όταν το /models απαντά με σφάλμα', async () => {
+    nock(HOST).get(`${BASE_PATH}/models`).reply(500, 'boom');
+
+    const client = await createClient();
+
+    await expect(client.listModels()).rejects.toThrow();
+  });
+
+  it('πετά όταν το OpenRouter είναι απροσπέλαστο', async () => {
+    nock(HOST).get(`${BASE_PATH}/models`).replyWithError('ECONNREFUSED');
+
+    const client = await createClient();
+
+    await expect(client.listModels()).rejects.toThrow();
   });
 });

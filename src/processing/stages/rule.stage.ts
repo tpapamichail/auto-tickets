@@ -23,8 +23,13 @@ export class RuleStage {
 
   constructor(private readonly engine: RuleEngineService) {}
 
+  /**
+   * Οι ρυθμίσεις (`blockedDomains`/`dropSenders`) διαβάζονται **μόνο** από
+   * `ctx.settings` και περνούν στον engine ως παράμετρος — ο engine μένει
+   * pure, όπως τον ορίζει το `ARCHITECTURE.md` (D17, T30).
+   */
   async execute(ctx: PipelineContext): Promise<DecisionOutcome | null> {
-    const outcome = await this.engine.evaluate(ctx);
+    const outcome = await this.engine.evaluate(ctx, ctx.settings);
 
     if (outcome === null) {
       this.logger.log(

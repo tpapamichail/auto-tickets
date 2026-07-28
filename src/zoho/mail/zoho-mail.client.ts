@@ -1,10 +1,16 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { SETTINGS_DEFINITION } from '../../config/settings.schema';
+import type { SettingKey } from '../../config/settings.schema';
+import { SettingsService } from '../../config/settings.service';
+import { requireSetting } from '../../config/settings.types';
 import { MailMessageSummary } from '../../processing/pipeline.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
+import { MailAccount } from './dto/mail-account.dto';
 import { MailFolder } from './dto/mail-folder.dto';
 import {
+  ZohoMailAccountWire,
   ZohoMailApiEnvelope,
   ZohoMailContentWire,
   ZohoMailFolderWire,
@@ -13,6 +19,51 @@ import {
 
 /** `mode` του `PUT /updatemessage` για μετακίνηση φακέλου. */
 const MOVE_MESSAGE_MODE = 'moveMessage';
+
+/**
+ * Οι τέσσερις ρυθμίσεις-φάκελοι που επικυρώνει το D15/D16. Δηλωμένες μία φορά
+ * εδώ: ο `ReadinessService` και το validation του T31 τις χρειάζονται και οι
+ * δύο, και μια δεύτερη λίστα θα ξεχνούσε τον επόμενο φάκελο που θα προστεθεί.
+ */
+export const MAIL_FOLDER_SETTING_KEYS = [
+  'zohoMailInboxFolderId',
+  'zohoMailReviewFolderId',
+  'zohoMailTicketedFolderId',
+  'zohoMailSkippedFolderId',
+] as const;
+
+export type MailFolderSettingKey = (typeof MAIL_FOLDER_SETTING_KEYS)[number];
+
+/**
+ * Ό,τι ακριβώς χρειάζεται ο έλεγχος — όχι ολόκληρο snapshot. Έτσι τον καλεί
+ * και το validation **πριν** την αποθήκευση (T31), που δουλεύει πάνω σε τιμές
+ * που δεν έχουν γραφτεί ακόμη πουθενά.
+ *
+ * Το `zohoMailAccountId` είναι προαιρετικό και υπάρχει ακριβώς για εκείνη την
+ * κλήση: ένα PUT που αλλάζει **ταυτόχρονα** λογαριασμό και φακέλους πρέπει να
+ * ελέγξει τους νέους φακέλους στον **νέο** λογαριασμό. Όταν λείπει, ισχύει ο
+ * αποθηκευμένος λογαριασμός — δηλαδή ό,τι έκανε ο έλεγχος πάντα (readiness).
+ */
+export type MailFolderSettings = Readonly<
+  Record<MailFolderSettingKey, string>
+> & {
+  readonly zohoMailAccountId?: string;
+};
+
+/** Το αποτέλεσμα του ελέγχου του D15 — ποτέ exception, πάντα απάντηση. */
+export type FolderVerification =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: 'missing';
+      readonly missing: readonly MailFolderSettingKey[];
+      readonly detail: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'unreachable';
+      readonly detail: string;
+    };
 
 /**
  * Χαζός HTTP wrapper πάνω από το Zoho Mail API. **Καμία business logic**:
@@ -28,77 +79,84 @@ const MOVE_MESSAGE_MODE = 'moveMessage';
  * (T08) — αυτή η κλάση δεν ξαναϋλοποιεί τίποτα από αυτά.
  */
 @Injectable()
-export class ZohoMailClient implements OnModuleInit {
-  private readonly logger = new Logger(ZohoMailClient.name);
+export class ZohoMailClient {
   private readonly http: ZohoHttpClient;
-  private readonly accountId: string;
 
   constructor(
     factory: ZohoHttpClientFactory,
-    private readonly config: AppConfigService,
+    config: AppConfigService,
+    private readonly settings: SettingsService,
   ) {
+    // Το base url είναι bootstrap (region, D17/D1) — μπαίνει μία φορά στην
+    // κατασκευή. Το `accountId` είναι λειτουργική ρύθμιση και διαβάζεται ανά
+    // κλήση: αλλαγή λογαριασμού από το UI πρέπει να ισχύει χωρίς restart.
     this.http = factory.create({
       service: 'MAIL',
       baseUrl: config.zohoMailBaseUrl,
     });
-    this.accountId = config.zohoMailAccountId;
   }
 
   /**
-   * Boot check των folder IDs (D15). Το app **δεν δημιουργεί ποτέ φακέλους** —
-   * τους φτιάχνει το `pnpm zoho:discover --create-folders`. Εδώ μόνο
-   * επιβεβαιώνουμε ότι τα IDs του config αντιστοιχούν σε υπαρκτούς φακέλους.
-   *
-   * Λάθος ID → **crash**: αλλιώς θα φαινόταν μόνο σε runtime, ως αποτυχία
-   * μετακίνησης ενός μηνύματος τη φορά, με τα emails να συσσωρεύονται σιωπηλά
-   * στο inbox.
-   *
-   * Το Zoho δεν απαντά → **warn και συνέχεια**, όπως και ο boot check του
-   * OpenRouter (D10): ένα προσωρινό πρόβλημα δικτύου δεν πρέπει να μπλοκάρει
-   * το deploy.
+   * Το accountId της **τρέχουσας** κλήσης. Λείπει → `MissingSettingError`
+   * αντί για path `/api/accounts/undefined/...` που θα γύριζε ακατανόητο 404.
    */
-  async onModuleInit(): Promise<void> {
-    if (!this.config.zohoVerifyFoldersOnBoot) {
-      this.logger.warn(
-        'Ο έλεγχος φακέλων στο boot είναι απενεργοποιημένος (ZOHO_VERIFY_FOLDERS_ON_BOOT=false).',
-      );
-      return;
-    }
+  private async accountId(): Promise<string> {
+    return requireSetting(await this.settings.snapshot(), 'zohoMailAccountId');
+  }
 
-    const expected: readonly (readonly [string, string])[] = [
-      ['ZOHO_MAIL_INBOX_FOLDER_ID', this.config.zohoMailInboxFolderId],
-      ['ZOHO_MAIL_REVIEW_FOLDER_ID', this.config.zohoMailReviewFolderId],
-      ['ZOHO_MAIL_TICKETED_FOLDER_ID', this.config.zohoMailTicketedFolderId],
-      ['ZOHO_MAIL_SKIPPED_FOLDER_ID', this.config.zohoMailSkippedFolderId],
-    ];
-
+  /**
+   * Ο έλεγχος του D15/D16: τα τέσσερα folder IDs αντιστοιχούν σε υπαρκτούς
+   * φακέλους του λογαριασμού; Το app **δεν δημιουργεί ποτέ φακέλους** — τους
+   * φτιάχνει το `pnpm zoho:discover --create-folders`.
+   *
+   * **Ήταν boot check που κρασάριζε τη διεργασία· τώρα απαντά** (D18). Η αξία
+   * του δεν άλλαξε: χωρίς αυτόν, ένα λάθος ID φαίνεται μόνο ως αποτυχία
+   * μετακίνησης ενός μηνύματος τη φορά, με τα emails να συσσωρεύονται σιωπηλά
+   * στο inbox. Γι' αυτό ο `ReadinessService` το μεταφράζει σε 503 και ο poller
+   * σταματά να σαρώνει μέχρι να διορθωθεί.
+   *
+   * Δεν πετά ποτέ: το Zoho που δεν απαντά γίνεται `unreachable`, όχι exception.
+   */
+  async verifyFolders(
+    settings: MailFolderSettings,
+  ): Promise<FolderVerification> {
     let folders: MailFolder[];
+
     try {
-      folders = await this.listFolders();
+      folders = await this.listFolders(settings.zohoMailAccountId);
     } catch {
       // Σκόπιμα δεν προωθείται το σφάλμα: μπορεί να περιέχει URL/σώμα.
-      this.logger.warn(
-        'Ο έλεγχος φακέλων στο boot απέτυχε (το Zoho Mail δεν απάντησε) — η εκκίνηση συνεχίζει. ' +
+      return {
+        ok: false,
+        reason: 'unreachable',
+        detail:
+          'Ο έλεγχος φακέλων δεν ολοκληρώθηκε: το Zoho Mail δεν απάντησε. ' +
           'Αν τα folder IDs είναι λάθος, θα φανεί ως αποτυχία μετακίνησης.',
-      );
-      return;
+      };
     }
 
     const known = new Set(folders.map((folder) => folder.folderId));
-    const missing = expected.filter(([, id]) => !known.has(id));
+    const missing = MAIL_FOLDER_SETTING_KEYS.filter(
+      (key) => !known.has(settings[key]),
+    );
 
-    if (missing.length > 0) {
-      const detail = missing.map(([name, id]) => `${name}="${id}"`).join(', ');
-      throw new Error(
-        `Τα παρακάτω folder IDs δεν υπάρχουν στον λογαριασμό Zoho Mail: ${detail}. ` +
-          'Τρέξε `pnpm zoho:discover --folder <όνομα>` για να βρεις το σωστό ID, ή ' +
-          '`pnpm zoho:discover --create-folders` για να δημιουργηθούν οι φάκελοι (D15).',
-      );
+    if (missing.length === 0) {
+      return { ok: true };
     }
 
-    this.logger.log(
-      `Επιβεβαιώθηκαν ${expected.length} folder IDs στον λογαριασμό Zoho Mail.`,
-    );
+    const detail = missing
+      .map((key) => `${settingLabel(key)}="${settings[key]}"`)
+      .join(', ');
+
+    return {
+      ok: false,
+      reason: 'missing',
+      missing,
+      detail:
+        `Τα παρακάτω folder IDs δεν υπάρχουν στον λογαριασμό Zoho Mail: ${detail}. ` +
+        'Τρέξε `pnpm zoho:discover --folder <όνομα>` για να βρεις το σωστό ID, ή ' +
+        '`pnpm zoho:discover --create-folders` για να δημιουργηθούν οι φάκελοι (D15).',
+    };
   }
 
   /** `GET /messages/view` — μία σελίδα, ό,τι `start`/`limit` δοθούν. */
@@ -111,7 +169,7 @@ export class ZohoMailClient implements OnModuleInit {
       ZohoMailApiEnvelope<ZohoMailMessageWire[]>
     >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/messages/view`,
+      path: `/api/accounts/${await this.accountId()}/messages/view`,
       query: {
         folderId: params.folderId,
         start: params.start,
@@ -136,7 +194,7 @@ export class ZohoMailClient implements OnModuleInit {
     >({
       method: 'GET',
       path:
-        `/api/accounts/${this.accountId}/folders/${folderId}` +
+        `/api/accounts/${await this.accountId()}/folders/${folderId}` +
         `/messages/${messageId}/content`,
     });
 
@@ -164,7 +222,7 @@ export class ZohoMailClient implements OnModuleInit {
       ZohoMailApiEnvelope<ZohoMailContentWire>
     >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/messages/${messageId}/originalmessage`,
+      path: `/api/accounts/${await this.accountId()}/messages/${messageId}/originalmessage`,
     });
 
     return response.data?.content ?? '';
@@ -174,7 +232,7 @@ export class ZohoMailClient implements OnModuleInit {
   async moveToFolder(messageId: string, folderId: string): Promise<void> {
     await this.http.send({
       method: 'PUT',
-      path: `/api/accounts/${this.accountId}/updatemessage`,
+      path: `/api/accounts/${await this.accountId()}/updatemessage`,
       body: {
         mode: MOVE_MESSAGE_MODE,
         messageId: [messageId],
@@ -183,17 +241,50 @@ export class ZohoMailClient implements OnModuleInit {
     });
   }
 
-  /** `GET /folders` — όλοι οι φάκελοι του λογαριασμού. */
-  async listFolders(): Promise<MailFolder[]> {
+  /**
+   * `GET /folders` — όλοι οι φάκελοι ενός λογαριασμού.
+   *
+   * Χωρίς όρισμα ισχύει ο λογαριασμός των ρυθμίσεων. Με όρισμα, ο λογαριασμός
+   * που ζήτησε ο καλών: το UI δείχνει φακέλους ενός λογαριασμού που ο χρήστης
+   * μόλις διάλεξε και δεν έχει αποθηκευτεί ακόμη (T31).
+   */
+  async listFolders(accountId?: string): Promise<MailFolder[]> {
     const response = await this.http.json<
       ZohoMailApiEnvelope<ZohoMailFolderWire[]>
     >({
       method: 'GET',
-      path: `/api/accounts/${this.accountId}/folders`,
+      path: `/api/accounts/${accountId ?? (await this.accountId())}/folders`,
     });
 
     return (response.data ?? []).map(toMailFolder);
   }
+
+  /**
+   * `GET /api/accounts` — οι λογαριασμοί στους οποίους έχει πρόσβαση το token.
+   *
+   * **Πετά** σε αποτυχία (δεν επιστρέφει κενή λίστα): ο καλών τη μεταφράζει σε
+   * `502`. Κενή λίστα θα σήμαινε «δεν υπάρχουν λογαριασμοί» και θα έστελνε τον
+   * χρήστη να ψάχνει λάθος πράγμα.
+   */
+  async listAccounts(): Promise<MailAccount[]> {
+    const response = await this.http.json<
+      ZohoMailApiEnvelope<ZohoMailAccountWire[]>
+    >({
+      method: 'GET',
+      path: '/api/accounts',
+    });
+
+    return (response.data ?? []).map(toMailAccount);
+  }
+}
+
+/**
+ * `zohoMailReviewFolderId (ZOHO_MAIL_REVIEW_FOLDER_ID)`. Και τα δύο ονόματα
+ * μπαίνουν στο μήνυμα: η ρύθμιση αλλάζει πια είτε από το API είτε από το
+ * `.env`, και ο διαχειριστής πρέπει να ξέρει και τα δύο σημεία.
+ */
+function settingLabel(key: SettingKey): string {
+  return `${key} (${SETTINGS_DEFINITION[key].env})`;
 }
 
 /**
@@ -216,6 +307,19 @@ function toMailMessageSummary(wire: ZohoMailMessageWire): MailMessageSummary {
     ...summary,
     ...(name !== undefined ? { fromName: name } : {}),
     ...(hasAttachment !== undefined ? { hasAttachment } : {}),
+  };
+}
+
+/**
+ * `ZohoMailAccountWire` → `MailAccount`. Το `primaryEmailAddress` λείπει σε
+ * λογαριασμούς που δεν το δηλώνουν (alias/group) — ίδιο fallback με το
+ * `scripts/zoho-discover.mjs`, ώστε script και API να δείχνουν τα ίδια.
+ */
+function toMailAccount(wire: ZohoMailAccountWire): MailAccount {
+  return {
+    accountId: String(wire.accountId),
+    primaryEmail: wire.primaryEmailAddress ?? wire.mailboxAddress ?? '',
+    displayName: wire.accountDisplayName ?? '',
   };
 }
 

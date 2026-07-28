@@ -1,13 +1,14 @@
 import { Logger } from '@nestjs/common';
 
 import { Classification } from '../../classification/llm/classification.schema';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
   ProcessedMessageRepository,
   StatusPatch,
 } from '../../persistence/repositories/processed-message.repository';
 import { Decision, PipelineContext } from '../pipeline.types';
-import { ActStage, MoveResult } from './act.stage';
+import { ActResult, ActStage, MoveResult } from './act.stage';
 import { DecisionOutcome } from './decide.stage';
 import { FinalizeStage } from './finalize.stage';
 
@@ -27,6 +28,9 @@ const CREATE_TICKET: Decision = {
   classification: CLASSIFICATION,
 };
 
+/** Το snapshot που η pipeline κουβαλά μέσα στο context (D17, T30). */
+const SETTINGS = { shadowMode: false } as unknown as SettingsSnapshot;
+
 function context(): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
@@ -37,6 +41,7 @@ function context(): PipelineContext {
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    settings: SETTINGS,
     threadId: 'thr-1',
     bodyText: 'Το μυστικό περιεχόμενο του πελάτη',
   };
@@ -44,6 +49,12 @@ function context(): PipelineContext {
 
 interface Harness {
   stage: FinalizeStage;
+  /** Wrapper — υπάρχει για συμμετρία με τα άλλα stages· δεν αλλάζει το ctx. */
+  execute: (
+    ctx: PipelineContext,
+    outcome: DecisionOutcome,
+    actResult: ActResult,
+  ) => Promise<void>;
   markStatus: jest.Mock<Promise<boolean>, [string, StatusPatch]>;
   moveForDecision: jest.Mock<Promise<MoveResult>, [PipelineContext, Decision]>;
   recordMessage: jest.Mock<void, [string, string, boolean]>;
@@ -74,7 +85,15 @@ function createHarness(move: MoveResult = { moved: false }): Harness {
     { recordMessage } as unknown as MetricsService,
   );
 
-  return { stage, markStatus, moveForDecision, recordMessage, order };
+  return {
+    stage,
+    execute: (ctx, decisionOutcome, actResult) =>
+      stage.execute(ctx, decisionOutcome, actResult),
+    markStatus,
+    moveForDecision,
+    recordMessage,
+    order,
+  };
 }
 
 const outcome = (decision: Decision): DecisionOutcome => ({
@@ -96,7 +115,7 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
   it('γράφει TICKETED με το ticket id όταν δημιουργήθηκε ticket', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+    await harness.execute(context(), outcome(CREATE_TICKET), {
       executed: true,
       deskTicketId: 'ticket-99',
     });
@@ -119,7 +138,7 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
       deskTicketId: 'ticket-42',
     };
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       { decision, decisionPath: 'THREAD_MATCH' },
       { executed: true, deskTicketId: 'ticket-42' },
@@ -136,7 +155,7 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
   it('γράφει SKIPPED για απόρριψη κανόνα', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'AUTO_SUBMITTED' }),
       { executed: true },
@@ -151,7 +170,7 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
   it('γράφει NEEDS_REVIEW για απόφαση ανθρώπινης κρίσης', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       {
         decision: { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' },
@@ -170,7 +189,7 @@ describe('FinalizeStage — shadow mode', () => {
   it('γράφει shadowMode true και το status που θα έμπαινε', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+    await harness.execute(context(), outcome(CREATE_TICKET), {
       executed: false,
       wouldBe: CREATE_TICKET,
     });
@@ -185,7 +204,7 @@ describe('FinalizeStage — shadow mode', () => {
   it('γράφει shadowMode false όταν η ενέργεια εκτελέστηκε πραγματικά', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+    await harness.execute(context(), outcome(CREATE_TICKET), {
       executed: true,
       deskTicketId: 'ticket-99',
     });
@@ -200,7 +219,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
   it('γράφει πρώτα στο Mongo και μετακινεί το email μετά', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
       { executed: true },
@@ -214,7 +233,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
     harness.markStatus.mockRejectedValue(new Error('mongo κάτω'));
 
     await expect(
-      harness.stage.execute(
+      harness.execute(
         context(),
         outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
         { executed: true },
@@ -227,7 +246,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
   it('κρατά το status που γράφτηκε όταν αποτύχει η μετακίνηση', async () => {
     const harness = createHarness({ moved: false, warning: 'MOVE_FAILED' });
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
       { executed: true },
@@ -244,7 +263,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
     const error = jest.spyOn(Logger.prototype, 'error');
     const harness = createHarness({ moved: false, warning: 'MOVE_FAILED' });
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
       { executed: true },
@@ -260,7 +279,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
     harness.moveForDecision.mockRejectedValue(new Error('zoho κάτω'));
 
     await expect(
-      harness.stage.execute(
+      harness.execute(
         context(),
         outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
         { executed: true },
@@ -285,7 +304,7 @@ describe('FinalizeStage — μπλοκαρισμένη μετάβαση status',
   it('δεν μετακινεί το email όταν το status δεν γράφτηκε', async () => {
     const harness = blocked();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
       { executed: true },
@@ -297,7 +316,7 @@ describe('FinalizeStage — μπλοκαρισμένη μετάβαση status',
   it('δεν μετρά ως επεξεργασμένο μήνυμα που δεν γράφτηκε', async () => {
     const harness = blocked();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
       { executed: true },
@@ -310,7 +329,7 @@ describe('FinalizeStage — μπλοκαρισμένη μετάβαση status',
     const warn = jest.spyOn(Logger.prototype, 'warn');
     const harness = blocked();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
       { executed: true },
@@ -324,7 +343,7 @@ describe('FinalizeStage — μπλοκαρισμένη μετάβαση status',
     const harness = blocked();
 
     await expect(
-      harness.stage.execute(
+      harness.execute(
         context(),
         outcome({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' }),
         { executed: true },
@@ -337,7 +356,7 @@ describe('FinalizeStage — μετρικές και logs', () => {
   it('μετρά το μήνυμα με απόφαση, μονοπάτι και shadow mode', async () => {
     const harness = createHarness();
 
-    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+    await harness.execute(context(), outcome(CREATE_TICKET), {
       executed: false,
       wouldBe: CREATE_TICKET,
     });
@@ -353,7 +372,7 @@ describe('FinalizeStage — μετρικές και logs', () => {
     const log = jest.spyOn(Logger.prototype, 'log');
     const harness = createHarness();
 
-    await harness.stage.execute(context(), outcome(CREATE_TICKET), {
+    await harness.execute(context(), outcome(CREATE_TICKET), {
       executed: true,
       deskTicketId: 'ticket-99',
     });
@@ -370,9 +389,9 @@ describe('FinalizeStage — μετρικές και logs', () => {
    * εγγραφή το `processed_messages.zohoThreadId` θα έμενε για πάντα κενό.
    */
   it('γράφει το threadId που βρήκε το fetch stage', async () => {
-    const { stage, markStatus } = createHarness();
+    const { execute, markStatus } = createHarness();
 
-    await stage.execute(context(), outcome(CREATE_TICKET), {
+    await execute(context(), outcome(CREATE_TICKET), {
       executed: true,
       deskTicketId: 'ticket-99',
     });
@@ -384,11 +403,11 @@ describe('FinalizeStage — μετρικές και logs', () => {
   });
 
   it('γράφει null όταν το threadId λείπει, αντί για undefined', async () => {
-    const { stage, markStatus } = createHarness();
+    const { execute, markStatus } = createHarness();
     const ctx = context();
     delete ctx.threadId;
 
-    await stage.execute(ctx, outcome(CREATE_TICKET), {
+    await execute(ctx, outcome(CREATE_TICKET), {
       executed: true,
       deskTicketId: 'ticket-99',
     });

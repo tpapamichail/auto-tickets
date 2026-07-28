@@ -210,8 +210,9 @@ pnpm zoho:discover --create-folders
 Το `OPENROUTER_MODEL` **πρέπει** να είναι μοντέλο που δηλώνει
 `structured_outputs` στα `supported_parameters` του OpenRouter. Αλλιώς
 αγνοεί σιωπηλά το `response_format`, το zod validation αποτυγχάνει και **κάθε**
-email καταλήγει σε `NEEDS_REVIEW` (D10). Ο boot check το πιάνει και ρίχνει την
-εφαρμογή — σκόπιμα.
+email καταλήγει σε `NEEDS_REVIEW` (D10). Ο έλεγχος το πιάνει και κρατά το
+`/health/ready` σε `503` με ρητή αιτία, ενώ poller και worker μένουν σε παύση
+(D18) — η εφαρμογή σηκώνεται κανονικά ώστε να μπορεί να διορθωθεί η ρύθμιση.
 
 Έλεγχος ποια μοντέλα το υποστηρίζουν:
 
@@ -330,15 +331,16 @@ shadow mode:
   και αδιαχείριστος πια από το script. Οι δύο φάκελοι εργασίας που απομένουν
   να δημιουργηθούν, `Ticketed` και `Skipped` (D16), δεν έχουν δημιουργηθεί
   ακόμα — δες το κενό #4 παραπάνω.
-- Ο **boot check των folder IDs υπάρχει**: το `ZohoMailClient` καλεί
-  `listFolders()` στο boot και επικυρώνει και τα **τέσσερα**
-  `ZOHO_MAIL_*_FOLDER_ID` (D15, D16). Στο log φαίνεται ως `Επιβεβαιώθηκαν 4
-  folder IDs στον λογαριασμό Zoho Mail.` Δύο σημεία που αξίζει να ξέρεις:
-  - Folder ID που **δεν υπάρχει** στον λογαριασμό ρίχνει το boot, με τα ονόματα
-    των μεταβλητών που φταίνε στο μήνυμα.
-  - Αν το **Zoho δεν απαντήσει**, η εκκίνηση συνεχίζει με warning — ο έλεγχος
-    δεν κρατά όμηρο το boot σε πρόσκαιρη βλάβη. Το σφάλμα δεν προωθείται
-    σκόπιμα (μπορεί να περιέχει URL ή σώμα απάντησης).
+- Ο **έλεγχος των folder IDs υπάρχει**: το `ZohoMailClient` καλεί
+  `listFolders()` και επικυρώνει και τα **τέσσερα** `ZOHO_MAIL_*_FOLDER_ID`
+  (D15, D16). Από το D18 ο έλεγχος **δεν τρέχει στο boot** αλλά στο readiness
+  (`GET /health/ready`, με cache 30''). Τρία σημεία που αξίζει να ξέρεις:
+  - Folder ID που **δεν υπάρχει** στον λογαριασμό δίνει `503` με
+    `FOLDER_NOT_FOUND` και τα ονόματα των μεταβλητών που φταίνε — και κρατά
+    τον poller σε παύση, αντί να ρίξει τη διεργασία.
+  - Αν το **Zoho δεν απαντήσει**, το αποτέλεσμα είναι πάλι `503` (όχι `500`):
+    ο έλεγχος δεν ολοκληρώθηκε, άρα δεν θεωρούμαστε ρυθμισμένοι. Το σφάλμα δεν
+    προωθείται σκόπιμα (μπορεί να περιέχει URL ή σώμα απάντησης).
   - Απενεργοποιείται με `ZOHO_VERIFY_FOLDERS_ON_BOOT=false`.
 
 ## Shadow mode
@@ -409,8 +411,12 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 Πηγή αλήθειας: [`.env.example`](.env.example) (ονόματα) και
 [`src/config/env.schema.ts`](src/config/env.schema.ts) (defaults, validation).
 **52 μεταβλητές, όλες παρακάτω.** Το app κάνει crash στο boot αν λείπει
-οποιαδήποτε υποχρεωτική — και το μήνυμα απαριθμεί **όλα** τα λάθη μαζί, όχι
-μόνο το πρώτο.
+οποιαδήποτε υποχρεωτική **bootstrap** μεταβλητή (υποδομή, secrets, region) —
+και το μήνυμα απαριθμεί **όλα** τα λάθη μαζί, όχι μόνο το πρώτο. Οι
+**λειτουργικές** ρυθμίσεις (D17) δεν ρίχνουν πια το boot: αν λείπουν, η
+εφαρμογή σηκώνεται σε κατάσταση `UNCONFIGURED` (D18), το `/health/ready`
+απαντά `503` με τη λίστα τους και ο poller/worker μένουν σε παύση μέχρι να
+συμπληρωθούν — χωρίς restart.
 
 ### App
 
@@ -462,7 +468,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `ZOHO_MAIL_REVIEW_FOLDER_ID` | Προορισμός των `NEEDS_REVIEW`. Δημιουργείται με `--create-folders` (D15). | — | **ναι** |
 | `ZOHO_MAIL_TICKETED_FOLDER_ID` | Προορισμός των `CREATE_TICKET`/`APPEND_TO_TICKET` — έγιναν ticket, φάκελος `Ticketed` (D16). Ίδια διαδικασία δημιουργίας. | — | **ναι** |
 | `ZOHO_MAIL_SKIPPED_FOLDER_ID` | Προορισμός των `SKIP` (D16). Δημιουργείται με `--create-folders`. | — | **ναι** |
-| `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το boot επικυρώνει ότι τα **τέσσερα** folder IDs υπάρχουν όντως (D15, D16)· ανύπαρκτο ID ρίχνει την εκκίνηση, αποτυχία δικτύου μόνο warning. | `true` | — |
+| `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το readiness επικυρώνει ότι τα **τέσσερα** folder IDs υπάρχουν όντως (D15, D16)· ανύπαρκτο ID ή αποτυχία δικτύου δίνει `503` και παύση, όχι crash (D18). | `true` | — |
 
 ### Zoho Desk — IDs
 
@@ -488,7 +494,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `OPENROUTER_APP_TITLE` | Attribution header. | `zoho-triage` | — |
 | `OPENROUTER_TIMEOUT_MS` | Όριο ανά κλήση ταξινόμησης. Ορίζει και το τελευταίο bucket του `triage_llm_latency_ms`. | `30000` | — |
 | `OPENROUTER_MAX_RETRIES` | Επαναλήψεις μιας κλήσης πριν θεωρηθεί αποτυχία (μετρά στο circuit breaker). `0` = καμία. | `2` | — |
-| `OPENROUTER_VERIFY_MODEL_ON_BOOT` | `true` → boot check ότι το μοντέλο έχει `structured_outputs`· crash αν όχι. **Μην το κλείσεις** χωρίς πολύ καλό λόγο. | `true` | — |
+| `OPENROUTER_VERIFY_MODEL_ON_BOOT` | `true` → έλεγχος στο readiness ότι το μοντέλο έχει `structured_outputs`· `503` και παύση αν όχι (D18). **Μην το κλείσεις** χωρίς πολύ καλό λόγο. | `true` | — |
 | `OPENROUTER_ENABLE_PROMPT_CACHE` | Ρητό `cache_control` στο system prompt. Δουλεύει μόνο σε μοντέλα που το υποστηρίζουν. | `false` | — |
 
 ### Κατώφλια ταξινόμησης

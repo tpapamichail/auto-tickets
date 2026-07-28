@@ -7,7 +7,7 @@ import {
   sanitizeSubject,
   sanitizeSummary,
 } from '../../common/text/sanitizer';
-import { AppConfigService } from '../../config/app-config.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import {
   ThreadTicketMapRepository,
   UpsertThreadTicketMapInput,
@@ -24,7 +24,12 @@ import {
   MailMessageSummary,
   PipelineContext,
 } from '../pipeline.types';
-import { ActResult, ActStage, DESCRIPTION_FALLBACK } from './act.stage';
+import {
+  ActResult,
+  ActStage,
+  DESCRIPTION_FALLBACK,
+  MoveResult,
+} from './act.stage';
 
 const DEPARTMENT_ID = 'dept-1';
 const REVIEW_FOLDER_ID = 'folder-review';
@@ -67,6 +72,11 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
       fromName: 'Μαρία Παπαδοπούλου',
     },
+    // Placeholder — το harness.execute/moveForDecision αντικαθιστά αυτή την
+    // τιμή με το settingsStub() του συγκεκριμένου test πριν καλέσει το stage
+    // (D17, T30). Υπάρχει εδώ μόνο ώστε το context() να παράγει πάντα valid
+    // `PipelineContext`.
+    settings: settingsStub(),
     threadId: 'thr-1',
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
@@ -92,14 +102,14 @@ const TICKET: DeskTicket = {
   contactId: CONTACT.id,
 };
 
-type ConfigOverrides = Record<string, unknown>;
+type SettingsOverrides = Record<string, unknown>;
 
 /**
  * Τα overrides περνούν ως **descriptors** και όχι με σκέτο spread: το σενάριο
- * «ο getter του config πετάει» πρέπει να σκάσει μέσα στο stage, όχι στο
+ * «η ρύθμιση δεν διαβάζεται» πρέπει να σκάσει μέσα στο stage, όχι στο
  * στήσιμο του test.
  */
-function configStub(overrides: ConfigOverrides = {}): AppConfigService {
+function settingsStub(overrides: SettingsOverrides = {}): SettingsSnapshot {
   const base = {
     shadowMode: false,
     zohoDeskDefaultDepartmentId: DEPARTMENT_ID,
@@ -110,7 +120,7 @@ function configStub(overrides: ConfigOverrides = {}): AppConfigService {
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
 
-  return base as unknown as AppConfigService;
+  return base as unknown as SettingsSnapshot;
 }
 
 interface DeskMocks {
@@ -123,6 +133,19 @@ interface DeskMocks {
 
 interface Harness {
   stage: ActStage;
+  settings: SettingsSnapshot;
+  /**
+   * Το snapshot ταξιδεύει πλέον **μέσα** στο context, στο `ctx.settings`
+   * (D17, T30 — ένα snapshot ανά job, το παίρνει η pipeline μία φορά και το
+   * κουβαλά το context). Το wrapper κάνει merge το settingsStub() του test
+   * πάνω στο context πριν καλέσει το stage, ώστε τα tests να μιλούν για
+   * συμπεριφορά και όχι για το πού ζει το snapshot.
+   */
+  execute: (ctx: PipelineContext, decision: Decision) => Promise<ActResult>;
+  moveForDecision: (
+    ctx: PipelineContext,
+    decision: Decision,
+  ) => Promise<MoveResult>;
   /** **Κάθε** μέθοδος του Desk client — καμία δεν λείπει από τον έλεγχο. */
   desk: DeskMocks;
   mail: { moveToFolder: jest.Mock<Promise<void>, [string, string]> };
@@ -133,7 +156,9 @@ interface Harness {
   allMocks: jest.Mock[];
 }
 
-async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
+async function createHarness(
+  overrides: SettingsOverrides = {},
+): Promise<Harness> {
   const desk: DeskMocks = {
     findContactByEmail: jest.fn<Promise<DeskContact | null>, [string]>(() =>
       Promise.resolve(CONTACT),
@@ -165,15 +190,21 @@ async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       ActStage,
-      { provide: AppConfigService, useValue: configStub(config) },
       { provide: ZohoDeskClient, useValue: desk },
       { provide: ZohoMailClient, useValue: mail },
       { provide: ThreadTicketMapRepository, useValue: threadTicketMap },
     ],
   }).compile();
 
+  const stage = moduleRef.get(ActStage);
+  const settings = settingsStub(overrides);
+
   return {
-    stage: moduleRef.get(ActStage),
+    stage,
+    settings,
+    execute: (ctx, decision) => stage.execute({ ...ctx, settings }, decision),
+    moveForDecision: (ctx, decision) =>
+      stage.moveForDecision({ ...ctx, settings }, decision),
     desk,
     mail,
     threadTicketMap,
@@ -207,6 +238,7 @@ function contextWithoutBody(): PipelineContext {
   return {
     zohoMessageId: ctx.zohoMessageId,
     summary: ctx.summary,
+    settings: ctx.settings,
     redactedText: ctx.redactedText,
   };
 }
@@ -227,7 +259,7 @@ describe('ActStage — shadow guard', () => {
     async (_kind, decision) => {
       const harness = await createHarness({ shadowMode: true });
 
-      await harness.stage.execute(context(), decision);
+      await harness.execute(context(), decision);
 
       for (const mock of harness.allMocks) {
         expect(mock).not.toHaveBeenCalled();
@@ -240,7 +272,7 @@ describe('ActStage — shadow guard', () => {
     async (_kind, decision) => {
       const harness = await createHarness({ shadowMode: true });
 
-      const result = await harness.stage.execute(context(), decision);
+      const result = await harness.execute(context(), decision);
 
       expect(result).toEqual<ActResult>({ executed: false, wouldBe: decision });
     },
@@ -253,7 +285,7 @@ describe('ActStage — shadow guard', () => {
       },
     });
 
-    const result = await harness.stage.execute(context(), ALL_DECISIONS[0]);
+    const result = await harness.execute(context(), ALL_DECISIONS[0]);
 
     expect(result.executed).toBe(false);
     for (const mock of harness.allMocks) {
@@ -264,7 +296,7 @@ describe('ActStage — shadow guard', () => {
   it('θεωρεί shadow mode κάθε τιμή που δεν είναι ρητά false', async () => {
     const harness = await createHarness({ shadowMode: undefined });
 
-    const result = await harness.stage.execute(context(), ALL_DECISIONS[0]);
+    const result = await harness.execute(context(), ALL_DECISIONS[0]);
 
     expect(result.executed).toBe(false);
     for (const mock of harness.allMocks) {
@@ -275,10 +307,31 @@ describe('ActStage — shadow guard', () => {
   it('εκτελεί κανονικά όταν το shadow mode είναι κλειστό', async () => {
     const harness = await createHarness({ shadowMode: false });
 
-    const result = await harness.stage.execute(context(), ALL_DECISIONS[0]);
+    const result = await harness.execute(context(), ALL_DECISIONS[0]);
 
     expect(result.executed).toBe(true);
     expect(harness.desk.createTicket).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Μετά το D18 η εφαρμογή σηκώνεται και **χωρίς** τις υποχρεωτικές ρυθμίσεις,
+ * οπότε η απουσία τους πρέπει να πιάνεται στο σημείο χρήσης — ρητά, με όνομα,
+ * και **πριν** από κάθε I/O προς το Desk.
+ */
+describe('ActStage — υποχρεωτική ρύθμιση που λείπει', () => {
+  it('δεν αγγίζει το Desk όταν λείπει το department, και λέει ποια ρύθμιση φταίει', async () => {
+    const harness = await createHarness({
+      zohoDeskDefaultDepartmentId: undefined,
+    });
+
+    await expect(
+      harness.execute(context(), createTicketDecision()),
+    ).rejects.toThrow(/zohoDeskDefaultDepartmentId/);
+
+    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+    expect(harness.desk.createContact).not.toHaveBeenCalled();
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
   });
 });
 
@@ -286,7 +339,7 @@ describe('ActStage — CREATE_TICKET, επαφή', () => {
   it('δεν δημιουργεί επαφή όταν το email αντιστοιχεί σε υπάρχουσα', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(context(), createTicketDecision());
+    await harness.execute(context(), createTicketDecision());
 
     expect(harness.desk.findContactByEmail).toHaveBeenCalledWith(
       'pelatis@example.com',
@@ -303,10 +356,7 @@ describe('ActStage — CREATE_TICKET, επαφή', () => {
       email: 'pelatis@example.com',
     });
 
-    const result = await harness.stage.execute(
-      context(),
-      createTicketDecision(),
-    );
+    const result = await harness.execute(context(), createTicketDecision());
 
     expect(harness.desk.createContact).toHaveBeenCalledWith({
       email: 'pelatis@example.com',
@@ -329,7 +379,7 @@ describe('ActStage — CREATE_TICKET, επαφή', () => {
       receivedTime: ctx.summary.receivedTime,
     };
 
-    await harness.stage.execute({ ...ctx, summary }, createTicketDecision());
+    await harness.execute({ ...ctx, summary }, createTicketDecision());
 
     expect(harness.desk.createContact).toHaveBeenCalledWith({
       email: 'pelatis@example.com',
@@ -342,7 +392,7 @@ describe('ActStage — CREATE_TICKET, επαφή', () => {
     harness.desk.findContactByEmail.mockResolvedValue(null);
     const ctx = context();
 
-    await harness.stage.execute(
+    await harness.execute(
       {
         ...ctx,
         summary: { ...ctx.summary, fromName: '<script>x</script>Κώστας' },
@@ -367,7 +417,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('στέλνει το department από το config', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(context(), createTicketDecision());
+    await harness.execute(context(), createTicketDecision());
 
     expect(ticketPayload(harness.desk).departmentId).toBe(DEPARTMENT_ID);
   });
@@ -376,7 +426,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
     const harness = await createHarness();
     const dirty = '<img src=x onerror=alert(1)>Δεν ανοίγει το site';
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       createTicketDecision({ suggestedSubject: dirty }),
     );
@@ -391,7 +441,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
     const harness = await createHarness();
     const long = 'α'.repeat(400);
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       createTicketDecision({ suggestedSubject: long }),
     );
@@ -404,7 +454,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('στέλνει στο Desk το πλήρες κείμενο, όχι το redacted', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(context(), createTicketDecision());
+    await harness.execute(context(), createTicketDecision());
 
     expect(ticketPayload(harness.desk).description).toBe(RAW_BODY);
     expect(ticketPayload(harness.desk).description).not.toBe(REDACTED_BODY);
@@ -413,7 +463,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('πέφτει στην περίληψη ως description όταν λείπει το πλήρες κείμενο', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(contextWithoutBody(), createTicketDecision());
+    await harness.execute(contextWithoutBody(), createTicketDecision());
 
     expect(ticketPayload(harness.desk).description).toBe(
       sanitizeSummary(CLASSIFICATION.summary),
@@ -423,7 +473,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('στέλνει σταθερό κείμενο-δείκτη όταν δεν υπάρχει ούτε κείμενο ούτε περίληψη', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       contextWithoutBody(),
       createTicketDecision({ summary: '   ' }),
     );
@@ -434,7 +484,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('περνά το priority αυτούσιο, χωρίς μετάφραση', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       createTicketDecision({ priority: 'High' }),
     );
@@ -445,7 +495,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('το payload του createTicket ΔΕΝ περιέχει ούτε category ούτε tags — το Desk απαντά 422 στο tags (επιβεβαιωμένο ζωντανά)', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       createTicketDecision({ category: 'billing' }),
     );
@@ -460,7 +510,7 @@ describe('ActStage — CREATE_TICKET, payload', () => {
   it('δεν μετακινεί το email όταν δημιουργείται ticket', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(context(), createTicketDecision());
+    await harness.execute(context(), createTicketDecision());
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
   });
@@ -479,7 +529,7 @@ describe('ActStage — CREATE_TICKET, associateTags', () => {
       return Promise.resolve();
     });
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       createTicketDecision({ category: 'billing' }),
     );
@@ -493,7 +543,7 @@ describe('ActStage — CREATE_TICKET, associateTags', () => {
   it('προσθέτει tag contains-credentials χωρίς να αλλάξει το priority', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(
+    await harness.execute(
       context(),
       createTicketDecision({ containsCredentials: true, priority: 'Normal' }),
     );
@@ -509,7 +559,7 @@ describe('ActStage — CREATE_TICKET, associateTags', () => {
     const harness = await createHarness();
     const ctx = context();
 
-    await harness.stage.execute(
+    await harness.execute(
       { ...ctx, summary: { ...ctx.summary, hasAttachment: true } },
       createTicketDecision(),
     );
@@ -529,10 +579,7 @@ describe('ActStage — CREATE_TICKET, associateTags', () => {
     const harness = await createHarness();
     harness.desk.associateTags.mockRejectedValue(new Error('zoho κάτω'));
 
-    const result = await harness.stage.execute(
-      context(),
-      createTicketDecision(),
-    );
+    const result = await harness.execute(context(), createTicketDecision());
 
     expect(result.executed).toBe(true);
     expect(result.deskTicketId).toBe(TICKET.id);
@@ -544,10 +591,7 @@ describe('ActStage — CREATE_TICKET, associateTags', () => {
     harness.desk.associateTags.mockRejectedValue(new Error('zoho κάτω'));
     harness.threadTicketMap.upsert.mockRejectedValue(new Error('mongo κάτω'));
 
-    const result = await harness.stage.execute(
-      context(),
-      createTicketDecision(),
-    );
+    const result = await harness.execute(context(), createTicketDecision());
 
     expect(result.executed).toBe(true);
     expect(result.warnings).toEqual([
@@ -570,10 +614,7 @@ describe('ActStage — CREATE_TICKET, thread_ticket_map', () => {
       return Promise.resolve(undefined);
     });
 
-    const result = await harness.stage.execute(
-      context(),
-      createTicketDecision(),
-    );
+    const result = await harness.execute(context(), createTicketDecision());
 
     expect(order).toEqual(['createTicket', 'upsert']);
     expect(harness.threadTicketMap.upsert).toHaveBeenCalledWith({
@@ -595,7 +636,7 @@ describe('ActStage — CREATE_TICKET, thread_ticket_map', () => {
     const ctx = context();
     delete ctx.threadId;
 
-    await harness.stage.execute(ctx, createTicketDecision());
+    await harness.execute(ctx, createTicketDecision());
 
     expect(harness.threadTicketMap.upsert).toHaveBeenCalledWith({
       zohoThreadId: 'msg-1',
@@ -608,10 +649,7 @@ describe('ActStage — CREATE_TICKET, thread_ticket_map', () => {
     const harness = await createHarness();
     harness.threadTicketMap.upsert.mockRejectedValue(new Error('mongo κάτω'));
 
-    const result = await harness.stage.execute(
-      context(),
-      createTicketDecision(),
-    );
+    const result = await harness.execute(context(), createTicketDecision());
 
     expect(result.executed).toBe(true);
     expect(result.deskTicketId).toBe(TICKET.id);
@@ -627,7 +665,7 @@ describe('ActStage — APPEND_TO_TICKET', () => {
   it('προσθέτει το πλήρες κείμενο ως σχόλιο στο υπάρχον ticket', async () => {
     const harness = await createHarness();
 
-    const result = await harness.stage.execute(context(), decision);
+    const result = await harness.execute(context(), decision);
 
     expect(harness.desk.addComment).toHaveBeenCalledWith('ticket-42', RAW_BODY);
     expect(result).toEqual<ActResult>({
@@ -639,7 +677,7 @@ describe('ActStage — APPEND_TO_TICKET', () => {
   it('δεν δημιουργεί ticket ούτε επαφή ούτε μετακινεί το email', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(context(), decision);
+    await harness.execute(context(), decision);
 
     expect(harness.desk.createTicket).not.toHaveBeenCalled();
     expect(harness.desk.createContact).not.toHaveBeenCalled();
@@ -651,7 +689,7 @@ describe('ActStage — APPEND_TO_TICKET', () => {
   it('στέλνει κείμενο-δείκτη αντί για κενό σχόλιο όταν λείπει το κείμενο', async () => {
     const harness = await createHarness();
 
-    await harness.stage.execute(contextWithoutBody(), decision);
+    await harness.execute(contextWithoutBody(), decision);
 
     expect(harness.desk.addComment).toHaveBeenCalledWith(
       'ticket-42',
@@ -669,7 +707,7 @@ describe('ActStage — NEEDS_REVIEW / SKIP', () => {
     async (_kind, decision) => {
       const harness = await createHarness();
 
-      const result = await harness.stage.execute(context(), decision);
+      const result = await harness.execute(context(), decision);
 
       // Η μετακίνηση ανήκει πλέον στο finalize (T22): πρώτα γράφεται το Mongo.
       expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
@@ -692,7 +730,7 @@ describe('ActStage — moveForDecision', () => {
   it('μετακινεί στον φάκελο review όσα χρειάζονται ανθρώπινη κρίση', async () => {
     const harness = await createHarness();
 
-    const result = await harness.stage.moveForDecision(context(), needsReview);
+    const result = await harness.moveForDecision(context(), needsReview);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
@@ -704,7 +742,7 @@ describe('ActStage — moveForDecision', () => {
   it('μετακινεί στον φάκελο skipped όσα απορρίφθηκαν', async () => {
     const harness = await createHarness();
 
-    const result = await harness.stage.moveForDecision(context(), skip);
+    const result = await harness.moveForDecision(context(), skip);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
@@ -732,7 +770,7 @@ describe('ActStage — moveForDecision', () => {
     async (_kind, decision) => {
       const harness = await createHarness();
 
-      const result = await harness.stage.moveForDecision(context(), decision);
+      const result = await harness.moveForDecision(context(), decision);
 
       expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
         'msg-1',
@@ -745,7 +783,7 @@ describe('ActStage — moveForDecision', () => {
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος review', async () => {
     const harness = await createHarness({ zohoMailReviewFolderId: '   ' });
 
-    const result = await harness.stage.moveForDecision(context(), needsReview);
+    const result = await harness.moveForDecision(context(), needsReview);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
     expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
@@ -754,7 +792,7 @@ describe('ActStage — moveForDecision', () => {
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος ticketed', async () => {
     const harness = await createHarness({ zohoMailTicketedFolderId: '' });
 
-    const result = await harness.stage.moveForDecision(
+    const result = await harness.moveForDecision(
       context(),
       createTicketDecision(),
     );
@@ -766,7 +804,7 @@ describe('ActStage — moveForDecision', () => {
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος skipped', async () => {
     const harness = await createHarness({ zohoMailSkippedFolderId: '' });
 
-    const result = await harness.stage.moveForDecision(context(), skip);
+    const result = await harness.moveForDecision(context(), skip);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
     expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
@@ -776,7 +814,7 @@ describe('ActStage — moveForDecision', () => {
     const harness = await createHarness();
     harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
 
-    const result = await harness.stage.moveForDecision(context(), needsReview);
+    const result = await harness.moveForDecision(context(), needsReview);
 
     expect(result).toEqual({ moved: false, warning: 'MOVE_FAILED' });
   });
@@ -786,7 +824,7 @@ describe('ActStage — moveForDecision', () => {
     async (_kind, decision) => {
       const harness = await createHarness({ shadowMode: true });
 
-      const result = await harness.stage.moveForDecision(context(), decision);
+      const result = await harness.moveForDecision(context(), decision);
 
       expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
       expect(result).toEqual({ moved: false });
@@ -800,7 +838,7 @@ describe('ActStage — moveForDecision', () => {
       },
     });
 
-    const result = await harness.stage.moveForDecision(context(), needsReview);
+    const result = await harness.moveForDecision(context(), needsReview);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
     expect(result).toEqual({ moved: false });

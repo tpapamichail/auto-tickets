@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 
-import { AppConfigService } from '../../config/app-config.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { ThreadTicketMap } from '../../persistence/schemas/thread-ticket-map.schema';
 import {
@@ -63,7 +63,7 @@ describe('parseHeaderBlock', () => {
 describe('RuleEngineService', () => {
   let service: RuleEngineService;
   let findByThreadId: jest.Mock<Promise<ThreadTicketMap | null>, [string]>;
-  let config: { blockedDomains: string[]; dropSenders: string[] };
+  let settings: { blockedDomains: string[]; dropSenders: string[] };
 
   const summary = (
     overrides: Partial<MailMessageSummary> = {},
@@ -84,6 +84,11 @@ describe('RuleEngineService', () => {
     // Το βάζει το fetch-content stage από τα headers, όχι το Zoho.
     threadId: 'thread-1',
     rawHeaders: {},
+    // Ο engine εδώ παίρνει τα `blockedDomains`/`dropSenders` ως ρητή
+    // δεύτερη παράμετρος στο `evaluate()` (ίδιο με το `settings` local
+    // παρακάτω) — το `ctx.settings` δεν διαβάζεται από το `RuleEngineService`
+    // ποτέ, υπάρχει μόνο επειδή το T30 το έκανε υποχρεωτικό πεδίο.
+    settings: settings as unknown as SettingsSnapshot,
     ...overrides,
   });
 
@@ -96,7 +101,7 @@ describe('RuleEngineService', () => {
   beforeEach(async () => {
     findByThreadId = jest.fn<Promise<ThreadTicketMap | null>, [string]>();
     findByThreadId.mockResolvedValue(null);
-    config = {
+    settings = {
       blockedDomains: ['mailchimp.com', 'sendgrid.net'],
       dropSenders: ['noreply@', 'no-reply@', 'mailer-daemon@'],
     };
@@ -104,11 +109,13 @@ describe('RuleEngineService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         RuleEngineService,
-        { provide: AppConfigService, useValue: config },
         { provide: ThreadTicketMapRepository, useValue: { findByThreadId } },
       ],
     }).compile();
 
+    // Οι λίστες φτάνουν ως ρητή δεύτερη παράμετρος στο `evaluate()` (D17 —
+    // ένα snapshot ανά job) — κάθε test περνά το τοπικό `settings` μαζί με
+    // το context, ίδια υπογραφή με αυτή που καλεί το πραγματικό `RuleStage`.
     service = moduleRef.get(RuleEngineService);
   });
 
@@ -116,6 +123,7 @@ describe('RuleEngineService', () => {
     it('κάνει SKIP όταν το Auto-Submitted έχει τιμή διαφορετική του no', async () => {
       const outcome = await service.evaluate(
         context({ rawHeaders: { 'auto-submitted': 'auto-replied' } }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -130,6 +138,7 @@ describe('RuleEngineService', () => {
         context({
           rawHeaders: { 'auto-submitted': 'auto-generated; owner-token=abc' },
         }),
+        settings,
       );
 
       expect(outcome?.kind).toBe('SKIP');
@@ -138,6 +147,7 @@ describe('RuleEngineService', () => {
     it('ΔΕΝ κάνει SKIP όταν το Auto-Submitted είναι no', async () => {
       const outcome = await service.evaluate(
         context({ rawHeaders: { 'auto-submitted': 'No' } }),
+        settings,
       );
 
       expect(outcome).toBeNull();
@@ -146,6 +156,7 @@ describe('RuleEngineService', () => {
     it('ΔΕΝ κάνει SKIP όταν το Auto-Submitted απουσιάζει — η απουσία δεν είναι «≠ no»', async () => {
       const outcome = await service.evaluate(
         context({ rawHeaders: { subject: 'Γεια' } }),
+        settings,
       );
 
       expect(outcome).toBeNull();
@@ -156,6 +167,7 @@ describe('RuleEngineService', () => {
       async (value) => {
         const outcome = await service.evaluate(
           context({ rawHeaders: { precedence: value } }),
+          settings,
         );
 
         expect(outcome).toEqual({
@@ -169,6 +181,7 @@ describe('RuleEngineService', () => {
     it('ΔΕΝ κάνει SKIP όταν το Precedence είναι normal', async () => {
       const outcome = await service.evaluate(
         context({ rawHeaders: { precedence: 'normal' } }),
+        settings,
       );
 
       expect(outcome).toBeNull();
@@ -179,6 +192,7 @@ describe('RuleEngineService', () => {
       async (header) => {
         const outcome = await service.evaluate(
           context({ rawHeaders: { [header]: 'yes' } }),
+          settings,
         );
 
         expect(outcome).toEqual({
@@ -194,6 +208,7 @@ describe('RuleEngineService', () => {
 
       const outcome = await service.evaluate(
         context({ rawHeaders: parseHeaderBlock(raw) }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -204,7 +219,10 @@ describe('RuleEngineService', () => {
     });
 
     it('ΔΕΝ κάνει SKIP όταν τα rawHeaders είναι κενά', async () => {
-      const outcome = await service.evaluate(context({ rawHeaders: {} }));
+      const outcome = await service.evaluate(
+        context({ rawHeaders: {} }),
+        settings,
+      );
 
       expect(outcome).toBeNull();
     });
@@ -214,6 +232,7 @@ describe('RuleEngineService', () => {
     it('κάνει SKIP όταν ο αποστολέας ταιριάζει με prefix της λίστας', async () => {
       const outcome = await service.evaluate(
         context({ summary: summary({ fromAddress: 'noreply@shop.example' }) }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -228,6 +247,7 @@ describe('RuleEngineService', () => {
         context({
           summary: summary({ fromAddress: 'Mailer-Daemon@Shop.Example' }),
         }),
+        settings,
       );
 
       expect(outcome?.kind).toBe('SKIP');
@@ -238,18 +258,20 @@ describe('RuleEngineService', () => {
         context({
           summary: summary({ fromAddress: 'noreply-team@shop.example' }),
         }),
+        settings,
       );
 
       expect(outcome).toBeNull();
     });
 
     it('ταιριάζει ως prefix του local part όταν το pattern δεν έχει @', async () => {
-      config.dropSenders = ['bounce'];
+      settings.dropSenders = ['bounce'];
 
       const outcome = await service.evaluate(
         context({
           summary: summary({ fromAddress: 'bounces+123@shop.example' }),
         }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -260,10 +282,11 @@ describe('RuleEngineService', () => {
     });
 
     it('ΔΕΝ κάνει SKIP κανέναν αποστολέα όταν η λίστα είναι κενή', async () => {
-      config.dropSenders = [];
+      settings.dropSenders = [];
 
       const outcome = await service.evaluate(
         context({ summary: summary({ fromAddress: 'noreply@shop.example' }) }),
+        settings,
       );
 
       expect(outcome).toBeNull();
@@ -274,7 +297,7 @@ describe('RuleEngineService', () => {
     it('επιστρέφει APPEND_TO_TICKET με το ticket id του thread', async () => {
       findByThreadId.mockResolvedValue(mapping('ticket-42'));
 
-      const outcome = await service.evaluate(context());
+      const outcome = await service.evaluate(context(), settings);
 
       expect(findByThreadId).toHaveBeenCalledWith('thread-1');
       expect(outcome).toEqual({
@@ -286,7 +309,7 @@ describe('RuleEngineService', () => {
     it('συνεχίζει όταν το thread δεν έχει αντιστοίχιση', async () => {
       findByThreadId.mockResolvedValue(null);
 
-      expect(await service.evaluate(context())).toBeNull();
+      expect(await service.evaluate(context(), settings)).toBeNull();
     });
   });
 
@@ -296,6 +319,7 @@ describe('RuleEngineService', () => {
         context({
           summary: summary({ fromAddress: 'news@bounce.mailchimp.com' }),
         }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -310,18 +334,20 @@ describe('RuleEngineService', () => {
         context({
           summary: summary({ fromAddress: 'sales@notmailchimp.com' }),
         }),
+        settings,
       );
 
       expect(outcome).toBeNull();
     });
 
     it('ΔΕΝ μπλοκάρει κανένα μήνυμα όταν τα BLOCKED_DOMAINS είναι κενά', async () => {
-      config.blockedDomains = [];
+      settings.blockedDomains = [];
 
       const outcome = await service.evaluate(
         context({
           summary: summary({ fromAddress: 'news@bounce.mailchimp.com' }),
         }),
+        settings,
       );
 
       expect(outcome).toBeNull();
@@ -334,6 +360,7 @@ describe('RuleEngineService', () => {
 
       const outcome = await service.evaluate(
         context({ rawHeaders: { precedence: 'bulk' } }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -349,6 +376,7 @@ describe('RuleEngineService', () => {
 
       const outcome = await service.evaluate(
         context({ summary: summary({ fromAddress: 'noreply@shop.example' }) }),
+        settings,
       );
 
       expect(outcome?.kind).toBe('SKIP');
@@ -362,6 +390,7 @@ describe('RuleEngineService', () => {
         context({
           summary: summary({ fromAddress: 'news@bounce.mailchimp.com' }),
         }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -373,12 +402,13 @@ describe('RuleEngineService', () => {
 
   describe('πτώση στο LLM', () => {
     it('επιστρέφει null για κανονικό μήνυμα πελάτη', async () => {
-      expect(await service.evaluate(context())).toBeNull();
+      expect(await service.evaluate(context(), settings)).toBeNull();
     });
 
     it('επιστρέφει null όταν το getOriginalMessage απέτυχε (χωρίς rawHeaders) — ποτέ SKIP από άγνοια', async () => {
       const outcome = await service.evaluate(
         context({ rawHeaders: undefined }),
+        settings,
       );
 
       expect(outcome).toBeNull();
@@ -389,6 +419,7 @@ describe('RuleEngineService', () => {
 
       const outcome = await service.evaluate(
         context({ rawHeaders: undefined }),
+        settings,
       );
 
       expect(outcome).toEqual({
@@ -401,6 +432,7 @@ describe('RuleEngineService', () => {
   it('το RuleOutcome είναι υποσύνολο του Decision και δεν περιέχει CREATE_TICKET', async () => {
     const outcome = await service.evaluate(
       context({ rawHeaders: { 'x-autoreply': 'yes' } }),
+      settings,
     );
 
     // Compile-time: κάθε RuleOutcome είναι έγκυρο Decision…

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
+import { SettingsService } from '../config/settings.service';
 import { MetricsService } from '../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
@@ -86,6 +87,7 @@ export class TriagePipeline implements OnModuleInit {
     private readonly act: ActStage,
     private readonly finalize: FinalizeStage,
     private readonly metrics: MetricsService,
+    private readonly settings: SettingsService,
   ) {}
 
   onModuleInit(): void {
@@ -106,9 +108,19 @@ export class TriagePipeline implements OnModuleInit {
       );
     }
 
+    // **Ένα** immutable snapshot για ολόκληρο το job (D17, T30). Οι ρυθμίσεις
+    // αλλάζουν πλέον runtime· χωρίς αυτό, ένα μήνυμα θα μπορούσε να περάσει το
+    // `llm` stage με το παλιό κατώφλι και το `act` stage με το νέο, δηλαδή να
+    // ταξινομηθεί σύμφωνα με ρύθμιση που δεν υπήρξε ποτέ. Η κλήση γίνεται
+    // **πριν** το `fetchContent` και **ακριβώς μία φορά** ανά job· ταξιδεύει
+    // μέσα στο context, όχι ως ξεχωριστή παράμετρος — τα stages δεν έχουν
+    // άλλο τρόπο να δουν ρυθμίσεις.
+    const settings = await this.settings.snapshot();
+
     const ctx: PipelineContext = {
       zohoMessageId,
       summary: toSummary(record),
+      settings,
     };
 
     try {

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import { AppConfigService } from '../../config/app-config.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { Decision, PipelineContext } from '../../processing/pipeline.types';
 import { evaluateAutoSubmitted } from './auto-submitted.rule';
@@ -18,6 +18,12 @@ import { evaluateThreadMatch } from './thread-match.rule';
 export type RuleOutcome = Extract<
   Decision,
   { kind: 'SKIP' | 'APPEND_TO_TICKET' }
+>;
+
+/** Το υποσύνολο των ρυθμίσεων που διαβάζει ο engine — τίποτα άλλο. */
+export type RuleEngineSettings = Pick<
+  SettingsSnapshot,
+  'blockedDomains' | 'dropSenders'
 >;
 
 /**
@@ -40,13 +46,20 @@ export type RuleOutcome = Extract<
  */
 @Injectable()
 export class RuleEngineService {
-  constructor(
-    private readonly config: AppConfigService,
-    private readonly threadTicketMap: ThreadTicketMapRepository,
-  ) {}
+  constructor(private readonly threadTicketMap: ThreadTicketMapRepository) {}
 
-  /** `null` → κανένας κανόνας δεν αποφάσισε, πήγαινε στο LLM. */
-  async evaluate(ctx: PipelineContext): Promise<RuleOutcome | null> {
+  /**
+   * `null` → κανένας κανόνας δεν αποφάσισε, πήγαινε στο LLM.
+   *
+   * Οι λίστες έρχονται ως **παράμετρος** και όχι από injected service: ο
+   * engine καλείται μόνο μέσα από την pipeline, που παίρνει ένα snapshot ανά
+   * job (D17). Ένα `BLOCKED_DOMAINS` που αλλάζει ανάμεσα σε δύο κανόνες του
+   * ίδιου μηνύματος θα ήταν απόφαση που δεν αντιστοιχεί σε καμία ρύθμιση.
+   */
+  async evaluate(
+    ctx: PipelineContext,
+    settings: RuleEngineSettings,
+  ): Promise<RuleOutcome | null> {
     const fromAddress = ctx.summary.fromAddress;
 
     const autoSubmitted = evaluateAutoSubmitted(ctx.rawHeaders);
@@ -54,7 +67,7 @@ export class RuleEngineService {
       return autoSubmitted;
     }
 
-    const dropSender = evaluateDropSender(fromAddress, this.config.dropSenders);
+    const dropSender = evaluateDropSender(fromAddress, settings.dropSenders);
     if (dropSender !== null) {
       return dropSender;
     }
@@ -70,6 +83,6 @@ export class RuleEngineService {
       return threadMatch;
     }
 
-    return evaluateBlockedDomain(fromAddress, this.config.blockedDomains);
+    return evaluateBlockedDomain(fromAddress, settings.blockedDomains);
   }
 }

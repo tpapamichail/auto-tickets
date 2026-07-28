@@ -4,20 +4,29 @@ import {
   RuleEngineService,
   RuleOutcome,
 } from '../../classification/rules/rule-engine.service';
+import type { RuleEngineSettings } from '../../classification/rules/rule-engine.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { PipelineContext } from '../pipeline.types';
 import { RuleStage } from './rule.stage';
+
+/** Οι λίστες που η pipeline περνά στο stage, μέσα στο context (D17, T30). */
+const SETTINGS = {
+  blockedDomains: [],
+  dropSenders: [],
+} as unknown as SettingsSnapshot;
 
 function context(): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'inbox',
       fromAddress: 'noreply@example.com',
       subject: 'Newsletter',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    threadId: 'thr-1',
+    settings: SETTINGS,
     bodyText: 'Το μυστικό περιεχόμενο του newsletter',
     redactedText: 'Το μυστικό περιεχόμενο του newsletter',
   };
@@ -25,16 +34,19 @@ function context(): PipelineContext {
 
 function createStage(outcome: RuleOutcome | null): {
   stage: RuleStage;
-  evaluate: jest.Mock<Promise<RuleOutcome | null>, [PipelineContext]>;
+  evaluate: jest.Mock<
+    Promise<RuleOutcome | null>,
+    [PipelineContext, RuleEngineSettings]
+  >;
 } {
-  const evaluate = jest.fn<Promise<RuleOutcome | null>, [PipelineContext]>(() =>
-    Promise.resolve(outcome),
-  );
+  const evaluate = jest.fn<
+    Promise<RuleOutcome | null>,
+    [PipelineContext, RuleEngineSettings]
+  >(() => Promise.resolve(outcome));
 
-  return {
-    stage: new RuleStage({ evaluate } as unknown as RuleEngineService),
-    evaluate,
-  };
+  const stage = new RuleStage({ evaluate } as unknown as RuleEngineService);
+
+  return { stage, evaluate };
 }
 
 beforeEach(() => {
@@ -75,13 +87,13 @@ describe('RuleStage', () => {
     });
   });
 
-  it('περνά ολόκληρο το context στον rule engine', async () => {
+  it('περνά ολόκληρο το context και τις ρυθμίσεις (από ctx.settings) στον rule engine', async () => {
     const { stage, evaluate } = createStage(null);
     const ctx = context();
 
     await stage.execute(ctx);
 
-    expect(evaluate).toHaveBeenCalledWith(ctx);
+    expect(evaluate).toHaveBeenCalledWith(ctx, SETTINGS);
   });
 
   it('δεν γράφει ποτέ περιεχόμενο email στα logs', async () => {

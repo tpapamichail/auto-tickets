@@ -1,12 +1,24 @@
 import { Injectable } from '@nestjs/common';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import { requireSetting } from '../../config/settings.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import { CreateContactInput, DeskContact } from './dto/contact.dto';
+import {
+  DeskDepartment,
+  DeskDepartmentWire,
+  DeskOrganization,
+  DeskOrganizationWire,
+} from './dto/desk-discovery.dto';
 import { CreateTicketInput, DeskTicket } from './dto/ticket.dto';
 
 interface ContactSearchResponse {
   readonly data?: readonly DeskContact[];
+}
+
+interface DeskListResponse<T> {
+  readonly data?: readonly T[];
 }
 
 /**
@@ -14,10 +26,13 @@ interface ContactSearchResponse {
  * όλα τα 401/429/5xx/backoff/`ZohoApiError` τα κάνει το κοινό
  * `ZohoHttpClient` (T08) — εδώ μόνο endpoints, headers και μορφή payload.
  *
- * Το `orgId` περνά **μία φορά**, στο `extraHeaders` του factory, οπότε
- * ταξιδεύει αυτόματα σε κάθε κλήση — αρχική και retry. Χωρίς αυτό το
- * header το Desk απαντά 401 που μοιάζει (παραπλανητικά) με πρόβλημα token
- * αντί για λάθος οργανισμό.
+ * Το `orgId` είναι πλέον **λειτουργική ρύθμιση** (D17) και διαβάζεται ανά
+ * κλήση από τον `SettingsService`, όχι μία φορά στην κατασκευή: αλλαγή
+ * οργανισμού από το UI πρέπει να ισχύει χωρίς restart. Μπαίνει στα headers
+ * του **αιτήματος**, οπότε ταξιδεύει σε κάθε προσπάθεια — αρχική και retry —
+ * αφού το `ZohoHttpClient` ξαναχρησιμοποιεί το ίδιο request object. Χωρίς
+ * αυτό το header το Desk απαντά 401 που μοιάζει (παραπλανητικά) με πρόβλημα
+ * token αντί για λάθος οργανισμό.
  *
  * Το «βρες ή δημιούργησε contact» και κάθε άλλη απόφαση ανήκουν στο act
  * stage (T21) — αυτός ο client απλώς εκτελεί το αίτημα που του δίνουν.
@@ -26,12 +41,24 @@ interface ContactSearchResponse {
 export class ZohoDeskClient {
   private readonly http: ZohoHttpClient;
 
-  constructor(factory: ZohoHttpClientFactory, config: AppConfigService) {
+  constructor(
+    factory: ZohoHttpClientFactory,
+    config: AppConfigService,
+    private readonly settings: SettingsService,
+  ) {
     this.http = factory.create({
       service: 'DESK',
       baseUrl: config.zohoDeskBaseUrl,
-      extraHeaders: { orgId: config.zohoDeskOrgId },
     });
+  }
+
+  /**
+   * Τα headers που συνοδεύουν **κάθε** κλήση προς το Desk. Λείπει το orgId →
+   * `MissingSettingError` αντί για 401 που μοιάζει με πρόβλημα token.
+   */
+  private async headers(): Promise<Record<string, string>> {
+    const snapshot = await this.settings.snapshot();
+    return { orgId: requireSetting(snapshot, 'zohoDeskOrgId') };
   }
 
   /**
@@ -44,6 +71,7 @@ export class ZohoDeskClient {
       method: 'GET',
       path: '/api/v1/contacts/search',
       query: { email },
+      headers: await this.headers(),
     });
 
     return response?.data?.[0] ?? null;
@@ -54,6 +82,7 @@ export class ZohoDeskClient {
       method: 'POST',
       path: '/api/v1/contacts',
       body: input,
+      headers: await this.headers(),
     });
   }
 
@@ -62,6 +91,7 @@ export class ZohoDeskClient {
       method: 'POST',
       path: '/api/v1/tickets',
       body: input,
+      headers: await this.headers(),
     });
   }
 
@@ -80,7 +110,48 @@ export class ZohoDeskClient {
       method: 'POST',
       path: `/api/v1/tickets/${ticketId}/associateTag`,
       body: { tags },
+      headers: await this.headers(),
     });
+  }
+
+  /**
+   * `GET /api/v1/organizations` — τα orgs στα οποία έχει πρόσβαση το token.
+   *
+   * **Χωρίς header orgId**: εδώ ρωτάμε ποια orgs υπάρχουν, δεν δουλεύουμε μέσα
+   * σε κάποιο. Με το header, ένα λάθος αποθηκευμένο orgId (D14: το production
+   * org απαντά 403 στο token του demo) θα εμπόδιζε ακριβώς την κλήση που
+   * υπάρχει για να διορθωθεί.
+   */
+  async listOrganizations(): Promise<DeskOrganization[]> {
+    const response = await this.http.json<
+      DeskListResponse<DeskOrganizationWire>
+    >({
+      method: 'GET',
+      path: '/api/v1/organizations',
+    });
+
+    return (response.data ?? []).map(toDeskOrganization);
+  }
+
+  /**
+   * `GET /api/v1/departments?isEnabled=true` — τα ενεργά τμήματα ενός org.
+   *
+   * Χωρίς όρισμα ισχύει το org των ρυθμίσεων. Με όρισμα, το org που ζήτησε ο
+   * καλών: το UI δείχνει τμήματα καθώς ο χρήστης αλλάζει org (πριν σωθεί
+   * τίποτα) και το validation του T31 ελέγχει το υποψήφιο τμήμα ως προς το
+   * **υποψήφιο** org.
+   */
+  async listDepartments(orgId?: string): Promise<DeskDepartment[]> {
+    const response = await this.http.json<DeskListResponse<DeskDepartmentWire>>(
+      {
+        method: 'GET',
+        path: '/api/v1/departments',
+        query: { isEnabled: true },
+        headers: orgId === undefined ? await this.headers() : { orgId },
+      },
+    );
+
+    return (response.data ?? []).map(toDeskDepartment);
   }
 
   async addComment(ticketId: string, body: string): Promise<void> {
@@ -88,6 +159,27 @@ export class ZohoDeskClient {
       method: 'POST',
       path: `/api/v1/tickets/${ticketId}/comments`,
       body: { content: body, isPublic: true },
+      headers: await this.headers(),
     });
   }
+}
+
+/**
+ * `DeskOrganizationWire` → `DeskOrganization`. Το όνομα του org είναι το
+ * `companyName`· το `portalName` είναι το fallback που χρησιμοποιεί και το
+ * `scripts/zoho-discover.mjs` (η τεκμηρίωση λέει σκέτο `name` — δεν υπάρχει).
+ */
+function toDeskOrganization(wire: DeskOrganizationWire): DeskOrganization {
+  return {
+    id: String(wire.id),
+    name: wire.companyName ?? wire.portalName ?? '',
+  };
+}
+
+function toDeskDepartment(wire: DeskDepartmentWire): DeskDepartment {
+  return {
+    id: String(wire.id),
+    name: wire.name,
+    isDefault: wire.isDefault === true,
+  };
 }

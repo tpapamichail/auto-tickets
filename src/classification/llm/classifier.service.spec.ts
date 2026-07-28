@@ -1,7 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 
-import { AppConfigService } from '../../config/app-config.service';
+import type { LlmClassifierSettings } from './classifier.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
   AuditRecord,
@@ -9,6 +10,7 @@ import {
 } from '../../persistence/repositories/classification-audit.repository';
 import {
   DECISION_KINDS,
+  Decision,
   PipelineContext,
 } from '../../processing/pipeline.types';
 import { Classification } from './classification.schema';
@@ -50,19 +52,23 @@ function completion(raw: string): CompletionResult {
   };
 }
 
+/** Το version που «βλέπει» ο classifier όταν το context δεν λέει αλλιώς. */
+const SETTINGS_VERSION = 3;
+
 function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'folder-1',
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    threadId: 'thr-1',
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
+    settings: { version: SETTINGS_VERSION } as unknown as SettingsSnapshot,
     ...overrides,
   };
 }
@@ -71,10 +77,10 @@ type ConfigOverrides = Record<string, unknown>;
 
 /**
  * Τα overrides περνούν ως **descriptors**: ένα σκέτο spread θα καλούσε τους
- * getters εδώ, οπότε το σενάριο «το config πετάει» θα έσκαγε στο στήσιμο του
- * test αντί μέσα στο service που δοκιμάζουμε.
+ * getters εδώ, οπότε το σενάριο «η ρύθμιση δεν διαβάζεται» θα έσκαγε στο
+ * στήσιμο του test αντί μέσα στο service που δοκιμάζουμε.
  */
-function configStub(overrides: ConfigOverrides = {}): AppConfigService {
+function settingsStub(overrides: ConfigOverrides = {}): LlmClassifierSettings {
   const base = {
     llmSupportConfidenceThreshold: SUPPORT_THRESHOLD,
     llmNotSupportConfidenceThreshold: NOT_SUPPORT_THRESHOLD,
@@ -84,11 +90,20 @@ function configStub(overrides: ConfigOverrides = {}): AppConfigService {
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
 
-  return base as unknown as AppConfigService;
+  return base;
+}
+
+/**
+ * Ο classifier δέχεται πλέον τις ρυθμίσεις ως **παράμετρος** (D17 — ένα
+ * snapshot ανά job). Το harness εκθέτει wrapper με την παλιά υπογραφή, ώστε
+ * τα tests να μιλούν για ταξινόμηση και όχι για υπογραφές.
+ */
+interface ClassifierFacade {
+  classify: (ctx: PipelineContext) => Promise<Decision>;
 }
 
 interface Harness {
-  service: LlmClassifierService;
+  service: ClassifierFacade;
   complete: jest.Mock<Promise<CompletionResult>, [unknown]>;
   append: jest.Mock<Promise<void>, [AuditRecord]>;
   recordLlm: jest.Mock<void, [string, number, number, number]>;
@@ -110,15 +125,17 @@ async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       LlmClassifierService,
-      { provide: AppConfigService, useValue: configStub(config) },
       { provide: OpenRouterClient, useValue: { complete } },
       { provide: ClassificationAuditRepository, useValue: { append } },
       { provide: MetricsService, useValue: { recordLlm } },
     ],
   }).compile();
 
+  const service = moduleRef.get(LlmClassifierService);
+  const settings = settingsStub(config);
+
   return {
-    service: moduleRef.get(LlmClassifierService),
+    service: { classify: (ctx) => service.classify(ctx, settings) },
     complete,
     append,
     recordLlm,
@@ -441,6 +458,7 @@ describe('LlmClassifierService — circuit breaker', () => {
       outputTokens: 0,
       latencyMs: 0,
       promptVersion: PROMPT_VERSION,
+      settingsVersion: SETTINGS_VERSION,
     });
   });
 
@@ -526,7 +544,28 @@ describe('LlmClassifierService — audit', () => {
       outputTokens: 30,
       latencyMs: 42,
       promptVersion: PROMPT_VERSION,
+      settingsVersion: SETTINGS_VERSION,
     });
+  });
+
+  it('γράφει το settingsVersion του snapshot που ταξίδεψε με το context (D17, T30)', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(
+      context({ settings: { version: 42 } as unknown as SettingsSnapshot }),
+    );
+
+    expect(append.mock.calls[0][0]).toMatchObject({ settingsVersion: 42 });
+  });
+
+  it('γράφει settingsVersion 0 όταν το context δεν έχει ρυθμίσεις', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context({ settings: undefined }));
+
+    expect(append.mock.calls[0][0]).toMatchObject({ settingsVersion: 0 });
   });
 
   it('αποτυχία εγγραφής audit δεν αλλάζει την απόφαση', async () => {

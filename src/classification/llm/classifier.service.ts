@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-import { AppConfigService } from '../../config/app-config.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
   AuditRecord,
@@ -26,6 +26,15 @@ interface CallOutcome {
   outputTokens: number;
   latencyMs: number;
 }
+
+/** Το υποσύνολο των ρυθμίσεων που διαβάζει ο classifier — τίποτα άλλο. */
+export type LlmClassifierSettings = Pick<
+  SettingsSnapshot,
+  | 'llmSupportConfidenceThreshold'
+  | 'llmNotSupportConfidenceThreshold'
+  | 'llmCircuitBreakerFailures'
+  | 'llmCircuitBreakerCooldownMs'
+>;
 
 const NO_CALL: CallOutcome = {
   rawResponse: '',
@@ -55,22 +64,39 @@ export class LlmClassifierService {
    */
   private readonly breaker: CircuitBreaker;
 
+  /**
+   * Οι ρυθμίσεις της **τρέχουσας** κλήσης. Ο breaker είναι σύγχρονος και
+   * μακρόβιος (η κατάστασή του ζει πέρα από ένα μήνυμα), οπότε δεν μπορεί να
+   * δεχτεί το snapshot ως παράμετρο· διαβάζει από εδώ τη στιγμή που χρειάζεται
+   * τα κατώφλια. `null` πριν την πρώτη κλήση — ο breaker το αντιμετωπίζει ως
+   * «άγνωστο κατώφλι» και δεν ανοίγει ποτέ, ποτέ δεν πετά.
+   */
+  private currentSettings: LlmClassifierSettings | null = null;
+
   constructor(
-    private readonly config: AppConfigService,
     private readonly client: OpenRouterClient,
     private readonly auditRepository: ClassificationAuditRepository,
     private readonly metrics: MetricsService,
   ) {
     this.breaker = new CircuitBreaker({
-      failureThreshold: () => this.config.llmCircuitBreakerFailures,
-      cooldownMs: () => this.config.llmCircuitBreakerCooldownMs,
+      failureThreshold: () => this.currentSettings?.llmCircuitBreakerFailures,
+      cooldownMs: () => this.currentSettings?.llmCircuitBreakerCooldownMs,
       logger: this.logger,
     });
   }
 
-  async classify(ctx: PipelineContext): Promise<Decision> {
+  /**
+   * Οι ρυθμίσεις έρχονται ως **παράμετρος** από το `llm` stage, που τις πήρε
+   * από το ένα snapshot του job (D17).
+   */
+  async classify(
+    ctx: PipelineContext,
+    settings: LlmClassifierSettings,
+  ): Promise<Decision> {
+    this.currentSettings = settings;
+
     try {
-      return await this.run(ctx);
+      return await this.run(ctx, settings);
     } catch (error) {
       // Δίχτυ ασφαλείας: εδώ φτάνει μόνο ό,τι δεν προβλέψαμε.
       this.logger.error(
@@ -80,9 +106,15 @@ export class LlmClassifierService {
     }
   }
 
-  private async run(ctx: PipelineContext): Promise<Decision> {
+  private async run(
+    ctx: PipelineContext,
+    settings: LlmClassifierSettings,
+  ): Promise<Decision> {
     const zohoMessageId = this.messageId(ctx);
     const redactedText = ctx?.redactedText;
+    // T30 (D17): με ποιο snapshot ρυθμίσεων κρίθηκε — έρχεται από το ίδιο
+    // context, όχι από δεύτερη ανάγνωση του `SettingsService`.
+    const settingsVersion = settingsVersionOf(ctx);
 
     if (typeof redactedText !== 'string') {
       // Κανένα audit: δεν υπήρξε ούτε input προς το LLM ούτε κλήση — δεν
@@ -103,7 +135,12 @@ export class LlmClassifierService {
     if (this.breaker.isOpen()) {
       // Το audit γράφεται και εδώ, με ειλικρινή κενά πεδία: χωρίς αυτό, μια
       // διακοπή του LLM θα ήταν αόρατη στο ιστορικό ταξινομήσεων.
-      await this.writeAudit(zohoMessageId, redactedText, NO_CALL);
+      await this.writeAudit(
+        zohoMessageId,
+        redactedText,
+        NO_CALL,
+        settingsVersion,
+      );
       this.logger.warn(
         `[${zohoMessageId}] Το circuit breaker είναι ανοιχτό — NEEDS_REVIEW χωρίς κλήση στο LLM.`,
       );
@@ -129,10 +166,12 @@ export class LlmClassifierService {
       });
     } catch (error) {
       this.breaker.recordFailure();
-      await this.writeAudit(zohoMessageId, redactedText, {
-        ...NO_CALL,
-        latencyMs: Date.now() - startedAt,
-      });
+      await this.writeAudit(
+        zohoMessageId,
+        redactedText,
+        { ...NO_CALL, latencyMs: Date.now() - startedAt },
+        settingsVersion,
+      );
 
       const reason: NeedsReviewReason = isTimeout(error)
         ? 'LLM_UNAVAILABLE'
@@ -160,7 +199,12 @@ export class LlmClassifierService {
       // άχρηστο με μοντέλο που δεν απαντά, και κάθε τέτοια κλήση χρεώνεται
       // κανονικά. Ο μετρητής μηδενίζεται με την πρώτη έγκυρη απάντηση.
       this.breaker.recordFailure();
-      await this.writeAudit(zohoMessageId, redactedText, outcome);
+      await this.writeAudit(
+        zohoMessageId,
+        redactedText,
+        outcome,
+        settingsVersion,
+      );
       this.logger.warn(
         `[${zohoMessageId}] Η απάντηση του LLM δεν πέρασε το schema (${parsed.detail}) — NEEDS_REVIEW.`,
       );
@@ -171,17 +215,23 @@ export class LlmClassifierService {
     // ταξινόμηση. Χαμηλό confidence είναι σωστή δουλειά του μοντέλου.
     this.breaker.recordSuccess();
     outcome.parsedResult = parsed.value;
-    await this.writeAudit(zohoMessageId, redactedText, outcome);
+    await this.writeAudit(
+      zohoMessageId,
+      redactedText,
+      outcome,
+      settingsVersion,
+    );
 
-    return this.decide(zohoMessageId, parsed.value, outcome);
+    return this.decide(zohoMessageId, parsed.value, outcome, settings);
   }
 
   private decide(
     zohoMessageId: string,
     classification: ClassificationResult,
     outcome: CallOutcome,
+    settings: ConfidenceThresholds,
   ): Decision {
-    const decision = decideFromClassification(classification, this.config);
+    const decision = decideFromClassification(classification, settings);
 
     this.logger.log(
       `[${zohoMessageId}] LLM → ${decision.kind} ` +
@@ -201,6 +251,7 @@ export class LlmClassifierService {
     zohoMessageId: string,
     redactedInput: string,
     outcome: CallOutcome,
+    settingsVersion: number,
   ): Promise<void> {
     const record: AuditRecord = {
       zohoMessageId,
@@ -212,6 +263,7 @@ export class LlmClassifierService {
       outputTokens: outcome.outputTokens,
       latencyMs: outcome.latencyMs,
       promptVersion: PROMPT_VERSION,
+      settingsVersion,
     };
 
     // Μόνο όταν υπήρξε πραγματική κλήση: με τον breaker ανοιχτό το `model`
@@ -242,9 +294,9 @@ export class LlmClassifierService {
   }
 }
 
-/** Το υποσύνολο του config που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη. */
+/** Το υποσύνολο των ρυθμίσεων που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη. */
 export type ConfidenceThresholds = Pick<
-  AppConfigService,
+  SettingsSnapshot,
   'llmSupportConfidenceThreshold' | 'llmNotSupportConfidenceThreshold'
 >;
 
@@ -334,6 +386,17 @@ function isTimeout(error: unknown): boolean {
       value === 'AbortError' ||
       value === 'ETIMEDOUT',
   );
+}
+
+/**
+ * `0` όταν το context είναι σπασμένο/κενό — τα «δεν πετάει ποτέ» tests
+ * περνούν context χωρίς `settings`, και το audit δεν επιτρέπεται να πετάξει
+ * γι' αυτό. `0` είναι ήδη το σημασιολογικό «καμία γνωστή έκδοση ρυθμίσεων»
+ * (ίδια σύμβαση με το `SettingsSnapshot.version` πριν υπάρξει καμία εγγραφή).
+ */
+function settingsVersionOf(ctx: PipelineContext | undefined | null): number {
+  const version = ctx?.settings?.version;
+  return typeof version === 'number' && Number.isFinite(version) ? version : 0;
 }
 
 /** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά περιεχόμενο απάντησης. */

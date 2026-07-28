@@ -7,7 +7,8 @@ import { Connection } from 'mongoose';
 import { Classification } from '../../src/classification/llm/classification.schema';
 import { LlmClassifierService } from '../../src/classification/llm/classifier.service';
 import { RuleEngineService } from '../../src/classification/rules/rule-engine.service';
-import { AppConfigService } from '../../src/config/app-config.service';
+import { SettingsService } from '../../src/config/settings.service';
+import type { SettingsSnapshot } from '../../src/config/settings.types';
 import { MetricsService } from '../../src/metrics/metrics.service';
 import { PersistenceModule } from '../../src/persistence/persistence.module';
 import { ProcessedMessageRepository } from '../../src/persistence/repositories/processed-message.repository';
@@ -72,8 +73,14 @@ const REVIEW_FOLDER_ID = 'folder-review';
 const TICKETED_FOLDER_ID = 'folder-ticketed';
 const SKIPPED_FOLDER_ID = 'folder-skipped';
 
-/** Μεταβλητό stub του config — κάθε test ρυθμίζει μόνο ό,τι το αφορά. */
-interface ConfigStub {
+/**
+ * Μεταβλητό stub των ρυθμίσεων — κάθε test ορίζει μόνο ό,τι το αφορά.
+ *
+ * Οι λειτουργικές ρυθμίσεις του job. Το e2e τις δίνει απευθείας ως snapshot —
+ * η αλυσίδα Mongo → env → default δοκιμάζεται στο `settings.service.spec.ts`·
+ * εδώ ελέγχεται η **συμπεριφορά** της pipeline με δεδομένες ρυθμίσεις (D17).
+ */
+interface SettingsStub {
   maxContentChars: number;
   shadowMode: boolean;
   blockedDomains: string[];
@@ -93,7 +100,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
   let processedMessages: ProcessedMessageRepository;
   let threadTicketMap: ThreadTicketMapRepository;
 
-  let config: ConfigStub;
+  let settings: SettingsStub;
 
   let getContent: jest.Mock<Promise<string>, [string]>;
   let getOriginalMessage: jest.Mock<Promise<string>, [string]>;
@@ -110,7 +117,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
   beforeAll(async () => {
     mongod = await MongoMemoryServer.create();
 
-    config = {
+    settings = {
       maxContentChars: FIXTURE_MAX_CONTENT_CHARS,
       shadowMode: true,
       blockedDomains: [...FIXTURE_CONFIG.blockedDomains],
@@ -169,7 +176,20 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
         RuleEngineService,
         TriagePipeline,
         MetricsService,
-        { provide: AppConfigService, useValue: config },
+        {
+          provide: SettingsService,
+          useValue: {
+            // Shallow clone σε κάθε κλήση — έτσι συμπεριφέρεται και η
+            // πραγματική `SettingsService.snapshot()` (επιστρέφει καινούριο,
+            // παγωμένο αντικείμενο). Χωρίς το clone, το T30 test παρακάτω
+            // («αλλαγή shadowMode στη μέση του job») θα ήταν ψευδώς κόκκινο:
+            // το `ctx.settings` θα ήταν η ΙΔΙΑ αναφορά με το mutable `settings`
+            // του describe block, οπότε μια μεταγενέστερη μετάλλαξη θα
+            // φαινόταν αναδρομικά και στο ήδη εκδοθέν snapshot.
+            snapshot: () =>
+              Promise.resolve({ ...settings } as unknown as SettingsSnapshot),
+          },
+        },
         { provide: TriageProcessor, useValue: { setPipeline: jest.fn() } },
         {
           provide: ZohoMailClient,
@@ -211,12 +231,12 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     jest.restoreAllMocks();
     jest.clearAllMocks();
 
-    config.shadowMode = true;
-    config.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
-    config.dropSenders = [...FIXTURE_CONFIG.dropSenders];
-    config.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
-    config.zohoMailTicketedFolderId = TICKETED_FOLDER_ID;
-    config.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
+    settings.shadowMode = true;
+    settings.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
+    settings.dropSenders = [...FIXTURE_CONFIG.dropSenders];
+    settings.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
+    settings.zohoMailTicketedFolderId = TICKETED_FOLDER_ID;
+    settings.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
     seenByLlm = [];
 
     if (connection.db) {
@@ -231,10 +251,10 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     fixture: EmailFixture,
     messageId: string,
   ): Promise<ProcessedMessage> => {
-    config.blockedDomains = [
+    settings.blockedDomains = [
       ...(fixture.config?.blockedDomains ?? FIXTURE_CONFIG.blockedDomains),
     ];
-    config.dropSenders = [
+    settings.dropSenders = [
       ...(fixture.config?.dropSenders ?? FIXTURE_CONFIG.dropSenders),
     ];
 
@@ -259,7 +279,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       fromAddress: fixture.from,
       subject: fixture.subject,
       receivedTime: new Date('2026-07-27T10:00:00.000Z'),
-      shadowMode: config.shadowMode,
+      shadowMode: settings.shadowMode,
     });
 
     getContent.mockResolvedValue(fixtureBody(fixture));
@@ -354,7 +374,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     )!;
 
     beforeEach(() => {
-      config.shadowMode = false;
+      settings.shadowMode = false;
     });
 
     it('στέλνει στο Desk το πλήρες κείμενο και στο LLM το λογοκριμένο', async () => {
@@ -441,6 +461,56 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
 
       // Τη στιγμή της μετακίνησης το τελικό status υπάρχει ήδη στη Mongo.
       expect(statusWhenMoved).toBe('SKIPPED');
+    });
+  });
+
+  /**
+   * T30 (D17) — «ένα snapshot ανά job». Το `run()` παίρνει το snapshot **πριν**
+   * το `fetchContent`· αν το `SHADOW_MODE` αλλάξει ενώ το job βρίσκεται ήδη σε
+   * εξέλιξη (π.χ. κάποιος πάτησε αποθήκευση στο `PUT /admin/settings` ενώ
+   * περιμένουμε απάντηση από το Zoho), το `act` stage πρέπει να δει την τιμή
+   * που ίσχυε **όταν ξεκίνησε** το job, όχι αυτή που ισχύει τώρα.
+   *
+   * Το test προσομοιώνει τη μετάλλαξη μέσα στο mock του `getContent` —
+   * τρέχει *μέσα* στο `fetchContent` stage, δηλαδή αφού το snapshot έχει ήδη
+   * ληφθεί, αλλά πολύ πριν φτάσει η pipeline στο `act`.
+   */
+  describe('shadowMode — αλλαγή στη μέση του job (T30, D17)', () => {
+    const supportRequest = emailFixtures.find((fixture) =>
+      fixture.file.startsWith('12-'),
+    )!;
+
+    it('αγνοεί μεταβολή του shadowMode που συμβαίνει αφού ξεκίνησε το job — καμία εγγραφή στο Desk', async () => {
+      settings.shadowMode = true;
+      settings.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
+      settings.dropSenders = [...FIXTURE_CONFIG.dropSenders];
+
+      await processedMessages.claim({
+        zohoMessageId: 'mid-job-shadow',
+        folderId: 'inbox',
+        fromAddress: supportRequest.from,
+        subject: supportRequest.subject,
+        receivedTime: new Date('2026-07-27T10:00:00.000Z'),
+        shadowMode: true,
+      });
+
+      getOriginalMessage.mockResolvedValue(supportRequest.headers);
+      getContent.mockImplementationOnce(() => {
+        // Το snapshot του job έχει ήδη ληφθεί (πριν το fetchContent). Η
+        // μετάλλαξη εδώ προσομοιώνει ένα PUT /admin/settings που έγινε ενώ
+        // το job περίμενε το Zoho — πρέπει να αγνοηθεί.
+        settings.shadowMode = false;
+        return Promise.resolve(fixtureBody(supportRequest));
+      });
+
+      await pipeline.run('mid-job-shadow');
+
+      const stored = await processedMessages.findByMessageId('mid-job-shadow');
+      expect(stored?.status).toBe('TICKETED');
+      expect(stored?.shadowMode).toBe(true);
+      expect(createTicket).not.toHaveBeenCalled();
+      expect(addComment).not.toHaveBeenCalled();
+      expect(moveToFolder).not.toHaveBeenCalled();
     });
   });
 

@@ -17,6 +17,8 @@ export interface AuditRecord {
   outputTokens: number;
   latencyMs: number;
   promptVersion: string;
+  /** T30 (D17): το `version` του `SettingsSnapshot` που ίσχυε γι' αυτή την κλήση. */
+  settingsVersion: number;
 }
 
 /**

@@ -48,6 +48,14 @@ export class ClassificationAudit {
   @Prop({ type: String, required: true })
   promptVersion!: string;
 
+  /**
+   * T30 (D17): με ποιο snapshot ρυθμίσεων κρίθηκε — ίδιο σκεπτικό με το
+   * `promptVersion`, που απαντά «με ποιο prompt». `default: 0` για εγγραφές
+   * πριν υπάρξουν εκδόσεις ρυθμίσεων (πριν το D17) — καμία migration.
+   */
+  @Prop({ type: Number, required: true, default: 0 })
+  settingsVersion!: number;
+
   createdAt?: Date;
 }
 

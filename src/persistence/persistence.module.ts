@@ -14,10 +14,16 @@ import {
   ClassificationAudit,
   ClassificationAuditSchema,
 } from './schemas/classification-audit.schema';
+import { AppSettings, AppSettingsSchema } from './schemas/app-settings.schema';
+import {
+  SettingsHistory,
+  SettingsHistorySchema,
+} from './schemas/settings-history.schema';
 import { ProcessedMessageRepository } from './repositories/processed-message.repository';
 import { ThreadTicketMapRepository } from './repositories/thread-ticket-map.repository';
 import { OAuthTokenRepository } from './repositories/oauth-token.repository';
 import { ClassificationAuditRepository } from './repositories/classification-audit.repository';
+import { SettingsRepository } from './repositories/settings.repository';
 
 @Module({
   imports: [
@@ -26,6 +32,8 @@ import { ClassificationAuditRepository } from './repositories/classification-aud
       { name: ThreadTicketMap.name, schema: ThreadTicketMapSchema },
       { name: OauthToken.name, schema: OauthTokenSchema },
       { name: ClassificationAudit.name, schema: ClassificationAuditSchema },
+      { name: AppSettings.name, schema: AppSettingsSchema },
+      { name: SettingsHistory.name, schema: SettingsHistorySchema },
     ]),
   ],
   providers: [
@@ -33,6 +41,7 @@ import { ClassificationAuditRepository } from './repositories/classification-aud
     ThreadTicketMapRepository,
     OAuthTokenRepository,
     ClassificationAuditRepository,
+    SettingsRepository,
   ],
   exports: [
     MongooseModule,
@@ -40,6 +49,7 @@ import { ClassificationAuditRepository } from './repositories/classification-aud
     ThreadTicketMapRepository,
     OAuthTokenRepository,
     ClassificationAuditRepository,
+    SettingsRepository,
   ],
 })
 export class PersistenceModule {}

@@ -96,6 +96,8 @@ export class FinalizeStage {
     this.metrics.recordMessage(decision.kind, outcome.decisionPath, shadowMode);
 
     // ── Βήμα 2: μετακίνηση. Ό,τι κι αν γίνει εδώ, το status μένει. ──
+    // Το finalize δεν διαβάζει καμία ρύθμιση μόνο του· το `moveForDecision`
+    // του act stage διαβάζει μόνο του από `ctx.settings` (D17, T30).
     await this.move(ctx, decision);
   }
 

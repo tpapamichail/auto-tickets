@@ -1,10 +1,28 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import OpenAI from 'openai';
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import { requireSetting } from '../../config/settings.types';
+import type { SettingsSnapshot } from '../../config/settings.types';
 
 interface OpenRouterModelEntry {
   id?: string;
+  name?: string;
   supported_parameters?: string[];
+}
+
+/**
+ * Ένα μοντέλο όπως το βλέπει το API ρυθμίσεων (T31).
+ *
+ * Τα `supportedParameters` περνούν **αυτούσια**: ποιο μοντέλο είναι συμβατό
+ * το κρίνει ο controller, όχι ο client. Έτσι η λίστα μένει πλήρης και το UI
+ * δείχνει τα ασύμβατα απενεργοποιημένα με εξήγηση — ένα μοντέλο που απλώς
+ * λείπει από τη λίστα διαβάζεται ως σφάλμα του συστήματος.
+ */
+export interface OpenRouterModel {
+  readonly id: string;
+  readonly name: string;
+  readonly supportedParameters: readonly string[];
 }
 
 export interface LlmUsage {
@@ -27,104 +45,164 @@ export interface CompletionResult {
   latencyMs: number;
 }
 
+/** Το αποτέλεσμα του ελέγχου του D10 — ποτέ exception, πάντα απάντηση. */
+export type ModelVerification =
+  | { readonly supported: true }
+  | {
+      readonly supported: false;
+      readonly reason: 'unsupported' | 'unknown-model' | 'unreachable';
+      readonly detail: string;
+    };
+
+/**
+ * Ο διαχωρισμός του D17 μέσα σε έναν client: το κλειδί, το base url και το
+ * transport (timeout, retries) είναι **bootstrap** και μπαίνουν στην κατασκευή
+ * του SDK· το μοντέλο, το attribution και τα δύο flags είναι **λειτουργικές**
+ * ρυθμίσεις και διαβάζονται ανά κλήση.
+ *
+ * Γι' αυτό τα attribution headers δεν είναι πια `defaultHeaders` του SDK αλλά
+ * per-request: αλλιώς μια αλλαγή του `OPENROUTER_APP_TITLE` από το UI δεν θα
+ * ίσχυε ποτέ χωρίς restart.
+ */
 @Injectable()
-export class OpenRouterClient implements OnModuleInit {
+export class OpenRouterClient {
   private static readonly BACKOFF_BASE_MS = 200;
 
   private readonly logger = new Logger(OpenRouterClient.name);
   private readonly client: OpenAI;
 
-  constructor(private readonly config: AppConfigService) {
+  constructor(
+    private readonly config: AppConfigService,
+    private readonly settings: SettingsService,
+  ) {
     this.client = new OpenAI({
       apiKey: config.openRouterApiKey,
       baseURL: config.openRouterBaseUrl,
       timeout: config.openRouterTimeoutMs,
       maxRetries: 0,
-      defaultHeaders: {
-        ...(config.openRouterAppUrl
-          ? { 'HTTP-Referer': config.openRouterAppUrl }
-          : {}),
-        'X-Title': config.openRouterAppTitle,
-      },
     });
   }
 
   /**
-   * Ο έλεγχος τρέχει στο boot του Nest. Αν πετάξει, το `app.init()`
-   * αποτυγχάνει και η διεργασία δεν σηκώνεται — αυτό είναι το «crash».
+   * Ο έλεγχος του D10: το μοντέλο δηλώνει `structured_outputs` στα
+   * `supported_parameters` του `GET /models`;
+   *
+   * **Ήταν boot check που κρασάριζε τη διεργασία· τώρα απαντά.** Το D18 τον
+   * μετακίνησε στο readiness (και, στο T31, πριν την αποθήκευση της ρύθμισης)
+   * επειδή ένα λάθος μοντέλο δεν πρέπει να εμποδίζει την εφαρμογή να σηκωθεί
+   * για να σερβίρει ακριβώς το API που θα το διόρθωνε. Η λογική είναι η ίδια:
+   * μοντέλο που δεν υποστηρίζει structured outputs αγνοεί σιωπηλά το
+   * `response_format`, το zod validation αποτυγχάνει και **κάθε** email
+   * καταλήγει σε `NEEDS_REVIEW`.
+   *
+   * Δεν πετά ποτέ — ούτε καν σε αποτυχία δικτύου: ο καλών (`ReadinessService`)
+   * χρειάζεται διαγνώσιμο 503, όχι 500.
    */
-  async onModuleInit(): Promise<void> {
-    if (!this.config.openRouterVerifyModelOnBoot) {
-      return;
-    }
-    await this.verifyModelSupportsStructuredOutputs();
-  }
-
-  private async verifyModelSupportsStructuredOutputs(): Promise<void> {
-    const slug = this.config.openRouterModel;
+  async verifyModelSupportsStructuredOutputs(
+    model: string,
+  ): Promise<ModelVerification> {
     let entries: OpenRouterModelEntry[];
 
     try {
-      const response = await fetch(`${this.config.openRouterBaseUrl}/models`, {
-        headers: { Authorization: `Bearer ${this.config.openRouterApiKey}` },
-        signal: AbortSignal.timeout(this.config.openRouterTimeoutMs),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const body = (await response.json()) as { data?: OpenRouterModelEntry[] };
-      entries = body.data ?? [];
+      entries = await this.fetchModels();
     } catch (error) {
-      // Δικτυακή αποτυχία στο boot check δεν μπλοκάρει το deploy — το
-      // circuit breaker (T20) καλύπτει το runtime.
-      this.logger.warn(
-        `Ο έλεγχος μοντέλου στο boot απέτυχε (${(error as Error).message}). ` +
-          `Συνεχίζω χωρίς επιβεβαίωση ότι το "${slug}" υποστηρίζει structured outputs.`,
-      );
-      return;
+      return {
+        supported: false,
+        reason: 'unreachable',
+        detail:
+          `Ο έλεγχος του μοντέλου "${model}" δεν ολοκληρώθηκε: το OpenRouter δεν ` +
+          `απάντησε (${this.describe(error)}).`,
+      };
     }
 
-    const entry = entries.find((candidate) => candidate.id === slug);
+    const entry = entries.find((candidate) => candidate.id === model);
 
     if (!entry) {
-      throw new Error(
-        `Το μοντέλο "${slug}" (OPENROUTER_MODEL) δεν βρέθηκε στη λίστα μοντέλων του OpenRouter.`,
-      );
+      return {
+        supported: false,
+        reason: 'unknown-model',
+        detail: `Το μοντέλο "${model}" δεν βρέθηκε στη λίστα μοντέλων του OpenRouter.`,
+      };
     }
 
     if (!(entry.supported_parameters ?? []).includes('structured_outputs')) {
-      throw new Error(
-        `Το μοντέλο "${slug}" δεν υποστηρίζει structured_outputs. ` +
+      return {
+        supported: false,
+        reason: 'unsupported',
+        detail:
+          `Το μοντέλο "${model}" δεν υποστηρίζει structured_outputs. ` +
           'Θα αγνοούσε σιωπηλά το response_format, το zod validation θα αποτύγχανε ' +
           'και κάθε email θα κατέληγε σε NEEDS_REVIEW.',
-      );
+      };
     }
 
-    this.logger.log(
-      `Το μοντέλο "${slug}" επιβεβαιώθηκε ότι υποστηρίζει structured outputs.`,
-    );
+    return { supported: true };
+  }
+
+  /**
+   * Η λίστα μοντέλων για το `model-select` της φόρμας (T31).
+   *
+   * Σε αντίθεση με το `verifyModelSupportsStructuredOutputs`, εδώ η αποτυχία
+   * **πετιέται**: ο controller τη μεταφράζει σε `502` με σαφή αιτία. Κενή
+   * λίστα θα σήμαινε «δεν υπάρχουν μοντέλα» και θα έστελνε τον χρήστη να
+   * ψάχνει λάθος πράγμα.
+   */
+  async listModels(): Promise<OpenRouterModel[]> {
+    const entries = await this.fetchModels();
+
+    return entries
+      .filter((entry) => typeof entry.id === 'string' && entry.id !== '')
+      .map((entry) => ({
+        id: entry.id as string,
+        // Χωρίς εμπορικό όνομα, το slug είναι ό,τι καλύτερο έχουμε να δείξουμε.
+        name: entry.name ?? (entry.id as string),
+        supportedParameters: entry.supported_parameters ?? [],
+      }));
+  }
+
+  /**
+   * `GET /models` — η μία κλήση που τροφοδοτεί και τον έλεγχο του D10 και τη
+   * λίστα του UI. Δηλωμένη μία φορά ώστε ο έλεγχος και η λίστα να μη μπορούν
+   * να διαφωνήσουν για το τι υποστηρίζει ένα μοντέλο.
+   */
+  private async fetchModels(): Promise<OpenRouterModelEntry[]> {
+    const response = await fetch(`${this.config.openRouterBaseUrl}/models`, {
+      headers: { Authorization: `Bearer ${this.config.openRouterApiKey}` },
+      signal: AbortSignal.timeout(this.config.openRouterTimeoutMs),
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const body = (await response.json()) as { data?: OpenRouterModelEntry[] };
+    return body.data ?? [];
   }
 
   async complete(request: CompletionRequest): Promise<CompletionResult> {
+    // Ένα snapshot ανά κλήση: μοντέλο, prompt cache και attribution πρέπει να
+    // προέρχονται από την ίδια έκδοση ρυθμίσεων.
+    const settings = await this.settings.snapshot();
     const startedAt = Date.now();
     const response = await this.withRetries(() =>
-      this.client.chat.completions.create({
-        model: this.config.openRouterModel,
-        messages: [
-          this.systemMessage(request.system),
-          { role: 'user', content: request.user },
-        ],
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: request.schemaName ?? 'classification',
-            strict: true,
-            schema: request.jsonSchema as Record<string, unknown>,
+      this.client.chat.completions.create(
+        {
+          model: requireSetting(settings, 'openRouterModel'),
+          messages: [
+            this.systemMessage(request.system, settings),
+            { role: 'user', content: request.user },
+          ],
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: request.schemaName ?? 'classification',
+              strict: true,
+              schema: request.jsonSchema as Record<string, unknown>,
+            },
           },
         },
-      }),
+        { headers: attributionHeaders(settings) },
+      ),
     );
 
     const latencyMs = Date.now() - startedAt;
@@ -154,8 +232,9 @@ export class OpenRouterClient implements OnModuleInit {
    */
   private systemMessage(
     system: string,
+    settings: SettingsSnapshot,
   ): OpenAI.Chat.Completions.ChatCompletionSystemMessageParam {
-    if (!this.config.openRouterEnablePromptCache) {
+    if (!settings.openRouterEnablePromptCache) {
       return { role: 'system', content: system };
     }
 
@@ -215,4 +294,20 @@ export class OpenRouterClient implements OnModuleInit {
       ? `HTTP ${status}`
       : ((error as Error).name ?? 'unknown error');
   }
+}
+
+/**
+ * Τα headers attribution του OpenRouter (φαίνονται στο dashboard του). Ταξιδεύουν
+ * ανά αίτημα και όχι ως `defaultHeaders` του SDK, ώστε η αλλαγή τους από το UI
+ * να ισχύει χωρίς restart.
+ */
+function attributionHeaders(
+  settings: SettingsSnapshot,
+): Record<string, string> {
+  return {
+    ...(settings.openRouterAppUrl
+      ? { 'HTTP-Referer': settings.openRouterAppUrl }
+      : {}),
+    'X-Title': settings.openRouterAppTitle,
+  };
 }

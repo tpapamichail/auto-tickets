@@ -1,0 +1,22 @@
+{
+  "status": { "code": 200, "description": "success" },
+  "data": [
+    {
+      "accountId": "4694303000000008002",
+      "accountName": "thomas@pointer.gr",
+      "accountDisplayName": "thomaspb",
+      "primaryEmailAddress": "thomas@pointer.gr",
+      "mailboxAddress": "thomas@pointer.gr",
+      "type": "Personal",
+      "status": "enabled"
+    },
+    {
+      "accountId": "4694303000000008003",
+      "accountName": "support@pointer.gr",
+      "accountDisplayName": "",
+      "mailboxAddress": "support@pointer.gr",
+      "type": "Personal",
+      "status": "enabled"
+    }
+  ]
+}

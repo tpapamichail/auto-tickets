@@ -1,8 +1,18 @@
-import { validateEnv } from './env.schema';
+import { envSchema, validateEnv } from './env.schema';
+import { ENV_TO_SETTING } from './settings.schema';
 
 /**
- * Πλήρες, έγκυρο env — όλες οι 48 μεταβλητές του .env.example.
- * Κάθε test ξεκινά από αυτό και μεταλλάσσει μόνο ό,τι χρειάζεται.
+ * Πλήρες, έγκυρο env — όλες οι μεταβλητές του .env.example.
+ *
+ * Το `envSchema` κρατά **μόνο** τις bootstrap μεταβλητές (D17)· τις
+ * λειτουργικές τις επικυρώνει το `settings.schema.ts` και τις σερβίρει ο
+ * `SettingsService`. Το `validateEnv` έχει διπλό ρόλο (T34): επικυρώνει τις
+ * bootstrap **και** προωθεί τις λειτουργικές αυτούσιες (raw strings, χωρίς
+ * zod) ώστε να φτάσουν στο `process.env` — αλλιώς μια τιμή που ζει μόνο σε
+ * αρχείο `.env` δεν φτάνει ποτέ στον `SettingsService`, γιατί το
+ * `@nestjs/config` αναθέτει στο `process.env` μόνο ό,τι επιστρέφει η
+ * `validate`. Ο διαχωρισμός του D17 παραμένει σε επίπεδο API: το
+ * `AppConfigService` δεν αποκτά νέους getters.
  */
 function validEnv(): Record<string, string> {
   return {
@@ -32,6 +42,8 @@ function validEnv(): Record<string, string> {
     ZOHO_MAIL_TICKETED_FOLDER_ID: 'ticketed-folder-id',
     ZOHO_MAIL_SKIPPED_FOLDER_ID: 'skipped-folder-id',
 
+    ZOHO_VERIFY_FOLDERS_ON_BOOT: 'true',
+
     ZOHO_DESK_ORG_ID: 'desk-org-id',
     ZOHO_DESK_DEFAULT_DEPARTMENT_ID: 'default-department-id',
 
@@ -53,11 +65,13 @@ function validEnv(): Record<string, string> {
     LLM_CIRCUIT_BREAKER_COOLDOWN_MS: '600000',
 
     SHADOW_MODE: 'true',
+    POLLER_ENABLED: 'true',
     POLL_INTERVAL_SECONDS: '90',
     POLL_PAGE_SIZE: '50',
     POLL_MAX_PAGES: '20',
     POLL_OVERLAP_MINUTES: '10',
     CLAIM_REAPER_STALE_MINUTES: '15',
+    CLAIM_REAPER_MAX_ATTEMPTS: '5',
     QUEUE_CONCURRENCY: '3',
     MAX_CONTENT_CHARS: '6000',
 
@@ -69,6 +83,38 @@ function validEnv(): Record<string, string> {
   };
 }
 
+describe('envSchema', () => {
+  it('κρατά μόνο τις bootstrap μεταβλητές του D17', () => {
+    expect(Object.keys(envSchema.shape).sort()).toEqual(
+      [
+        'NODE_ENV',
+        'PORT',
+        'LOG_LEVEL',
+        'MONGO_URI',
+        'REDIS_HOST',
+        'REDIS_PORT',
+        'REDIS_PASSWORD',
+        'REDIS_TLS',
+        'TOKEN_ENCRYPTION_KEY',
+        'ZOHO_CLIENT_ID',
+        'ZOHO_CLIENT_SECRET',
+        'ZOHO_MAIL_REFRESH_TOKEN',
+        'ZOHO_DESK_REFRESH_TOKEN',
+        'OPENROUTER_API_KEY',
+        'ADMIN_BEARER_TOKEN',
+        'ZOHO_ACCOUNTS_BASE_URL',
+        'ZOHO_MAIL_BASE_URL',
+        'ZOHO_DESK_BASE_URL',
+        'OPENROUTER_BASE_URL',
+        'ZOHO_HTTP_TIMEOUT_MS',
+        'OPENROUTER_TIMEOUT_MS',
+        'OPENROUTER_MAX_RETRIES',
+        'QUEUE_CONCURRENCY',
+      ].sort(),
+    );
+  });
+});
+
 describe('validateEnv', () => {
   it('περνάει με έγκυρο env και μετατρέπει τους σωστούς τύπους', () => {
     const config = validateEnv(validEnv());
@@ -78,35 +124,69 @@ describe('validateEnv', () => {
     expect(typeof config.PORT).toBe('number');
 
     expect(config.REDIS_TLS).toBe(false);
-    expect(config.SHADOW_MODE).toBe(true);
-    expect(config.OPENROUTER_VERIFY_MODEL_ON_BOOT).toBe(true);
-    expect(config.OPENROUTER_ENABLE_PROMPT_CACHE).toBe(false);
-    expect(config.METRICS_REQUIRE_AUTH).toBe(true);
-
-    expect(config.LLM_SUPPORT_CONFIDENCE_THRESHOLD).toBe(0.75);
-    expect(config.LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD).toBe(0.85);
-
-    expect(config.BLOCKED_DOMAINS).toEqual(['blocked-a.com', 'blocked-b.com']);
-    expect(config.DROP_SENDERS).toEqual([
-      'noreply@',
-      'no-reply@',
-      'mailer-daemon@',
-      'postmaster@',
-      'bounce@',
-    ]);
+    expect(config.QUEUE_CONCURRENCY).toBe(3);
+    expect(config.OPENROUTER_MAX_RETRIES).toBe(2);
 
     expect(config.TOKEN_ENCRYPTION_KEY).toBe('a'.repeat(64));
   });
 
-  it('δίνει default 5 στο CLAIM_REAPER_MAX_ATTEMPTS και απορρίπτει μη θετικό', () => {
-    expect(validateEnv(validEnv()).CLAIM_REAPER_MAX_ATTEMPTS).toBe(5);
-    expect(
-      validateEnv({ ...validEnv(), CLAIM_REAPER_MAX_ATTEMPTS: '3' })
-        .CLAIM_REAPER_MAX_ATTEMPTS,
-    ).toBe(3);
-    expect(() =>
-      validateEnv({ ...validEnv(), CLAIM_REAPER_MAX_ATTEMPTS: '0' }),
-    ).toThrow(/CLAIM_REAPER_MAX_ATTEMPTS/);
+  /**
+   * T34: ο διαχωρισμός του D17 είναι σε επίπεδο **API**, όχι `process.env`.
+   * Το `validateEnv` προωθεί τις λειτουργικές αυτούσιες — ως raw strings,
+   * χωρίς zod — ώστε να φτάσουν στο `process.env` και από εκεί στον
+   * `SettingsService`. Χωρίς αυτό, μια τιμή που ζει μόνο σε αρχείο `.env`
+   * (δηλαδή κάθε τοπικό περιβάλλον) δεν φτάνει ποτέ εκεί.
+   */
+  it('προωθεί τις λειτουργικές μεταβλητές αυτούσιες, μαζί με τις επικυρωμένες bootstrap', () => {
+    const config = validateEnv(validEnv());
+
+    for (const key of Object.keys(envSchema.shape)) {
+      expect(config).toHaveProperty(key);
+    }
+
+    // Raw strings — δεν τις επικυρώνει ούτε τις τυποποιεί το validateEnv,
+    // αυτό είναι δουλειά του settings.schema.ts / SettingsService.
+    expect(config.SHADOW_MODE).toBe('true');
+    expect(config.OPENROUTER_MODEL).toBe('anthropic/claude-3.5-sonnet');
+    expect(config.BLOCKED_DOMAINS).toBe('blocked-a.com,Blocked-B.com');
+    expect(typeof config.POLL_PAGE_SIZE).toBe('string');
+    expect(config.POLL_PAGE_SIZE).toBe('50');
+  });
+
+  it('προωθεί κάθε λειτουργική μεταβλητή που υπάρχει στο input — καμία δεν χάνεται', () => {
+    const env = validEnv();
+    const config = validateEnv(env);
+
+    for (const envName of Object.keys(ENV_TO_SETTING)) {
+      expect(config).toHaveProperty(envName, env[envName]);
+    }
+  });
+
+  it('δεν εμφανίζει στο αποτέλεσμα λειτουργική μεταβλητή που λείπει από το input', () => {
+    const env = validEnv();
+    delete env.SHADOW_MODE;
+    delete env.OPENROUTER_MODEL;
+
+    const config = validateEnv(env);
+
+    // Ούτε undefined ιδιότητα ούτε κενό string — αλλιώς θα σκέπαζε το
+    // default του SettingsService.
+    expect('SHADOW_MODE' in config).toBe(false);
+    expect('OPENROUTER_MODEL' in config).toBe(false);
+  });
+
+  /**
+   * T34/D18: το CLAIM_REAPER_MAX_ATTEMPTS είναι λειτουργική ρύθμιση — άκυρη
+   * τιμή δεν σκάει πια το boot, περνά αυτούσια στον SettingsService που κάνει
+   * warn + default.
+   */
+  it('δεν σκάει πια για μη θετικό CLAIM_REAPER_MAX_ATTEMPTS — περνά αυτούσιο', () => {
+    const config = validateEnv({
+      ...validEnv(),
+      CLAIM_REAPER_MAX_ATTEMPTS: '0',
+    });
+
+    expect(config.CLAIM_REAPER_MAX_ATTEMPTS).toBe('0');
   });
 
   it('δίνει default στο ZOHO_HTTP_TIMEOUT_MS και απορρίπτει μη αριθμό', () => {
@@ -138,37 +218,41 @@ describe('validateEnv', () => {
     }
   });
 
+  /**
+   * Μόνο τα bootstrap defaults ελέγχονται εδώ. Τα defaults των λειτουργικών
+   * ρυθμίσεων (`OPENROUTER_APP_TITLE`, `BLOCKED_DOMAINS`, `SHADOW_MODE`, …)
+   * ανήκουν στο `settings.schema.spec.ts` — μία πηγή αλήθειας, ένας έλεγχος.
+   */
   it('εφαρμόζει τα σωστά defaults όταν παραλείπονται προαιρετικές μεταβλητές', () => {
     const env = validEnv();
     delete env.PORT;
+    delete env.REDIS_PASSWORD;
     delete env.OPENROUTER_APP_URL;
     delete env.OPENROUTER_APP_TITLE;
     delete env.BLOCKED_DOMAINS;
-    delete env.REDIS_PASSWORD;
     delete env.SHADOW_MODE;
 
     const config = validateEnv(env);
 
     expect(config.PORT).toBe(3000);
-    expect(config.OPENROUTER_APP_URL).toBeUndefined();
-    expect(config.OPENROUTER_APP_TITLE).toBe('zoho-triage');
-    expect(config.BLOCKED_DOMAINS).toEqual([]);
     expect(config.REDIS_PASSWORD).toBe('');
-    expect(config.SHADOW_MODE).toBe(true);
+    expect(config.QUEUE_CONCURRENCY).toBe(3);
   });
 
-  it('ενεργοποιεί τον poller όταν λείπει το POLLER_ENABLED', () => {
+  it('δέχεται env χωρίς POLLER_ENABLED — η ρύθμιση έχει default και δεν είναι υποχρεωτική', () => {
     const env = validEnv();
     delete env.POLLER_ENABLED;
 
-    expect(validateEnv(env).POLLER_ENABLED).toBe(true);
+    expect(() => validateEnv(env)).not.toThrow();
   });
 
-  it('επιτρέπει να απενεργοποιηθεί ο poller ρητά', () => {
+  it('δεν σκάει πια για POLLER_ENABLED που δεν είναι true/false — περνά αυτούσιο', () => {
     const env = validEnv();
-    env.POLLER_ENABLED = 'false';
+    env.POLLER_ENABLED = 'ναι';
 
-    expect(validateEnv(env).POLLER_ENABLED).toBe(false);
+    const config = validateEnv(env);
+
+    expect(config.POLLER_ENABLED).toBe('ναι');
   });
 
   it('σκάει όταν λείπει υποχρεωτική μεταβλητή χωρίς default (π.χ. ZOHO_CLIENT_ID)', () => {
@@ -178,11 +262,27 @@ describe('validateEnv', () => {
     expect(() => validateEnv(env)).toThrow(/ZOHO_CLIENT_ID/);
   });
 
-  it('σκάει όταν λείπει το ZOHO_MAIL_SKIPPED_FOLDER_ID', () => {
+  /**
+   * D18: οι **λειτουργικές** ρυθμίσεις δεν απαιτούνται πια στο boot. Μέχρι το
+   * T28 το `validateEnv` τις απαιτούσε, οπότε ένα deployment χωρίς folder id
+   * δεν σηκωνόταν καθόλου — δηλαδή δεν σηκωνόταν ούτε το API που θα το
+   * όριζε. Η έλλειψη φαίνεται τώρα στο `/health/ready` και κρατά τον poller
+   * και τον worker σε παύση, χωρίς να ρίχνει τη διεργασία.
+   */
+  it('δεν σκάει όταν λείπει λειτουργική ρύθμιση — η εφαρμογή σηκώνεται αρύθμιστη', () => {
     const env = validEnv();
     delete env.ZOHO_MAIL_SKIPPED_FOLDER_ID;
+    delete env.ZOHO_MAIL_ACCOUNT_ID;
+    delete env.OPENROUTER_MODEL;
 
-    expect(() => validateEnv(env)).toThrow(/ZOHO_MAIL_SKIPPED_FOLDER_ID/);
+    expect(() => validateEnv(env)).not.toThrow();
+  });
+
+  it('εξακολουθεί να σκάει για **bootstrap** μεταβλητή που λείπει', () => {
+    const env = validEnv();
+    delete env.MONGO_URI;
+
+    expect(() => validateEnv(env)).toThrow(/MONGO_URI/);
   });
 
   it('σκάει όταν το TOKEN_ENCRYPTION_KEY δεν είναι hex 64 χαρακτήρων', () => {
@@ -199,27 +299,38 @@ describe('validateEnv', () => {
     expect(() => validateEnv(env)).toThrow(/TOKEN_ENCRYPTION_KEY/);
   });
 
-  it('σκάει όταν το LLM confidence threshold είναι εκτός 0–1', () => {
+  it('δεν σκάει πια όταν το LLM confidence threshold είναι εκτός 0–1 — περνά αυτούσιο', () => {
     const env = validEnv();
     env.LLM_SUPPORT_CONFIDENCE_THRESHOLD = '1.5';
 
-    expect(() => validateEnv(env)).toThrow(/LLM_SUPPORT_CONFIDENCE_THRESHOLD/);
+    const config = validateEnv(env);
+
+    expect(config.LLM_SUPPORT_CONFIDENCE_THRESHOLD).toBe('1.5');
   });
 
-  it('σκάει όταν το LLM confidence threshold είναι αρνητικό', () => {
+  it('δεν σκάει πια όταν το LLM confidence threshold είναι αρνητικό — περνά αυτούσιο', () => {
     const env = validEnv();
     env.LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD = '-0.1';
 
-    expect(() => validateEnv(env)).toThrow(
-      /LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD/,
-    );
+    const config = validateEnv(env);
+
+    expect(config.LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD).toBe('-0.1');
   });
 
-  it('σκάει όταν ένα boolean flag έχει τιμή διαφορετική από true/false', () => {
+  /**
+   * D18/T34: άκυρη τιμή λειτουργικής μεταβλητής δεν είναι πια λόγος να σκάσει
+   * το boot — το `validateEnv` προωθεί την τιμή αυτούσια και είναι ο
+   * `SettingsService` που κάνει warn + πέφτει στο default
+   * (`settings.service.spec.ts`). Η κάλυψη του crash μετακινείται εκεί, δεν
+   * χάνεται.
+   */
+  it('δεν σκάει πια όταν ένα boolean flag λειτουργικής ρύθμισης έχει άκυρη τιμή — περνά αυτούσιο', () => {
     const env = validEnv();
     env.SHADOW_MODE = 'yes';
 
-    expect(() => validateEnv(env)).toThrow(/SHADOW_MODE/);
+    const config = validateEnv(env);
+
+    expect(config.SHADOW_MODE).toBe('yes');
   });
 
   it('σκάει όταν ένα *_BASE_URL δεν είναι έγκυρο URL', () => {
@@ -243,12 +354,16 @@ describe('validateEnv', () => {
     expect(() => validateEnv(env)).toThrow(/PORT/);
   });
 
+  /**
+   * Μόνο bootstrap λάθη εδώ (T34): οι λειτουργικές δεν επικυρώνονται πια από
+   * το `validateEnv`, οπότε δεν μπορούν να εμφανιστούν σε αυτό το μήνυμα.
+   */
   it('το μήνυμα σφάλματος απαριθμεί πολλαπλά ταυτόχρονα λάθη, όχι μόνο το πρώτο', () => {
     const env = validEnv();
     delete env.ZOHO_CLIENT_ID;
     delete env.OPENROUTER_API_KEY;
     env.TOKEN_ENCRYPTION_KEY = 'too-short';
-    env.LLM_SUPPORT_CONFIDENCE_THRESHOLD = '2';
+    env.LOG_LEVEL = 'verbose';
 
     let message = '';
     try {
@@ -261,6 +376,6 @@ describe('validateEnv', () => {
     expect(message).toMatch(/ZOHO_CLIENT_ID/);
     expect(message).toMatch(/OPENROUTER_API_KEY/);
     expect(message).toMatch(/TOKEN_ENCRYPTION_KEY/);
-    expect(message).toMatch(/LLM_SUPPORT_CONFIDENCE_THRESHOLD/);
+    expect(message).toMatch(/LOG_LEVEL/);
   });
 });

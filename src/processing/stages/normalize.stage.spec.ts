@@ -1,24 +1,34 @@
 import { Logger } from '@nestjs/common';
 
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { PipelineContext } from '../pipeline.types';
 import { NormalizeStage } from './normalize.stage';
 
-function context(): PipelineContext {
+/**
+ * Οι ρυθμίσεις ταξιδεύουν πλέον **μέσα** στο context (D17, T30) — το
+ * `maxContentChars` έρχεται από `ctx.settings`, όχι από τρίτη παράμετρο.
+ */
+function settings(maxContentChars = 6000): SettingsSnapshot {
+  return { maxContentChars } as unknown as SettingsSnapshot;
+}
+
+function context(maxContentChars = 6000): PipelineContext {
   return {
     zohoMessageId: 'msg-1',
     summary: {
       messageId: 'msg-1',
-      threadId: 'thr-1',
       folderId: 'inbox',
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν μπαίνω στο cPanel',
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
+    threadId: 'thr-1',
+    settings: settings(maxContentChars),
   };
 }
 
-function createStage(maxContentChars = 6000): NormalizeStage {
-  return new NormalizeStage({ maxContentChars });
+function createStage(): NormalizeStage {
+  return new NormalizeStage();
 }
 
 beforeEach(() => {
@@ -43,8 +53,8 @@ describe('NormalizeStage', () => {
   });
 
   it('κόβει στο όριο του MAX_CONTENT_CHARS', () => {
-    const stage = createStage(10);
-    const ctx = context();
+    const stage = createStage();
+    const ctx = context(10);
 
     stage.execute(ctx, 'α'.repeat(50));
 
@@ -106,5 +116,14 @@ describe('NormalizeStage', () => {
     stage.execute(context(), 'Γεια σας, θέλω βοήθεια.');
 
     expect(log).toHaveBeenCalled();
+  });
+
+  it('διαβάζει το maxContentChars μόνο από ctx.settings (D17, T30)', () => {
+    const stage = createStage();
+    const ctx = context(4);
+
+    stage.execute(ctx, 'ολόκληρη η πρόταση');
+
+    expect(ctx.bodyText).toHaveLength(4);
   });
 });

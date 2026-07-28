@@ -5,6 +5,8 @@ import { Logger } from '@nestjs/common';
 import nock from 'nock';
 
 import { AppConfigService } from '../../config/app-config.service';
+import { SettingsService } from '../../config/settings.service';
+import type { SettingsSnapshot } from '../../config/settings.types';
 import { ZohoApiError } from '../../common/errors/domain-errors';
 import {
   ZohoHttpClient,
@@ -75,12 +77,18 @@ function createHarness(): Harness {
       } as ConstructorParameters<typeof ZohoHttpClient>[1]),
   } as unknown as ZohoHttpClientFactory;
 
+  // D17: το base url μένει bootstrap (region)· το orgId είναι λειτουργική
+  // ρύθμιση και διαβάζεται ανά κλήση.
   const config = {
     zohoDeskBaseUrl: DESK_HOST,
-    zohoDeskOrgId: ORG_ID,
   } as unknown as AppConfigService;
 
-  const client = new ZohoDeskClient(factory, config);
+  const settings = {
+    snapshot: () =>
+      Promise.resolve({ zohoDeskOrgId: ORG_ID } as unknown as SettingsSnapshot),
+  } as unknown as SettingsService;
+
+  const client = new ZohoDeskClient(factory, config, settings);
 
   return { client, auth, delays };
 }
@@ -340,6 +348,92 @@ describe('ZohoDeskClient — addComment', () => {
       client.addComment('1320663000009876543', 'Το θέμα έχει επιλυθεί.'),
     ).resolves.toBeUndefined();
     expect(capturedBody?.content).toBe('Το θέμα έχει επιλυθεί.');
+  });
+});
+
+/**
+ * Discovery για τη φόρμα ρυθμίσεων (T31): τα IDs επιλέγονται από λίστα αντί
+ * να ανακαλύπτονται με script. Τα ονόματα των πεδίων είναι αυτά που είδε
+ * ζωντανά το `scripts/zoho-discover.mjs` — `companyName`, όχι `name`.
+ */
+describe('ZohoDeskClient — listOrganizations', () => {
+  it('χαρτογραφεί id/companyName σε { id, name }', async () => {
+    nock(DESK_HOST)
+      .get('/api/v1/organizations')
+      .reply(200, {
+        data: [
+          { id: 660405058, companyName: 'Pointer', portalName: 'pointergr' },
+          {
+            id: '919565358',
+            portalName: 'pointergr1774953979901',
+          },
+        ],
+      });
+
+    const { client } = createHarness();
+
+    await expect(client.listOrganizations()).resolves.toEqual([
+      { id: '660405058', name: 'Pointer' },
+      { id: '919565358', name: 'pointergr1774953979901' },
+    ]);
+  });
+
+  it('πετά ZohoApiError σε αποτυχία — ποτέ κενή λίστα', async () => {
+    nock(DESK_HOST).get('/api/v1/organizations').times(5).reply(500);
+
+    const { client } = createHarness();
+
+    await expect(client.listOrganizations()).rejects.toBeInstanceOf(
+      ZohoApiError,
+    );
+  });
+});
+
+describe('ZohoDeskClient — listDepartments', () => {
+  /**
+   * Το δεύτερο τμήμα έχει **αριθμητικό** id και χωρίς `isDefault` — και τα δύο
+   * τα κανονικοποιεί ο client.
+   *
+   * Το id είναι σκόπιμα μικρό: τα πραγματικά ids του Desk (`1320663…044`)
+   * ξεπερνούν το `Number.MAX_SAFE_INTEGER`, οπότε ως JSON **αριθμοί** θα είχαν
+   * ήδη χαλάσει μέσα στο `JSON.parse` — γι' αυτό το Zoho τα στέλνει ως strings.
+   * Ένα fixture με τέτοιο αριθμό θα έλεγχε μια περίπτωση που δεν υπάρχει.
+   */
+  const DEPARTMENTS = {
+    data: [
+      { id: '1320663000000006907', name: 'Support', isDefault: true },
+      { id: 1320663, name: 'Sales' },
+    ],
+  };
+
+  it('ζητά μόνο τα ενεργά departments του αποθηκευμένου org', async () => {
+    nock(DESK_HOST, { reqheaders: { orgId: ORG_ID } })
+      .get('/api/v1/departments')
+      .query({ isEnabled: 'true' })
+      .reply(200, DEPARTMENTS);
+
+    const { client } = createHarness();
+
+    await expect(client.listDepartments()).resolves.toEqual([
+      { id: '1320663000000006907', name: 'Support', isDefault: true },
+      { id: '1320663', name: 'Sales', isDefault: false },
+    ]);
+  });
+
+  /**
+   * Ο χρήστης αλλάζει org στη φόρμα και βλέπει αμέσως τα departments του —
+   * πριν σωθεί οτιδήποτε. Το ίδιο μονοπάτι επικυρώνει το «ανήκει το τμήμα στο
+   * org;» πάνω στις **υποψήφιες** τιμές.
+   */
+  it('στέλνει το orgId της παραμέτρου, όχι της αποθηκευμένης ρύθμισης', async () => {
+    nock(DESK_HOST, { reqheaders: { orgId: '919565358' } })
+      .get('/api/v1/departments')
+      .query({ isEnabled: 'true' })
+      .reply(200, DEPARTMENTS);
+
+    const { client } = createHarness();
+
+    await expect(client.listDepartments('919565358')).resolves.toHaveLength(2);
   });
 });
 

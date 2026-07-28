@@ -62,7 +62,7 @@ curl -s "$BASE_URL/health" | jq '.error'
 ```
 
 Πιθανά κλειδιά: `mongodb`, `redis` (στο `/health`), και επιπλέον
-`triage_worker` (μόνο στο `/health/ready`).
+`triage_worker` και `settings` (μόνο στο `/health/ready`).
 
 Η διάκριση είναι σκόπιμη: το `/health` είναι **liveness** (μη κάνεις restart
 loop σε στιγμιαίο shutdown), το `/health/ready` είναι **readiness** (βγάλε το
@@ -112,6 +112,28 @@ metric triage_queue_depth              # ανεβαίνει χωρίς να πέ
 ```bash
 metric 'triage_failures_total'
 ```
+
+**`settings` down** (μόνο στο `/health/ready`) — κατάσταση `UNCONFIGURED`
+(D18): λείπει υποχρεωτική λειτουργική ρύθμιση, ή ένα folder id / το μοντέλο
+δεν επαληθεύεται. Η διεργασία είναι **ζωντανή** και το `/health` απαντά `200`
+— σκόπιμα, γιατί από αυτή τη διεργασία περνά η διόρθωση.
+
+```bash
+curl -s "$BASE_URL/health/ready" | jq '.error.settings.problems'
+metric triage_settings_ready            # 0 = UNCONFIGURED, 1 = εντάξει
+metric triage_settings_problems         # ανά code
+```
+
+| `code` | Τι σημαίνει | Ενέργεια |
+|---|---|---|
+| `MISSING_SETTING` | Η ρύθμιση δεν έχει τιμή ούτε στη βάση ούτε στο `.env`. | Όρισέ την (API ρυθμίσεων ή `.env` + restart). |
+| `FOLDER_NOT_FOUND` | Το folder id δεν υπάρχει στον λογαριασμό, ή το Zoho δεν απάντησε. | `pnpm zoho:discover --folder <όνομα>` (D15). |
+| `MODEL_UNSUPPORTED` | Το μοντέλο δεν δηλώνει `structured_outputs`, ή το OpenRouter δεν απάντησε. | Σενάριο 9 (αλλαγή μοντέλου). |
+
+Όσο κρατά: ο poller **δεν σαρώνει** (μία γραμμή `warn` ανά μετάβαση, όχι ανά
+κύκλο) και ο worker **αναβάλλει** τα jobs με καθυστέρηση 30'' αντί να τα
+αποτύχει — καμία προσπάθεια δεν καταναλώνεται, τίποτα δεν χάνεται. Το gate
+αίρεται **μόνο του** μέσα σε 30'' από τη διόρθωση, χωρίς restart.
 
 ---
 
@@ -323,11 +345,14 @@ curl -s https://openrouter.ai/api/v1/models \
 
 Αν το `structured_outputs` **δεν** είναι στη λίστα → αυτό είναι.
 
-> Πώς έφτασε ποτέ σε αυτή την κατάσταση, αφού υπάρχει boot check; Δύο τρόποι:
-> (α) το `OPENROUTER_VERIFY_MODEL_ON_BOOT` είναι `false`, (β) ο boot check
-> έτρεξε αλλά η κλήση προς το `/models` απέτυχε δικτυακά — τότε **προειδοποιεί
-> και συνεχίζει**, σκόπιμα, ώστε μια στιγμιαία διακοπή να μη μπλοκάρει deploy.
-> Ψάξε στα logs του boot τη γραμμή «Ο έλεγχος μοντέλου στο boot απέτυχε».
+> Πώς έφτασε ποτέ σε αυτή την κατάσταση, αφού υπάρχει έλεγχος μοντέλου;
+> Ο έλεγχος τρέχει από το D18 στο **readiness**, όχι στο boot: αν αποτύχει, το
+> `/health/ready` γυρίζει `503` και ο worker αναβάλλει τα jobs — δεν τα
+> επεξεργάζεται με λάθος μοντέλο. Άρα οι τρόποι είναι δύο: (α) το
+> `OPENROUTER_VERIFY_MODEL_ON_BOOT` είναι `false`, (β) το μοντέλο άλλαξε
+> συμπεριφορά χωρίς να αλλάξει η δήλωσή του στο `/models`.
+> Πρώτη κίνηση: `curl -s localhost:3000/health/ready | jq .` — αν φταίει το
+> μοντέλο, θα δεις `MODEL_UNSUPPORTED` με το slug μέσα.
 
 ### Ενέργεια
 
@@ -735,24 +760,27 @@ openai/gpt-oss-20b:free
 ```
 
 > Ιστορικό: το αρχικό `inclusionai/ling-3.0-flash:free` **δεν** υποστηρίζει
-> `structured_outputs` και η εφαρμογή δεν σηκωνόταν καθόλου — ο boot check την
-> έριχνε, σωστά.
+> `structured_outputs` και η εφαρμογή δεν σηκωνόταν καθόλου — ο τότε boot check
+> την έριχνε. Από το D18 ο ίδιος έλεγχος δεν ρίχνει τη διεργασία: την κρατά σε
+> κατάσταση `UNCONFIGURED`, με το `/health/ready` να λέει ποιο είναι το
+> πρόβλημα και την ουρά να μη χάνει τίποτα.
 
-### Ο boot check
+### Ο έλεγχος μοντέλου (readiness, όχι boot)
 
-Με `OPENROUTER_VERIFY_MODEL_ON_BOOT=true` (default), στο boot γίνεται
-`GET /api/v1/models` και ελέγχεται ότι το slug υπάρχει **και** δηλώνει
-`structured_outputs`:
+Με `OPENROUTER_VERIFY_MODEL_ON_BOOT=true` (default), σε κάθε έλεγχο readiness
+(με cache 30'') γίνεται `GET /api/v1/models` και ελέγχεται ότι το slug υπάρχει
+**και** δηλώνει `structured_outputs`:
 
 | Αποτέλεσμα | Συμπεριφορά |
 |---|---|
-| Το slug δεν βρέθηκε στη λίστα | **Crash** — «δεν βρέθηκε στη λίστα μοντέλων» |
-| Βρέθηκε, χωρίς `structured_outputs` | **Crash** — «δεν υποστηρίζει structured_outputs» |
-| Βρέθηκε, με `structured_outputs` | Log: «επιβεβαιώθηκε ότι υποστηρίζει structured outputs» |
-| Η κλήση `/models` απέτυχε δικτυακά | **Warning και συνέχεια** — μια στιγμιαία διακοπή δεν μπλοκάρει deploy. Το circuit breaker καλύπτει το runtime. |
+| Το slug δεν βρέθηκε στη λίστα | `503` — `MODEL_UNSUPPORTED`, «δεν βρέθηκε στη λίστα μοντέλων» |
+| Βρέθηκε, χωρίς `structured_outputs` | `503` — `MODEL_UNSUPPORTED`, «δεν υποστηρίζει structured_outputs» |
+| Βρέθηκε, με `structured_outputs` | `/health/ready` → `200`, indicator `settings: up` |
+| Η κλήση `/models` απέτυχε δικτυακά | `503` — ο έλεγχος δεν ολοκληρώθηκε, άρα δεν θεωρούμαστε ρυθμισμένοι. Ξαναδοκιμάζεται στον επόμενο έλεγχο. |
 
-Η τελευταία γραμμή είναι σημαντική: αν δεις warning αντί για επιβεβαίωση,
-**δεν έχεις εγγύηση** — ξανατρέξε τον έλεγχο με το `curl` παραπάνω.
+Όσο το αποτέλεσμα είναι `503`, ο poller δεν σαρώνει και ο worker αναβάλλει τα
+jobs (δεν τα αποτυγχάνει): **τίποτα δεν πάει στα σκουπίδια** και το gate
+αίρεται μόνο του μόλις διορθωθεί η ρύθμιση — χωρίς restart.
 
 ### Η αλλαγή
 

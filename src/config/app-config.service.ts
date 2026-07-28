@@ -3,8 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { EnvConfig } from './env.schema';
 
 /**
- * Typed πρόσβαση στο validated env. ΚΑΜΙΑ πρόσβαση σε `process.env`
- * πουθενά αλλού στο codebase — μόνο μέσω αυτού του service.
+ * Typed πρόσβαση στις **bootstrap** μεταβλητές περιβάλλοντος (D17): runtime,
+ * υποδομή, κρυπτογραφία, secrets, region, transport και `QUEUE_CONCURRENCY`.
+ * Ό,τι χρειάζεται για να σηκωθεί η εφαρμογή, και τίποτα άλλο.
+ *
+ * Οι **λειτουργικές** ρυθμίσεις —μοντέλο, κατώφλια, folder ids, blocked
+ * domains— δεν ζουν εδώ: τις σερβίρει ο `SettingsService` με την αλυσίδα
+ * Mongo → env → default. Το κριτήριο του διαχωρισμού είναι «αν η τιμή
+ * χρειάζεται για να σηκωθεί η εφαρμογή», όχι αν είναι ευαίσθητη.
  */
 @Injectable()
 export class AppConfigService {
@@ -87,40 +93,6 @@ export class AppConfigService {
     return this.get('ZOHO_DESK_REFRESH_TOKEN');
   }
 
-  // ── Zoho Mail — IDs ────────────────────────────────────────
-  get zohoMailAccountId(): string {
-    return this.get('ZOHO_MAIL_ACCOUNT_ID');
-  }
-
-  get zohoMailInboxFolderId(): string {
-    return this.get('ZOHO_MAIL_INBOX_FOLDER_ID');
-  }
-
-  get zohoMailReviewFolderId(): string {
-    return this.get('ZOHO_MAIL_REVIEW_FOLDER_ID');
-  }
-
-  get zohoVerifyFoldersOnBoot(): boolean {
-    return this.get('ZOHO_VERIFY_FOLDERS_ON_BOOT');
-  }
-
-  get zohoMailTicketedFolderId(): string {
-    return this.get('ZOHO_MAIL_TICKETED_FOLDER_ID');
-  }
-
-  get zohoMailSkippedFolderId(): string {
-    return this.get('ZOHO_MAIL_SKIPPED_FOLDER_ID');
-  }
-
-  // ── Zoho Desk — IDs ────────────────────────────────────────
-  get zohoDeskOrgId(): string {
-    return this.get('ZOHO_DESK_ORG_ID');
-  }
-
-  get zohoDeskDefaultDepartmentId(): string {
-    return this.get('ZOHO_DESK_DEFAULT_DEPARTMENT_ID');
-  }
-
   // ── Token encryption ───────────────────────────────────────
   get tokenEncryptionKey(): string {
     return this.get('TOKEN_ENCRYPTION_KEY');
@@ -135,18 +107,6 @@ export class AppConfigService {
     return this.get('OPENROUTER_BASE_URL');
   }
 
-  get openRouterModel(): string {
-    return this.get('OPENROUTER_MODEL');
-  }
-
-  get openRouterAppUrl(): string | undefined {
-    return this.get('OPENROUTER_APP_URL');
-  }
-
-  get openRouterAppTitle(): string {
-    return this.get('OPENROUTER_APP_TITLE');
-  }
-
   get openRouterTimeoutMs(): number {
     return this.get('OPENROUTER_TIMEOUT_MS');
   }
@@ -155,87 +115,15 @@ export class AppConfigService {
     return this.get('OPENROUTER_MAX_RETRIES');
   }
 
-  get openRouterVerifyModelOnBoot(): boolean {
-    return this.get('OPENROUTER_VERIFY_MODEL_ON_BOOT');
-  }
-
-  get openRouterEnablePromptCache(): boolean {
-    return this.get('OPENROUTER_ENABLE_PROMPT_CACHE');
-  }
-
-  // ── Κατώφλια ταξινόμησης ───────────────────────────────────
-  get llmSupportConfidenceThreshold(): number {
-    return this.get('LLM_SUPPORT_CONFIDENCE_THRESHOLD');
-  }
-
-  get llmNotSupportConfidenceThreshold(): number {
-    return this.get('LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD');
-  }
-
-  get llmCircuitBreakerFailures(): number {
-    return this.get('LLM_CIRCUIT_BREAKER_FAILURES');
-  }
-
-  get llmCircuitBreakerCooldownMs(): number {
-    return this.get('LLM_CIRCUIT_BREAKER_COOLDOWN_MS');
-  }
-
-  // ── Pipeline ───────────────────────────────────────────────
-  get shadowMode(): boolean {
-    return this.get('SHADOW_MODE');
-  }
-
-  get pollerEnabled(): boolean {
-    return this.get('POLLER_ENABLED');
-  }
-
-  get pollIntervalSeconds(): number {
-    return this.get('POLL_INTERVAL_SECONDS');
-  }
-
-  get pollPageSize(): number {
-    return this.get('POLL_PAGE_SIZE');
-  }
-
-  get pollMaxPages(): number {
-    return this.get('POLL_MAX_PAGES');
-  }
-
-  get pollOverlapMinutes(): number {
-    return this.get('POLL_OVERLAP_MINUTES');
-  }
-
-  get claimReaperStaleMinutes(): number {
-    return this.get('CLAIM_REAPER_STALE_MINUTES');
-  }
-
-  get claimReaperMaxAttempts(): number {
-    return this.get('CLAIM_REAPER_MAX_ATTEMPTS');
-  }
-
+  // ── Worker ─────────────────────────────────────────────────
+  // D17: εξαίρεση — ο worker του BullMQ παίρνει το concurrency στην
+  // κατασκευή του, οπότε η αλλαγή του απαιτεί restart.
   get queueConcurrency(): number {
     return this.get('QUEUE_CONCURRENCY');
   }
 
-  get maxContentChars(): number {
-    return this.get('MAX_CONTENT_CHARS');
-  }
-
-  // ── Rule engine ────────────────────────────────────────────
-  get blockedDomains(): string[] {
-    return this.get('BLOCKED_DOMAINS');
-  }
-
-  get dropSenders(): string[] {
-    return this.get('DROP_SENDERS');
-  }
-
-  // ── Admin / metrics ────────────────────────────────────────
+  // ── Admin (secret) ─────────────────────────────────────────
   get adminBearerToken(): string {
     return this.get('ADMIN_BEARER_TOKEN');
-  }
-
-  get metricsRequireAuth(): boolean {
-    return this.get('METRICS_REQUIRE_AUTH');
   }
 }
