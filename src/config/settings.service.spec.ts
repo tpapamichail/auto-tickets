@@ -198,6 +198,43 @@ describe('SettingsService', () => {
     });
 
     /**
+     * T37: η λίστα τμημάτων φτάνει από το env ως JSON. Άκυρο JSON δεν ρίχνει
+     * την εφαρμογή — η ρύθμιση αγνοείται με warn και ισχύει η κενή λίστα,
+     * δηλαδή «όπως πριν»: κάθε ticket στο προεπιλεγμένο τμήμα.
+     */
+    it('διαβάζει τη λίστα τμημάτων από το env, και αγνοεί με warn το άκυρο JSON', async () => {
+      process.env.ZOHO_DESK_DEPARTMENTS = JSON.stringify([
+        {
+          key: 'sales',
+          label: 'Πωλήσεις',
+          description: 'Τιμές και νέες παραγγελίες.',
+          zohoDepartmentId: 'DEP-1',
+        },
+      ]);
+
+      const fromEnv = await service.snapshot();
+
+      expect(fromEnv.zohoDeskDepartments).toEqual([
+        {
+          key: 'sales',
+          label: 'Πωλήσεις',
+          description: 'Τιμές και νέες παραγγελίες.',
+          zohoDepartmentId: 'DEP-1',
+        },
+      ]);
+      expect(fromEnv.resolvedFrom.zohoDeskDepartments).toBe('env');
+
+      process.env.ZOHO_DESK_DEPARTMENTS = '{όχι JSON';
+      const broken = await build().snapshot();
+
+      expect(broken.zohoDeskDepartments).toEqual([]);
+      expect(broken.resolvedFrom.zohoDeskDepartments).toBe('default');
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('ZOHO_DESK_DEPARTMENTS'),
+      );
+    });
+
+    /**
      * T34: η κάλυψη του crash που είχε το `validateEnv` για `SHADOW_MODE=yes`
      * μετακινείται εδώ (D18) — το `env.schema.spec.ts` πλέον ελέγχει μόνο ότι
      * η τιμή περνά αυτούσια. Η σωστή, τελική συμπεριφορά — warn + default,

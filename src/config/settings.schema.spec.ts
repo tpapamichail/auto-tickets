@@ -9,6 +9,7 @@ import {
   readSettingsFromEnv,
   settingsSchema,
 } from './settings.schema';
+import type { DepartmentMapping } from './settings.schema';
 
 /** Πλήρες, έγκυρο σετ λειτουργικών ρυθμίσεων — η βάση κάθε test. */
 function validSettings(): Record<string, unknown> {
@@ -168,6 +169,136 @@ describe('settingsSchema', () => {
   });
 });
 
+/**
+ * T37: η δυναμική λίστα τμημάτων. Είναι δεδομένα, όχι κώδικας — αλλάζει χωρίς
+ * deploy — αλλά ταξιδεύει προς το μοντέλο (T38) και προς το Zoho (T39), οπότε
+ * το σχήμα της είναι το μόνο σημείο που μπορεί να την κρατήσει συνεπή.
+ */
+describe('zohoDeskDepartments — αντιστοίχιση τμημάτων', () => {
+  const SALES = {
+    key: 'sales',
+    label: 'Πωλήσεις',
+    description: 'Ερωτήσεις για τιμές, πακέτα και νέες παραγγελίες.',
+    zohoDepartmentId: 'DEP-1',
+  };
+  const TECH = {
+    key: 'tech',
+    label: 'Τεχνικό',
+    description: 'Βλάβες, downtime, DNS και ό,τι απαιτεί τεχνική παρέμβαση.',
+    zohoDepartmentId: 'DEP-2',
+  };
+
+  const withDepartments = (departments: unknown) => ({
+    ...validSettings(),
+    zohoDeskDepartments: departments,
+  });
+
+  const messages = (departments: unknown): string[] =>
+    messagesFor(withDepartments(departments), 'zohoDeskDepartments');
+
+  it('δέχεται λίστα δύο τμημάτων αυτούσια', () => {
+    const result = settingsSchema.parse(withDepartments([SALES, TECH]));
+
+    // Η ανάθεση είναι και έλεγχος τύπου: το `DepartmentMapping` που
+    // καταναλώνουν τα T38/T39 δεν επιτρέπεται να αποκλίνει από το schema.
+    const departments: DepartmentMapping[] = result.zohoDeskDepartments;
+
+    expect(departments).toEqual([SALES, TECH]);
+  });
+
+  it('η απουσία του κλειδιού δίνει κενή λίστα, όχι undefined', () => {
+    const result = settingsSchema.parse(validSettings());
+
+    expect(result.zohoDeskDepartments).toEqual([]);
+    expect(SETTINGS_DEFAULTS.zohoDeskDepartments).toEqual([]);
+  });
+
+  it('δέχεται ρητή κενή λίστα — «κανένα τμήμα» είναι έγκυρη επιλογή', () => {
+    expect(
+      settingsSchema.parse(withDepartments([])).zohoDeskDepartments,
+    ).toEqual([]);
+  });
+
+  it('απορρίπτει διπλό key με ελληνικό μήνυμα', () => {
+    expect(messages([SALES, { ...TECH, key: 'sales' }])).toEqual([
+      'τα key των τμημάτων πρέπει να είναι μοναδικά',
+    ]);
+  });
+
+  it('δέχεται δύο τμήματα που δείχνουν στο ίδιο Zoho department', () => {
+    const result = settingsSchema.parse(
+      withDepartments([SALES, { ...TECH, zohoDepartmentId: 'DEP-1' }]),
+    );
+
+    expect(result.zohoDeskDepartments).toHaveLength(2);
+  });
+
+  it('απορρίπτει κενή περιγραφή — χωρίς αυτήν το LLM δεν έχει βάση να επιλέξει', () => {
+    expect(messages([{ ...SALES, description: '' }])).toEqual([
+      'η περιγραφή του τμήματος είναι υποχρεωτική',
+    ]);
+    expect(
+      messages([{ key: 'sales', label: 'Πωλήσεις', zohoDepartmentId: 'D' }]),
+    ).toEqual(['η περιγραφή του τμήματος είναι υποχρεωτική']);
+  });
+
+  it.each([
+    ['κεφαλαία', 'Sales'],
+    ['κενά', 'sales team'],
+    ['αρχικό ψηφίο', '2sales'],
+    ['ελληνικά', 'πωλήσεις'],
+    ['κενό', ''],
+  ])('απορρίπτει άκυρη μορφή key (%s)', (_case, key) => {
+    expect(messages([{ ...SALES, key }])).toEqual([
+      'το key πρέπει να ξεκινά με πεζό λατινικό γράμμα και να περιέχει μόνο πεζά, ψηφία, - ή _',
+    ]);
+  });
+
+  it('απορρίπτει key πάνω από 32 χαρακτήρες', () => {
+    expect(messages([{ ...SALES, key: 'a'.repeat(33) }])).toEqual([
+      'το key δεν μπορεί να ξεπερνά τους 32 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει κενό label και label πάνω από 60 χαρακτήρες', () => {
+    expect(messages([{ ...SALES, label: '' }])).toEqual([
+      'το όνομα του τμήματος είναι υποχρεωτικό',
+    ]);
+    expect(messages([{ ...SALES, label: 'α'.repeat(61) }])).toEqual([
+      'το όνομα του τμήματος δεν μπορεί να ξεπερνά τους 60 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει περιγραφή πάνω από 200 χαρακτήρες', () => {
+    expect(messages([{ ...SALES, description: 'α'.repeat(201) }])).toEqual([
+      'η περιγραφή του τμήματος δεν μπορεί να ξεπερνά τους 200 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει κενό zohoDepartmentId', () => {
+    expect(messages([{ ...SALES, zohoDepartmentId: '' }])).toEqual([
+      'το id του τμήματος στο Zoho Desk είναι υποχρεωτικό',
+    ]);
+  });
+
+  it('απορρίπτει πάνω από 20 τμήματα', () => {
+    const many = Array.from({ length: 21 }, (_value, index) => ({
+      ...SALES,
+      key: `dept-${index}`,
+    }));
+
+    expect(messages(many)).toEqual([
+      'δεν μπορούν να οριστούν πάνω από 20 τμήματα',
+    ]);
+  });
+
+  it('απορρίπτει ό,τι δεν είναι λίστα', () => {
+    expect(messages('sales,tech')).toEqual([
+      'πρέπει να είναι λίστα από τμήματα',
+    ]);
+  });
+});
+
 describe('SETTINGS_DEFINITION — παράγωγα', () => {
   it('καλύπτει τις λειτουργικές ρυθμίσεις του D17', () => {
     expect(SETTING_KEYS).toEqual(
@@ -258,6 +389,20 @@ describe('SETTINGS_DEFINITION — παράγωγα', () => {
     expect(SETTINGS_DEFAULTS.openRouterAppTitle).toBe('zoho-triage');
     expect(SETTINGS_DEFAULTS.blockedDomains).toEqual([]);
   });
+
+  /**
+   * Χαμηλότερο από το 0.75 του support: η λάθος διαλογή τμήματος είναι
+   * ενοχλητική αλλά διορθώνεται με ένα κλικ — το χαμένο ticket όχι.
+   */
+  it('το κατώφλι τμήματος έχει default 0.7 και εύρος 0–1', () => {
+    expect(SETTINGS_DEFAULTS.llmDepartmentConfidenceThreshold).toBe(0.7);
+    expect(
+      messagesFor(
+        { ...validSettings(), llmDepartmentConfidenceThreshold: 1.5 },
+        'llmDepartmentConfidenceThreshold',
+      ),
+    ).toEqual(['πρέπει να είναι μεταξύ 0 και 1']);
+  });
 });
 
 describe('SETTINGS_FORM_SCHEMA', () => {
@@ -300,7 +445,15 @@ describe('SETTINGS_FORM_SCHEMA', () => {
     expect(controlOf('openRouterModel')?.type).toBe('model-select');
     expect(controlOf('blockedDomains')?.type).toBe('string-list');
     expect(controlOf('dropSenders')?.type).toBe('string-list');
+    expect(controlOf('zohoDeskDepartments')?.type).toBe(
+      'department-mapping-list',
+    );
     expect(controlOf('shadowMode')?.type).toBe('boolean');
+    expect(controlOf('llmDepartmentConfidenceThreshold')).toMatchObject({
+      type: 'number',
+      min: 0,
+      max: 1,
+    });
     expect(controlOf('openRouterAppTitle')?.type).toBe('text');
     expect(controlOf('pollPageSize')).toMatchObject({ type: 'number', min: 1 });
     expect(controlOf('llmSupportConfidenceThreshold')).toMatchObject({
@@ -365,6 +518,44 @@ describe('readSettingsFromEnv', () => {
         setting: 'shadowMode',
         env: 'SHADOW_MODE',
         message: 'πρέπει να είναι true ή false',
+      },
+    ]);
+  });
+
+  /**
+   * Η λίστα τμημάτων προορίζεται για τη Mongo· το env fallback υπάρχει για
+   * ομοιομορφία με το D17, όχι επειδή περιμένουμε να το χρησιμοποιήσει κανείς.
+   */
+  it('διαβάζει τη λίστα τμημάτων από το env ως JSON', () => {
+    const departments = [
+      {
+        key: 'sales',
+        label: 'Πωλήσεις',
+        description: 'Τιμές και νέες παραγγελίες.',
+        zohoDepartmentId: 'DEP-1',
+      },
+    ];
+
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_DESK_DEPARTMENTS: JSON.stringify(departments),
+    });
+
+    expect(issues).toEqual([]);
+    expect(values.zohoDeskDepartments).toEqual(departments);
+  });
+
+  it('άκυρο JSON στη λίστα τμημάτων γίνεται issue, όχι exception', () => {
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_DESK_DEPARTMENTS: '{όχι JSON',
+      POLL_MAX_PAGES: '7',
+    });
+
+    expect(values).toEqual({ pollMaxPages: 7 });
+    expect(issues).toEqual([
+      {
+        setting: 'zohoDeskDepartments',
+        env: 'ZOHO_DESK_DEPARTMENTS',
+        message: 'πρέπει να είναι λίστα από τμήματα',
       },
     ]);
   });

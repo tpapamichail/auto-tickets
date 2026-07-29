@@ -58,6 +58,17 @@ interface HistoryBody {
   }[];
 }
 
+/**
+ * Η λίστα τμημάτων του `.env` (T37) — αποδεικνύει ότι το env fallback του D17
+ * δουλεύει και για λίστα **αντικειμένων**, όχι μόνο για scalars και strings.
+ */
+const ENV_DEPARTMENT = {
+  key: 'legacy',
+  label: 'Παλιό τμήμα',
+  description: 'Ήρθε από το .env και υπερισχύεται από ό,τι γραφτεί στη βάση.',
+  zohoDepartmentId: 'DEP-1',
+};
+
 /** Οι υποχρεωτικές ρυθμίσεις, όπως θα τις έστελνε η φόρμα με ένα PUT. */
 const FULL_CONFIG = {
   zohoMailAccountId: 'ACC-1',
@@ -127,6 +138,7 @@ describe('API ρυθμίσεων (e2e)', () => {
     // Μία ρύθμιση από το `.env`: αποδεικνύει ότι το `resolvedFrom` ξεχωρίζει
     // env από βάση, και ότι η εγγραφή στη βάση την υπερισχύει.
     process.env.MAX_CONTENT_CHARS = '4321';
+    process.env.ZOHO_DESK_DEPARTMENTS = JSON.stringify([ENV_DEPARTMENT]);
 
     mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
 
@@ -500,6 +512,123 @@ describe('API ρυθμίσεων (e2e)', () => {
       }).expect(200);
 
       expect((response.body as SettingsViewBody).version).toBe(before.version);
+    });
+  });
+
+  /**
+   * T37: η δυναμική λίστα τμημάτων, end-to-end. Δύο πράγματα αποδεικνύονται
+   * εδώ και πουθενά αλλού: ότι μια λίστα **αντικειμένων** επιβιώνει ακέραιη
+   * της διαδρομής API → Mongo (`Mixed`) → API, και ότι το ιστορικό γράφει
+   * `from`/`to` ως πραγματικά arrays, όχι ως κείμενο.
+   */
+  describe('αντιστοίχιση τμημάτων (T37)', () => {
+    /** Και τα δύο δείχνουν στο ίδιο Zoho department — επιτρεπτό, όχι λάθος. */
+    const DEPARTMENTS = [
+      {
+        key: 'sales',
+        label: 'Πωλήσεις',
+        description: 'Τιμές, πακέτα και νέες παραγγελίες.',
+        zohoDepartmentId: 'DEP-1',
+      },
+      {
+        key: 'tech',
+        label: 'Τεχνικό',
+        description: 'Βλάβες, downtime και ό,τι απαιτεί τεχνική παρέμβαση.',
+        zohoDepartmentId: 'DEP-1',
+      },
+    ];
+
+    it('πριν γραφτεί τίποτα, η λίστα έρχεται από το env ως πραγματικός πίνακας', async () => {
+      const body = await currentSettings();
+
+      expect(body.resolvedFrom.zohoDeskDepartments).toBe('env');
+      expect(body.values.zohoDeskDepartments).toEqual([ENV_DEPARTMENT]);
+    });
+
+    it('γραμμή που δείχνει σε ανύπαρκτο department → 422 με το key, καμία εγγραφή', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: {
+          zohoDeskDepartments: [
+            ...DEPARTMENTS,
+            {
+              key: 'billing',
+              label: 'Λογιστήριο',
+              description: 'Τιμολόγια και πληρωμές.',
+              zohoDepartmentId: 'DEP-404',
+            },
+          ],
+        },
+        expectedVersion: before.version,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'DEPARTMENT_NOT_IN_ORG',
+        setting: 'zohoDeskDepartments',
+      });
+      expect(body.problems?.[0].detail).toContain('billing');
+
+      const after = await currentSettings();
+      expect(after.version).toBe(before.version);
+      expect(after.resolvedFrom.zohoDeskDepartments).toBe('env');
+    });
+
+    it('PUT γράφει τη λίστα, το GET την επιστρέφει αυτούσια', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoDeskDepartments: DEPARTMENTS },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.version).toBe(before.version + 1);
+      expect(saved.values.zohoDeskDepartments).toEqual(DEPARTMENTS);
+
+      const reread = await currentSettings();
+      expect(reread.values.zohoDeskDepartments).toEqual(DEPARTMENTS);
+      expect(reread.resolvedFrom.zohoDeskDepartments).toBe('db');
+    });
+
+    it('το ιστορικό γράφει τη μεταβολή με from/to ως πραγματικά arrays', async () => {
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const change = history.entries
+        .flatMap((entry) => entry.changes)
+        .find((entry) => entry.key === 'zohoDeskDepartments');
+
+      expect(Array.isArray(change?.from)).toBe(true);
+      expect(Array.isArray(change?.to)).toBe(true);
+      expect(change).toEqual({
+        key: 'zohoDeskDepartments',
+        from: [ENV_DEPARTMENT],
+        to: DEPARTMENTS,
+        fromSource: 'env',
+      });
+    });
+
+    /**
+     * Το `hasOwn` μοτίβο του T34: ρητή κενή λίστα σημαίνει «κανένα τμήμα» και
+     * γράφεται ως τέτοια. Ένας έλεγχος αληθοφάνειας θα την έριχνε σιωπηλά πίσω
+     * στο env — δηλαδή θα αγνοούσε ακριβώς την επιλογή που μόλις έγινε.
+     */
+    it('ρητή κενή λίστα γράφεται και δεν πέφτει πίσω στο env', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoDeskDepartments: [] },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.values.zohoDeskDepartments).toEqual([]);
+      expect(saved.resolvedFrom.zohoDeskDepartments).toBe('db');
+
+      const reread = await currentSettings();
+      expect(reread.values.zohoDeskDepartments).toEqual([]);
+      expect(reread.resolvedFrom.zohoDeskDepartments).toBe('db');
     });
   });
 

@@ -16,7 +16,11 @@ import { SettingsVersionConflictError } from '../common/errors/domain-errors';
 import { ReadinessService } from '../config/readiness.service';
 import type { ReadinessProblem } from '../config/readiness.service';
 import { SETTINGS_FORM_SCHEMA, SETTING_KEYS } from '../config/settings.schema';
-import type { SettingKey, SettingsFormSchema } from '../config/settings.schema';
+import type {
+  DepartmentMapping,
+  SettingKey,
+  SettingsFormSchema,
+} from '../config/settings.schema';
 import { SettingsService } from '../config/settings.service';
 import type { SettingSource, SettingsSnapshot } from '../config/settings.types';
 import { SettingsRepository } from '../persistence/repositories/settings.repository';
@@ -49,6 +53,7 @@ const FOLDER_RELATED_KEYS: readonly SettingKey[] = [
 const DEPARTMENT_RELATED_KEYS: readonly SettingKey[] = [
   'zohoDeskOrgId',
   'zohoDeskDefaultDepartmentId',
+  'zohoDeskDepartments',
 ];
 
 /** Ό,τι επιστρέφουν το `GET` και το `PUT` — ένα σχήμα, μία ανάγνωση στο UI. */
@@ -299,17 +304,28 @@ export class SettingsController {
   }
 
   /**
-   * «Ανήκει το τμήμα στον οργανισμό;» — ο μόνος από τους τρεις ελέγχους που
+   * «Ανήκουν τα τμήματα στον οργανισμό;» — ο μόνος από τους τρεις ελέγχους που
    * ζει **μόνο** εδώ: το readiness δεν τον κάνει, γιατί έχει νόημα τη στιγμή
    * που υπάρχει υποψήφια τιμή και χρήστης να τη διορθώσει (T29).
+   *
+   * Ελέγχονται μαζί το προεπιλεγμένο τμήμα **και κάθε γραμμή** της
+   * αντιστοίχισης (T37), με την **ίδια μία** κλήση `listDepartments`: μία
+   * κλήση ανά γραμμή θα έκανε ένα PUT με 8 τμήματα οκτώ φορές πιο αργό και
+   * οκτώ φορές πιο εύθραυστο, για την ίδια ακριβώς πληροφορία.
+   *
+   * Αναφέρονται **όλα** τα άκυρα, με το `key` τους: ένα σκέτο «το τμήμα δεν
+   * ανήκει στο org» πάνω σε λίστα οκτώ γραμμών δεν λέει ποια να διορθωθεί.
    */
   private async checkDepartment(
     candidate: Record<string, unknown>,
   ): Promise<ReadinessProblem[]> {
     const orgId = stringOf(candidate.zohoDeskOrgId);
     const departmentId = stringOf(candidate.zohoDeskDefaultDepartmentId);
+    const mappings = departmentMappingsOf(candidate.zohoDeskDepartments);
 
-    if (orgId === null || departmentId === null) {
+    // Ημιτελής ρύθμιση (D19): χωρίς org δεν υπάρχει ερώτηση να γίνει, και
+    // χωρίς τίποτα να ελεγχθεί δεν υπάρχει λόγος να χτυπηθεί το Zoho.
+    if (orgId === null || (departmentId === null && mappings.length === 0)) {
       return [];
     }
 
@@ -324,25 +340,36 @@ export class SettingsController {
       return [];
     }
 
-    if (departments.some((department) => department.id === departmentId)) {
-      return [];
-    }
+    const known = new Set(departments.map((department) => department.id));
+    const available = describeDepartments(departments);
+    const problems: ReadinessProblem[] = [];
 
-    const known = departments
-      .map((department) => `${department.name} (${department.id})`)
-      .join(', ');
-
-    return [
-      {
+    if (departmentId !== null && !known.has(departmentId)) {
+      problems.push({
         code: 'DEPARTMENT_NOT_IN_ORG',
         setting: 'zohoDeskDefaultDepartmentId',
         detail:
           `Το τμήμα "${departmentId}" δεν ανήκει στον οργανισμό "${orgId}". ` +
-          (known === ''
-            ? 'Ο οργανισμός δεν έχει κανένα ενεργό τμήμα προσβάσιμο από το token.'
-            : `Διαθέσιμα τμήματα: ${known}.`),
-      },
-    ];
+          available,
+      });
+    }
+
+    for (const mapping of mappings) {
+      if (known.has(mapping.zohoDepartmentId)) {
+        continue;
+      }
+      problems.push({
+        code: 'DEPARTMENT_NOT_IN_ORG',
+        setting: 'zohoDeskDepartments',
+        detail:
+          `Το τμήμα "${mapping.key}" δείχνει στο department ` +
+          `"${mapping.zohoDepartmentId}", που δεν ανήκει στον οργανισμό ` +
+          `"${orgId}". ` +
+          available,
+      });
+    }
+
+    return problems;
   }
 
   private async view(snapshot: SettingsSnapshot): Promise<SettingsView> {
@@ -385,6 +412,41 @@ function isSettingKey(key: string): key is SettingKey {
 /** Κενό string = απούσα τιμή (ίδιος κανόνας με το `requireSetting`, T28). */
 function stringOf(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+/**
+ * Οι γραμμές της αντιστοίχισης τμημάτων του υποψήφιου snapshot. Η τιμή έχει
+ * ήδη περάσει από το zod (είτε ως input του PUT είτε ως αποθηκευμένη τιμή),
+ * αλλά ο έλεγχος επαναλαμβάνεται εδώ: ένα snapshot που γράφτηκε από παλιότερη
+ * έκδοση δεν επιτρέπεται να ρίξει το PUT με TypeError.
+ */
+function departmentMappingsOf(value: unknown): DepartmentMapping[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return (value as unknown[]).filter(isDepartmentMapping);
+}
+
+function isDepartmentMapping(value: unknown): value is DepartmentMapping {
+  const entry = value as Partial<DepartmentMapping> | null | undefined;
+  return (
+    typeof entry?.key === 'string' &&
+    typeof entry.zohoDepartmentId === 'string' &&
+    entry.zohoDepartmentId.trim() !== ''
+  );
+}
+
+/** Τα διαθέσιμα τμήματα, όπως τα δείχνει το μήνυμα σφάλματος στη φόρμα. */
+function describeDepartments(
+  departments: readonly { id: string; name: string }[],
+): string {
+  if (departments.length === 0) {
+    return 'Ο οργανισμός δεν έχει κανένα ενεργό τμήμα προσβάσιμο από το token.';
+  }
+  const known = departments
+    .map((department) => `${department.name} (${department.id})`)
+    .join(', ');
+  return `Διαθέσιμα τμήματα: ${known}.`;
 }
 
 function parseLimit(raw: string | undefined): number {
