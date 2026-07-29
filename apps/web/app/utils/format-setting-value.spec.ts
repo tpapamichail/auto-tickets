@@ -1,0 +1,194 @@
+import { describe, expect, it } from 'vitest';
+
+import { EMPTY_VALUE } from './format';
+import {
+  diffDepartmentMappings,
+  diffStringList,
+  formatPrimitive,
+  formatSettingValue,
+  shapeOf,
+} from './format-setting-value';
+
+describe('formatPrimitive', () => {
+  it('δείχνει string και number αυτούσια', () => {
+    expect(formatPrimitive('demo org')).toBe('demo org');
+    expect(formatPrimitive(25)).toBe('25');
+  });
+
+  it('το boolean γίνεται ναι/όχι', () => {
+    expect(formatPrimitive(true)).toBe('ναι');
+    expect(formatPrimitive(false)).toBe('όχι');
+  });
+
+  it('null/undefined/κενό string δείχνουν το EMPTY_VALUE — ποτέ "null" στην οθόνη', () => {
+    expect(formatPrimitive(null)).toBe(EMPTY_VALUE);
+    expect(formatPrimitive(undefined)).toBe(EMPTY_VALUE);
+    expect(formatPrimitive('')).toBe(EMPTY_VALUE);
+  });
+});
+
+describe('shapeOf', () => {
+  it('control.type "string-list" δίνει πάντα string-list, ανεξάρτητα από την τιμή', () => {
+    expect(shapeOf('string-list', ['a'])).toBe('string-list');
+  });
+
+  it('control.type "department-mapping-list" δίνει πάντα department-mapping-list', () => {
+    expect(shapeOf('department-mapping-list', [])).toBe(
+      'department-mapping-list',
+    );
+  });
+
+  it('γνωστό control.type εκτός των δύο λιστών γίνεται primitive', () => {
+    expect(shapeOf('text', 'κάτι')).toBe('primitive');
+    expect(shapeOf('number', 25)).toBe('primitive');
+    expect(shapeOf('boolean', true)).toBe('primitive');
+    expect(shapeOf('account-select', 'acc-1')).toBe('primitive');
+  });
+
+  it('χωρίς control.type μαντεύει από πίνακα αντικειμένων τμημάτων', () => {
+    expect(
+      shapeOf(undefined, [
+        { key: 'sales', label: 'Πωλήσεις', description: '', zohoDepartmentId: 'd1' },
+      ]),
+    ).toBe('department-mapping-list');
+  });
+
+  it('χωρίς control.type μαντεύει από πίνακα strings', () => {
+    expect(shapeOf(undefined, ['spam.example'])).toBe('string-list');
+  });
+
+  it('χωρίς control.type μαντεύει "object" για απλό αντικείμενο', () => {
+    expect(shapeOf(undefined, { a: 1 })).toBe('object');
+  });
+
+  it('χωρίς control.type μαντεύει "primitive" για ό,τι άλλο', () => {
+    expect(shapeOf(undefined, 25)).toBe('primitive');
+    expect(shapeOf(undefined, null)).toBe('primitive');
+  });
+});
+
+describe('formatSettingValue', () => {
+  it('primitive: μορφοποιεί όπως το formatPrimitive', () => {
+    expect(formatSettingValue(true, 'primitive')).toBe('ναι');
+    expect(formatSettingValue(null, 'primitive')).toBe(EMPTY_VALUE);
+  });
+
+  it('string-list: ενωμένο με κόμμα, κενή λίστα → EMPTY_VALUE', () => {
+    expect(formatSettingValue(['a', 'b'], 'string-list')).toBe('a, b');
+    expect(formatSettingValue([], 'string-list')).toBe(EMPTY_VALUE);
+    expect(formatSettingValue(undefined, 'string-list')).toBe(EMPTY_VALUE);
+  });
+
+  it('department-mapping-list: τα labels ενωμένα, κενή λίστα → EMPTY_VALUE', () => {
+    expect(
+      formatSettingValue(
+        [
+          { key: 'sales', label: 'Πωλήσεις', description: '', zohoDepartmentId: 'd1' },
+          { key: 'support', label: 'Υποστήριξη', description: '', zohoDepartmentId: 'd2' },
+        ],
+        'department-mapping-list',
+      ),
+    ).toBe('Πωλήσεις, Υποστήριξη');
+    expect(formatSettingValue([], 'department-mapping-list')).toBe(EMPTY_VALUE);
+  });
+
+  it('object: μορφοποιημένο JSON', () => {
+    expect(formatSettingValue({ a: 1 }, 'object')).toContain('"a": 1');
+  });
+});
+
+describe('diffStringList', () => {
+  it('τιμές που μπήκαν πάνε στο added', () => {
+    expect(diffStringList(['a'], ['a', 'b'])).toEqual({
+      added: ['b'],
+      removed: [],
+      unchanged: ['a'],
+    });
+  });
+
+  it('τιμές που έφυγαν πάνε στο removed', () => {
+    expect(diffStringList(['a', 'b'], ['a'])).toEqual({
+      added: [],
+      removed: ['b'],
+      unchanged: ['a'],
+    });
+  });
+
+  it('ίδια λίστα → κανένα added/removed', () => {
+    expect(diffStringList(['a', 'b'], ['a', 'b'])).toEqual({
+      added: [],
+      removed: [],
+      unchanged: ['a', 'b'],
+    });
+  });
+
+  it('χωρίς προηγούμενη λίστα (πρώτη ρύθμιση) όλα είναι added', () => {
+    expect(diffStringList(undefined, ['a', 'b'])).toEqual({
+      added: ['a', 'b'],
+      removed: [],
+      unchanged: [],
+    });
+  });
+});
+
+describe('diffDepartmentMappings', () => {
+  const sales = {
+    key: 'sales',
+    label: 'Πωλήσεις',
+    description: 'Ερωτήσεις πώλησης.',
+    zohoDepartmentId: 'd1',
+  };
+  const support = {
+    key: 'support',
+    label: 'Υποστήριξη',
+    description: 'Τεχνικά αιτήματα.',
+    zohoDepartmentId: 'd2',
+  };
+
+  it('νέο key στο "to" που δεν υπήρχε στο "from" γίνεται added', () => {
+    const result = diffDepartmentMappings([sales], [sales, support]);
+
+    expect(result).toEqual([
+      { key: 'support', status: 'added', label: 'Υποστήριξη', fieldChanges: [] },
+    ]);
+  });
+
+  it('key που έλειπε από το "to" γίνεται removed', () => {
+    const result = diffDepartmentMappings([sales, support], [sales]);
+
+    expect(result).toEqual([
+      { key: 'support', status: 'removed', label: 'Υποστήριξη', fieldChanges: [] },
+    ]);
+  });
+
+  it('μετονομασία label με ίδιο key γίνεται changed, όχι remove+add', () => {
+    const renamed = { ...sales, label: 'Τμήμα Πωλήσεων' };
+    const result = diffDepartmentMappings([sales], [renamed]);
+
+    expect(result).toEqual([
+      {
+        key: 'sales',
+        status: 'changed',
+        label: 'Τμήμα Πωλήσεων',
+        fieldChanges: [
+          { field: 'label', from: 'Πωλήσεις', to: 'Τμήμα Πωλήσεων' },
+        ],
+      },
+    ]);
+  });
+
+  it('ίδιο key με ίδια πεδία δεν εμφανίζεται καθόλου στο diff', () => {
+    const result = diffDepartmentMappings([sales], [{ ...sales }]);
+
+    expect(result).toEqual([]);
+  });
+
+  it('αλλαγή zohoDepartmentId αναφέρεται ως ξεχωριστό field change', () => {
+    const moved = { ...sales, zohoDepartmentId: 'd9' };
+    const result = diffDepartmentMappings([sales], [moved]);
+
+    expect(result[0]?.fieldChanges).toEqual([
+      { field: 'zohoDepartmentId', from: 'd1', to: 'd9' },
+    ]);
+  });
+});

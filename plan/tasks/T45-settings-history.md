@@ -1,6 +1,6 @@
 # T45 — Ιστορικό ρυθμίσεων
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T44
     blocks: T48
