@@ -15,9 +15,10 @@
 Ενημέρωσε το `Status:` στην κορυφή κάθε task file: `todo` → `in-progress` →
 `done`. Ο πίνακας παρακάτω είναι ο κατάλογος· τα αρχεία είναι η αλήθεια.
 
-**Όλα τα T01–T48 είναι `done`** (Φάση 10 κλειστή, 2026-07-29). Το σύστημα είναι
-ολοκληρωμένο άκρη σε άκρη: pipeline, admin API και UI χειριστή. Επόμενη δουλειά
-= νέα απόφαση στο `DECISIONS.md` και νέα task files.
+**Όλα τα T01–T54 είναι `done`** (Φάση 11 κλειστή, 2026-07-29). Το σύστημα είναι
+ολοκληρωμένο άκρη σε άκρη: pipeline, admin API, UI χειριστή, και disposition
+ανά έκβαση — φάκελος ή ετικέτα Zoho Mail (D24). Επόμενη δουλειά = νέα απόφαση
+στο `DECISIONS.md` και νέα task files.
 
 ## Γράφημα εξαρτήσεων
 
@@ -121,6 +122,26 @@ tree, ή παράλληλα μόνο με ξεχωριστά worktrees. Τα ζ�
 (T41‖T43, T42‖T44) τρέχουν παράλληλα: διαφορετικά packages, διαφορετικά
 test commands (`--filter`).
 
+### Φάση 11 — disposition ανά έκβαση: φάκελος ή ετικέτα (D24)
+
+```mermaid
+graph TD
+  T49[T49 ετικέτες: client + discovery] --> T51[T51 act stage disposition]
+  T50[T50 ρυθμίσεις disposition] --> T51
+  T49 --> T52[T52 UI: choice + label-select]
+  T50 --> T52
+  T51 --> T53[T53 docs + ADR sync]
+  T52 --> T53
+  T52 --> T54[T54 ελληνικά στο ιστορικό]
+```
+
+T49 και T50 δεν έχουν κοινά αρχεία (client/discovery έναντι settings
+schema/readiness) — παράλληλα. Τα T51 και T52 εξαρτώνται και τα δύο από τα
+T49/T50 αλλά αγγίζουν διαφορετικά apps (`apps/api/src/processing` έναντι
+`apps/web`) — παράλληλα και αυτά. Το T53 τρέχει τελευταίο, μετά το πράσινο
+τέλος και των τεσσάρων· το T54 (`apps/web`) παράλληλα μαζί του, αφού το T53
+αγγίζει μόνο `plan`, `docs` και `scripts`.
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -150,6 +171,9 @@ test commands (`--filter`).
 | **20** | T42, T44 | backend read-model ↔ φόρμα ρυθμίσεων |
 | **21** | T45, T46, T47 | Όλα στο `apps/web` — σειριακά ή ένα worktree το καθένα |
 | **22** | T48 | Τεκμηρίωση + συγχρονισμός ADR, μετά το πράσινο τέλος |
+| **23** | T49, T50 | Ετικέτες Zoho Mail (client/discovery) ↔ ρυθμίσεις disposition — χωρίς κοινά αρχεία |
+| **24** | T51, T52 | Act stage (`apps/api/src/processing`) ↔ UI (`apps/web`) — διαφορετικά apps |
+| **25** | T53, T54 | Τεκμηρίωση/script (`plan`, `docs`, `scripts`) ↔ ελληνικά στο ιστορικό (`apps/web`) |
 
 > Τα T29/T30 σχεδιάστηκαν παράλληλα αλλά έτρεξαν σειριακά: δεν έχουν κοινά
 > αρχεία, όμως τρέχουν και τα δύο `pnpm test` στο ίδιο working tree, οπότε
@@ -212,24 +236,42 @@ test commands (`--filter`).
 | T46 | Dashboard λειτουργίας | 10 | T42, T43 |
 | T47 | Εξερεύνηση triage: λίστα και λεπτομέρεια | 10 | T42, T43 |
 | T48 | Τεκμηρίωση, runbook, συγχρονισμός ADR | 10 | T44, T45, T46, T47 |
+| T49 | Ετικέτες Zoho Mail: client και discovery | 11 | — |
+| T50 | Ρυθμίσεις: disposition ανά απόφαση και ετικέτες | 11 | — |
+| T51 | Act stage: έκβαση αντί για μετακίνηση | 11 | T49, T50 |
+| T52 | UI: control κλειστών επιλογών και λίστα ετικετών | 11 | T49, T50 |
+| T53 | Τεκμηρίωση, ADR και discover script για τις ετικέτες | 11 | T51, T52 |
+| T54 | Το ιστορικό δείχνει τις επιλογές στα ελληνικά | 11 | T52 |
 
 ## Ανοιχτά blockers
 
 | Blocker | Επηρεάζει | Κατάσταση |
 |---|---|---|
 | Λίστα κατηγοριών για το `category` enum | T19 | **Λύθηκε** 2026-07-27 (D4) |
-| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_TICKETED_FOLDER_ID`, `ZOHO_MAIL_SKIPPED_FOLDER_ID` | smoke test | **Λύθηκε** 2026-07-29: οι τρεις φάκελοι δημιουργήθηκαν με `--create-folders` και τα IDs επαληθεύονται από το readiness (`settings: up`) |
+| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_TICKETED_FOLDER_ID`, `ZOHO_MAIL_SKIPPED_FOLDER_ID` | smoke test | **Λύθηκε** 2026-07-29: οι τρεις φάκελοι δημιουργήθηκαν με `--create-folders` και τα IDs επαληθεύονται από το readiness (`settings: up`). **Ενημέρωση (D24, T50):** δεν είναι πια στατικά υποχρεωτικά — απαιτούνται μόνο όταν το αντίστοιχο `ZOHO_MAIL_*_DISPOSITION` είναι `move`/`both`. Με το προεπιλεγμένο `move` παντού η ισχύουσα κατάσταση δεν αλλάζει. |
 | `OPENROUTER_MODEL` slug | T18 boot check | **Λύθηκε** 2026-07-28: `google/gemma-4-26b-a4b-it:free` (το αρχικό δεν είχε `structured_outputs`) |
+| Ανάγνωση λίστας ετικετών Zoho Mail (`GET /admin/discovery/mail/labels`) | discovery, `pnpm zoho:discover` | **Ανοιχτό**: το σημερινό `ZOHO_MAIL_REFRESH_TOKEN` απαντά `401 INVALID_OAUTHSCOPE` (D24) — αναμενόμενο μέχρι νέο *Generate Code* με το scope ανάγνωσης ετικετών. Δεν εμποδίζει τίποτα άλλο: η **εφαρμογή** ετικέτας δουλεύει με το υπάρχον `ZohoMail.messages.UPDATE`. |
 
-Κανένα ανοιχτό blocker. Ό,τι απομένει πριν το production είναι λειτουργικό, όχι
-τεχνικό: η μετάβαση από το demo Desk org στο production (D14) — δες
-«Τι λείπει πριν το πρώτο πραγματικό τρέξιμο» στο `README.md` της ρίζας.
+Ένα ανοιχτό blocker, και δεν εμποδίζει καμία ροή: το scope ανάγνωσης ετικετών.
+Όσο λείπει, το dropdown επιλογής ετικέτας δείχνει σφάλμα και το id
+επικολλάται με το χέρι — η **εφαρμογή** της ετικέτας δουλεύει κανονικά.
+
+Ό,τι άλλο απομένει πριν το production είναι λειτουργικό, όχι τεχνικό: η
+μετάβαση από το demo Desk org στο production (D14) — δες «Τι λείπει πριν το
+πρώτο πραγματικό τρέξιμο» στο `README.md` της ρίζας.
 
 ## Discovery script
 
 `scripts/zoho-discover.mjs` (`pnpm zoho:discover`) — μηδέν dependencies,
-τρέχει και πριν το T01. Μαζεύει account/folder/org/department IDs, τυπώνει
-έτοιμες γραμμές `.env`, και γράφει snapshot στο `.zoho-discovery/`.
+τρέχει και πριν το T01. Μαζεύει account/folder/label/org/department IDs,
+τυπώνει έτοιμες γραμμές `.env`, και γράφει snapshot στο `.zoho-discovery/`.
+
+Η ανάγνωση ετικετών (T53, D24) ακολουθεί το ίδιο pattern με τους φακέλους —
+**χωρίς** αντίστοιχο `--create-labels` (D15 λέει ότι δεν δημιουργούμε
+φακέλους, και η ίδια απόφαση δεν πάρθηκε ποτέ ρητά για ετικέτες). Το
+σημερινό token δεν έχει το scope ανάγνωσης (`401 INVALID_OAUTHSCOPE`) — το
+script το τυπώνει ως χρήσιμη προειδοποίηση, χωρίς να ρίξει τη σάρωση
+φακέλων που ήδη έγινε.
 
 ```
 pnpm zoho:discover                          # discovery + snapshot

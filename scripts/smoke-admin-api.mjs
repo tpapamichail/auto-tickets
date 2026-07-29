@@ -114,22 +114,42 @@ export function existsInList(id, list, key = 'id') {
 }
 
 /**
- * Οι τέσσερις φάκελοι (inbox/review/ticketed/skipped) που πρέπει να
- * υπάρχουν στη λίστα `mail/folders` του instance.
+ * Οι φάκελοι που πρέπει να υπάρχουν στη λίστα `mail/folders` του instance.
+ *
+ * Το inbox ελέγχεται **πάντα** — χωρίς αυτό ο poller δεν έχει τι να σαρώσει.
+ * Οι τρεις φάκελοι έκβασης ελέγχονται **μόνο όταν τους χρησιμοποιεί το
+ * disposition τους** (D24): σε `label` το μήνυμα μένει στη θέση του και
+ * φάκελος δεν χρειάζεται καν, οπότε ένα «λείπει» θα ήταν ψευδής συναγερμός
+ * για ρύθμιση που κανείς δεν όφειλε να συμπληρώσει.
+ *
+ * Απούσα ρύθμιση disposition σημαίνει `move` — η προεπιλογή του schema, ίδια
+ * σύμβαση με το api.
  *
  * @param {Record<string, unknown>} values οι τρέχουσες ρυθμίσεις
  * @param {readonly {id: string}[]} folders
  * @returns {{ ok: boolean, missing: string[] }}
  */
 export function checkFoldersPresent(values, folders) {
+  const outcomes = [
+    ['zohoMailReviewDisposition', 'zohoMailReviewFolderId'],
+    ['zohoMailTicketedDisposition', 'zohoMailTicketedFolderId'],
+    ['zohoMailSkippedDisposition', 'zohoMailSkippedFolderId'],
+  ];
+
   const keys = [
     'zohoMailInboxFolderId',
-    'zohoMailReviewFolderId',
-    'zohoMailTicketedFolderId',
-    'zohoMailSkippedFolderId',
+    ...outcomes
+      .filter(([disposition]) => usesFolder(values[disposition]))
+      .map(([, folderKey]) => folderKey),
   ];
+
   const missing = keys.filter((key) => !existsInList(values[key] ?? null, folders));
   return { ok: missing.length === 0, missing };
+}
+
+/** `move` και `both` θέλουν φάκελο· μόνο το `label` δεν θέλει. */
+function usesFolder(disposition) {
+  return disposition !== 'label';
 }
 
 /**

@@ -213,6 +213,134 @@ describe('ReadinessService', () => {
     });
   });
 
+  /**
+   * D24: κάθε έκβαση πρέπει να έχει ρυθμισμένο ό,τι ζητά το disposition της.
+   * Ο έλεγχος αντικατέστησε το `required: true` των τριών φακέλων-προορισμών —
+   * καμία εγγύηση δεν χαλάρωσε, άλλαξε το σημείο επιβολής.
+   */
+  describe('προορισμοί ανά έκβαση (D24)', () => {
+    it('label χωρίς ετικέτα → DISPOSITION_TARGET_MISSING που ονομάζει την έκβαση', async () => {
+      snapshot = configuredSnapshot({
+        zohoMailReviewDisposition: 'label',
+      });
+
+      const { ready, problems } = await service.check();
+
+      expect(ready).toBe(false);
+      expect(problems).toEqual([
+        {
+          code: 'DISPOSITION_TARGET_MISSING',
+          setting: 'zohoMailReviewLabelId',
+          detail: expect.stringContaining('ανθρώπινο έλεγχο') as
+            string | undefined,
+        },
+      ]);
+    });
+
+    it('both χωρίς κανένα προορισμό δίνει δύο προβλήματα', async () => {
+      snapshot = configuredSnapshot({
+        zohoMailSkippedDisposition: 'both',
+        zohoMailSkippedFolderId: '',
+      });
+
+      const { problems } = await service.check();
+
+      expect(problems.map((problem) => problem.setting)).toEqual([
+        'zohoMailSkippedFolderId',
+        'zohoMailSkippedLabelId',
+      ]);
+    });
+
+    it('χωρίς προορισμό δεν ρωτά καν το Zoho για τους φακέλους', async () => {
+      snapshot = configuredSnapshot({ zohoMailTicketedDisposition: 'label' });
+
+      await service.check();
+
+      expect(verifyFolders).not.toHaveBeenCalled();
+      expect(verifyModel).not.toHaveBeenCalled();
+    });
+
+    /**
+     * **Το test που αποδεικνύει ότι το feature δουλεύει.** Με τον φάκελο
+     * ακόμη `required: true` το σύστημα θα έμενε UNCONFIGURED για πάντα, χωρίς
+     * να υπάρχει τιμή που να το ξεκλειδώνει.
+     */
+    it('label με ετικέτα και **χωρίς** φάκελο → έτοιμο', async () => {
+      snapshot = configuredSnapshot({
+        zohoMailReviewDisposition: 'label',
+        zohoMailReviewFolderId: undefined,
+        zohoMailReviewLabelId: 'LBL-review',
+      });
+
+      await expect(service.check()).resolves.toEqual({
+        ready: true,
+        problems: [],
+      });
+    });
+
+    it('δεν ρωτά για φάκελο έκβασης που είναι σε label', async () => {
+      snapshot = configuredSnapshot({
+        zohoMailReviewDisposition: 'label',
+        zohoMailReviewLabelId: 'LBL-review',
+      });
+
+      await service.check();
+
+      const [passed] = verifyFolders.mock.calls[0];
+      expect(passed).not.toHaveProperty('zohoMailReviewFolderId');
+      expect(passed).toMatchObject({
+        zohoMailInboxFolderId: 'inbox-1',
+        zohoMailTicketedFolderId: 'ticketed-1',
+        zohoMailSkippedFolderId: 'skipped-1',
+      });
+    });
+
+    it('σε both ελέγχεται και ο φάκελος', async () => {
+      snapshot = configuredSnapshot({
+        zohoMailReviewDisposition: 'both',
+        zohoMailReviewLabelId: 'LBL-review',
+      });
+
+      await service.check();
+
+      expect(verifyFolders.mock.calls[0][0]).toMatchObject({
+        zohoMailReviewFolderId: 'review-1',
+      });
+    });
+
+    /** Καμία οπισθοδρόμηση του D15: ο φάκελος που χρησιμοποιείται ελέγχεται. */
+    it('move με φάκελο που δεν υπάρχει → FOLDER_NOT_FOUND, όπως πριν', async () => {
+      verifyFolders.mockResolvedValue({
+        ok: false,
+        reason: 'missing',
+        missing: ['zohoMailTicketedFolderId'],
+        detail: 'ο φάκελος δεν υπάρχει',
+      });
+
+      const { ready, problems } = await service.check();
+
+      expect(ready).toBe(false);
+      expect(problems[0]).toMatchObject({
+        code: 'FOLDER_NOT_FOUND',
+        setting: 'zohoMailTicketedFolderId',
+      });
+    });
+
+    /**
+     * Ο έλεγχος ύπαρξης **ετικέτας** δεν γίνεται: το scope ανάγνωσης λείπει
+     * (D24) και ένα gate που κλείνει επειδή δεν μπορούμε να ρωτήσουμε είναι
+     * χειρότερο από κανένα gate.
+     */
+    it('δεν ελέγχει αν η ετικέτα υπάρχει στον λογαριασμό', async () => {
+      snapshot = configuredSnapshot({
+        zohoMailReviewDisposition: 'label',
+        zohoMailReviewLabelId: 'LBL-ανύπαρκτη',
+      });
+
+      await expect(service.check()).resolves.toMatchObject({ ready: true });
+    });
+  });
+
   /** Ό,τι ακριβώς κρασάριζε το boot πριν το D18 — τώρα γίνεται problem. */
   describe('μοντέλο (D10)', () => {
     it('βγάζει MODEL_UNSUPPORTED όταν λείπει το structured_outputs', async () => {

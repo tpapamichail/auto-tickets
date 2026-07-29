@@ -15,7 +15,7 @@ import { discoverySourceOf, type DiscoveryEntry } from '~/stores/discovery';
  * εμφανίζεται εδώ χωρίς να αλλάξει γραμμή στο web.
  *
  * Τα δεδομένα του discovery **δίνονται**, δεν φορτώνονται από εδώ: έτσι το
- * dispatch μένει καθαρή συνάρτηση του `control.type` και το κόστος των πέντε
+ * dispatch μένει καθαρή συνάρτηση του `control.type` και το κόστος των έξι
  * λιστών το διαχειρίζεται ένα σημείο (το `SettingsGroup`), όχι τριάντα πεδία.
  */
 const props = defineProps<{
@@ -29,7 +29,11 @@ const emit = defineEmits<{ 'update:modelValue': [unknown]; refresh: [] }>();
 
 const control = computed(() => props.field.control);
 
-/** `true` μόνο για τα πέντε select — τα υπόλοιπα controls δεν έχουν πηγή. */
+/**
+ * `true` μόνο για τα έξι discovery-backed select — τα υπόλοιπα controls δεν
+ * έχουν πηγή. Το `choice` έχει δικό του branch (D24): οι επιλογές του δεν
+ * έρχονται από discovery, οπότε `discoverySourceOf` του δίνει `null`.
+ */
 const isSelect = computed(() => discoverySourceOf(control.value.type) !== null);
 
 const canSelect = computed(
@@ -53,6 +57,19 @@ const bounds = computed(() =>
         step: control.value.step,
       }
     : {},
+);
+
+/**
+ * Οι επιλογές του `choice` (D24: move/label/both) ζουν **μέσα** στο control,
+ * όχι στο discovery — δεν υπάρχει δίκτυο να αποτύχει, ούτε φόρτωση.
+ */
+const choiceItems = computed(() =>
+  control.value.type === 'choice'
+    ? control.value.options.map((option) => ({
+        label: option.label,
+        value: option.value,
+      }))
+    : [],
 );
 
 /** Κενό string = απούσα τιμή — ίδιος κανόνας με το `requireSetting` του api. */
@@ -160,6 +177,22 @@ function update(value: unknown): void {
         data-testid="control-department-mapping-list"
         @update:model-value="update($event)"
         @refresh="emit('refresh')"
+      />
+
+      <!--
+        `choice` (D24): κλειστό σύνολο τιμών γνωστό από το schema, όχι από
+        discovery — δικό του, απλό branch. Ένα generalized select που να
+        καλύπτει και discovery-based select και στατικό `choice` θα εξυπηρετούσε
+        δύο ασύμβατες περιπτώσεις (loading/error/refresh δεν έχουν νόημα εδώ).
+      -->
+      <USelectMenu
+        v-else-if="control.type === 'choice'"
+        :items="choiceItems"
+        :model-value="stringValue"
+        value-key="value"
+        class="max-w-xl"
+        data-testid="control-choice"
+        @update:model-value="update($event)"
       />
 
       <div v-else-if="isSelect" class="flex max-w-xl gap-1">

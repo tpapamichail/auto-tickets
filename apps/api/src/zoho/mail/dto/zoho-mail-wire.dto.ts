@@ -86,3 +86,16 @@ export interface ZohoMailFolderWire {
   readonly path: string;
   readonly folderType?: string;
 }
+
+/**
+ * Ένα στοιχείο του `GET /labels`.
+ *
+ * ΠΡΟΣΟΧΗ: το μόνο wire σχήμα αυτού του αρχείου **χωρίς** ζωντανό snapshot —
+ * το scope για `GET /labels` λείπει από το σημερινό token (D24). Τα ονόματα
+ * πεδίων είναι εικασία από την τεκμηρίωση· ο mapper τα διαβάζει αμυντικά.
+ */
+export interface ZohoMailLabelWire {
+  readonly labelId: string;
+  readonly labelName?: string;
+  readonly color?: string;
+}

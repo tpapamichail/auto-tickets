@@ -5,19 +5,21 @@ import type {
   LlmModelPricing,
   MailAccountOption,
   MailFolderOption,
+  MailLabelOption,
   SettingControlType,
 } from '@auto-sales/shared';
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
 /**
- * Οι πέντε λίστες που ανακαλύπτονται ζωντανά (T31) — η **μοναδική** εξαίρεση
+ * Οι έξι λίστες που ανακαλύπτονται ζωντανά (T31, T52) — η **μοναδική** εξαίρεση
  * του D23: εδώ ο άνθρωπος ζητά ρητά φρέσκια λίστα από το Zoho/OpenRouter,
  * μέσα από τη φόρμα ρυθμίσεων.
  */
 export type DiscoverySource =
   | 'mailAccounts'
   | 'mailFolders'
+  | 'mailLabels'
   | 'deskOrganizations'
   | 'deskDepartments'
   | 'llmModels';
@@ -117,6 +119,19 @@ const SOURCES: Record<DiscoverySource, SourceDefinition> = {
       })),
   },
   /**
+   * Ετικέτες του Zoho Mail (D24). Χωρίς `hint`: η ετικέτα δεν έχει ιεραρχία
+   * (`MailLabelOption` δεν κουβαλά `path`), το όνομα είναι όλη η ταυτότητα.
+   */
+  mailLabels: {
+    path: '/api/admin/discovery/mail/labels',
+    param: 'accountId',
+    map: (raw) =>
+      (raw as MailLabelOption[]).map((label) => ({
+        value: label.id,
+        label: label.name,
+      })),
+  },
+  /**
    * Τα μη προσβάσιμα orgs **δεν** φιλτράρονται: ένα org που λείπει διαβάζεται
    * ως σφάλμα του συστήματος. Απενεργοποιείται μόνο το βέβαιο `403`· το
    * `null` («δεν απαντήσαμε») μένει επιλέξιμο με ένδειξη — D19, μπλοκάρει
@@ -197,6 +212,8 @@ export function discoverySourceOf(
       return 'mailAccounts';
     case 'folder-select':
       return 'mailFolders';
+    case 'label-select':
+      return 'mailLabels';
     case 'org-select':
       return 'deskOrganizations';
     case 'department-select':

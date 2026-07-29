@@ -639,6 +639,87 @@ describe('API ρυθμίσεων (e2e)', () => {
     });
   });
 
+  /**
+   * D24: η έκβαση μπορεί να δηλωθεί με **ετικέτα** αντί για μετακίνηση. Εδώ
+   * αποδεικνύεται ολόκληρη η αλυσίδα πάνω σε αληθινή Mongo: το «λείπει
+   * προορισμός» μπλοκάρει πριν γραφτεί τίποτα, και μια πλήρης ρύθμιση σε
+   * `label` αφήνει το gate ανοιχτό **χωρίς** φάκελο-προορισμό — ακριβώς αυτό
+   * που το `required: true` δεν επέτρεπε να εκφραστεί.
+   */
+  describe('έκβαση με ετικέτα (D24)', () => {
+    it('label χωρίς ετικέτα → 422 DISPOSITION_TARGET_MISSING, καμία εγγραφή', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoMailReviewDisposition: 'label' },
+        expectedVersion: before.version,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'DISPOSITION_TARGET_MISSING',
+        setting: 'zohoMailReviewLabelId',
+      });
+
+      const after = await currentSettings();
+      expect(after.version).toBe(before.version);
+      expect(after.values.zohoMailReviewDisposition).toBe('move');
+    });
+
+    it('disposition, ετικέτα και σβήσιμο του φακέλου μαζί → 200 και ready', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: {
+          zohoMailReviewDisposition: 'label',
+          zohoMailReviewLabelId: 'LBL-review',
+          // Ο φάκελος παύει να χρειάζεται — και η απουσία του δεν κλείνει
+          // πια το gate.
+          zohoMailReviewFolderId: '',
+        },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.version).toBe(before.version + 1);
+      expect(saved.ready).toBe(true);
+      expect(saved.problems).toEqual([]);
+    });
+
+    it('το GET επιστρέφει την έκβαση και την ετικέτα', async () => {
+      const body = await currentSettings();
+
+      expect(body.values.zohoMailReviewDisposition).toBe('label');
+      expect(body.values.zohoMailReviewLabelId).toBe('LBL-review');
+      expect(body.resolvedFrom.zohoMailReviewDisposition).toBe('db');
+      expect(body.ready).toBe(true);
+    });
+
+    it('ο φάκελος που δεν χρησιμοποιείται δεν στέλνεται πια για έλεγχο', () => {
+      const [passed] = verifyFolders.mock.calls.at(-1) as [
+        Record<string, unknown>,
+      ];
+
+      expect(passed).not.toHaveProperty('zohoMailReviewFolderId');
+      expect(passed).toMatchObject({ zohoMailInboxFolderId: 'F-inbox' });
+    });
+
+    it('το ιστορικό γράφει τη μεταβολή της έκβασης', async () => {
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const change = history.entries
+        .flatMap((entry) => entry.changes)
+        .find((entry) => entry.key === 'zohoMailReviewDisposition');
+
+      expect(change).toEqual({
+        key: 'zohoMailReviewDisposition',
+        from: 'move',
+        to: 'label',
+        fromSource: 'default',
+      });
+    });
+  });
+
   describe('discovery', () => {
     it('mail/accounts, mail/folders, desk/*, llm/models απαντούν λίστες', async () => {
       const accounts = await get('/admin/discovery/mail/accounts').expect(200);

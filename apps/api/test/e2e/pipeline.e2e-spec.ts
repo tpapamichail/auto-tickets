@@ -9,7 +9,10 @@ import { LlmClassifierService } from '../../src/classification/llm/classifier.se
 import { RuleEngineService } from '../../src/classification/rules/rule-engine.service';
 import type { DepartmentMapping } from '../../src/config/settings.schema';
 import { SettingsService } from '../../src/config/settings.service';
-import type { SettingsSnapshot } from '../../src/config/settings.types';
+import type {
+  Disposition,
+  SettingsSnapshot,
+} from '../../src/config/settings.types';
 import { MetricsService } from '../../src/metrics/metrics.service';
 import { PersistenceModule } from '../../src/persistence/persistence.module';
 import { ProcessedMessageRepository } from '../../src/persistence/repositories/processed-message.repository';
@@ -73,6 +76,7 @@ const CLASSIFICATION: Classification = {
 const REVIEW_FOLDER_ID = 'folder-review';
 const TICKETED_FOLDER_ID = 'folder-ticketed';
 const SKIPPED_FOLDER_ID = 'folder-skipped';
+const SKIPPED_LABEL_ID = 'label-skipped';
 
 /**
  * Μεταβλητό stub των ρυθμίσεων — κάθε test ορίζει μόνο ό,τι το αφορά.
@@ -91,6 +95,9 @@ interface SettingsStub {
   zohoMailReviewFolderId: string;
   zohoMailTicketedFolderId: string;
   zohoMailSkippedFolderId: string;
+  /** D24 — απούσα ρύθμιση σημαίνει `move`, δηλαδή ό,τι ίσχυε στο D16. */
+  zohoMailSkippedDisposition?: Disposition;
+  zohoMailSkippedLabelId?: string;
 }
 
 describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)', () => {
@@ -107,6 +114,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
   let getContent: jest.Mock<Promise<string>, [string]>;
   let getOriginalMessage: jest.Mock<Promise<string>, [string]>;
   let moveToFolder: jest.Mock<Promise<void>, [string, string]>;
+  let applyLabel: jest.Mock<Promise<void>, [string, string]>;
   let markAsRead: jest.Mock<Promise<void>, [string]>;
   let findContactByEmail: jest.Mock<Promise<DeskContact | null>, [string]>;
   let createContact: jest.Mock<Promise<DeskContact>, [unknown]>;
@@ -144,6 +152,9 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     getContent = jest.fn<Promise<string>, [string]>();
     getOriginalMessage = jest.fn<Promise<string>, [string]>();
     moveToFolder = jest.fn<Promise<void>, [string, string]>(() =>
+      Promise.resolve(),
+    );
+    applyLabel = jest.fn<Promise<void>, [string, string]>(() =>
       Promise.resolve(),
     );
     markAsRead = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
@@ -202,6 +213,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
             getContent,
             getOriginalMessage,
             moveToFolder,
+            applyLabel,
             markAsRead,
           },
         },
@@ -248,6 +260,8 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     settings.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
     settings.zohoMailTicketedFolderId = TICKETED_FOLDER_ID;
     settings.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
+    delete settings.zohoMailSkippedDisposition;
+    delete settings.zohoMailSkippedLabelId;
     seenByLlm = [];
 
     if (connection.db) {
@@ -432,6 +446,28 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       await runFixture(autoReply, 'live-3');
 
       expect(moveToFolder).toHaveBeenCalledWith('live-3', SKIPPED_FOLDER_ID);
+    });
+
+    /**
+     * D24 (T51) — με disposition `label` το μήνυμα **μένει στη θέση του** και
+     * σημαίνεται με ετικέτα. Η Mongo γράφεται κανονικά: το status είναι η πηγή
+     * αλήθειας, ο φάκελος (ή η ετικέτα) μόνο η ορατή σήμανση.
+     */
+    it('σημαίνει με ετικέτα και αφήνει το μήνυμα στη θέση του όταν το disposition είναι label', async () => {
+      const autoReply = emailFixtures.find((fixture) =>
+        fixture.file.startsWith('03-'),
+      )!;
+      settings.zohoMailSkippedDisposition = 'label';
+      settings.zohoMailSkippedLabelId = SKIPPED_LABEL_ID;
+
+      const stored = await runFixture(autoReply, 'label-1');
+
+      expect(applyLabel).toHaveBeenCalledWith('label-1', SKIPPED_LABEL_ID);
+      expect(moveToFolder).not.toHaveBeenCalled();
+      // Το μήνυμα μένει στο inbox, άρα πρέπει να φαίνεται αδιάβαστο.
+      expect(markAsRead).not.toHaveBeenCalled();
+      expect(stored.status).toBe('SKIPPED');
+      expect(stored.decisionPath).toBe('RULE');
     });
 
     it('μετακινεί στον φάκελο ticketed ό,τι κατέληξε σε ticket', async () => {

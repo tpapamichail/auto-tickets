@@ -92,6 +92,69 @@ describe('SettingsGroup', () => {
     expect(mock).not.toHaveBeenCalled();
   });
 
+  it('οι ετικέτες ζητούνται για τον λογαριασμό που δείχνει η φόρμα — ίδιος γονέας με τους φακέλους (D24)', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'zohoMailReviewLabelId',
+          label: 'Ετικέτα για NEEDS_REVIEW',
+          control: { type: 'label-select' },
+          required: false,
+        }),
+      ],
+      { zohoMailAccountId: 'acc-1' },
+    );
+
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/mail/labels', {
+      query: { accountId: 'acc-1' },
+    });
+  });
+
+  it('χωρίς επιλεγμένο λογαριασμό δεν ζητά καθόλου ετικέτες', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'zohoMailReviewLabelId',
+          label: 'Ετικέτα για NEEDS_REVIEW',
+          control: { type: 'label-select' },
+          required: false,
+        }),
+      ],
+      {},
+    );
+
+    expect(mock).not.toHaveBeenCalled();
+  });
+
+  it('το "choice" δεν είναι discovery source — καμία κλήση για αυτό', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'zohoMailReviewDisposition',
+          label: 'Έκβαση για NEEDS_REVIEW',
+          control: {
+            type: 'choice',
+            options: [
+              { value: 'move', label: 'Μετακίνηση' },
+              { value: 'label', label: 'Ετικέτα' },
+              { value: 'both', label: 'Και τα δύο' },
+            ],
+          },
+          required: false,
+        }),
+      ],
+      {},
+    );
+
+    expect(mock).not.toHaveBeenCalled();
+  });
+
   it('η αντιστοίχιση τμημάτων παίρνει τη λίστα του επιλεγμένου οργανισμού', async () => {
     const mock = stubFetch(() => Promise.resolve([]));
 

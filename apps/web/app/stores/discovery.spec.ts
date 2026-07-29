@@ -45,6 +45,18 @@ describe('discoverySourceOf', () => {
     expect(discoverySourceOf('boolean')).toBeNull();
     expect(discoverySourceOf('string-list')).toBeNull();
   });
+
+  /**
+   * Το `choice` δεν είναι discovery source (D24): οι επιλογές έρχονται μέσα
+   * στο control (`control.options`), όχι από το δίκτυο.
+   */
+  it('επιστρέφει null για το "choice" — οι επιλογές είναι στατικές, όχι δικτύου', () => {
+    expect(discoverySourceOf('choice')).toBeNull();
+  });
+
+  it('το "label-select" αντιστοιχίζεται στις ετικέτες του Zoho Mail (D24)', () => {
+    expect(discoverySourceOf('label-select')).toBe('mailLabels');
+  });
 });
 
 describe('formatModelPricing', () => {
@@ -192,6 +204,33 @@ describe('useDiscoveryStore', () => {
 
     expect(mock).not.toHaveBeenCalled();
     expect(store.entry('mailFolders').status).toBe('idle');
+  });
+
+  /** Ίδιο μοτίβο με τους φακέλους — η ετικέτα ζητά τον λογαριασμό (D24). */
+  it('οι ετικέτες ζητούνται για συγκεκριμένο λογαριασμό, με το όνομα ως ετικέτα', async () => {
+    const mock = stubFetch(() =>
+      Promise.resolve([{ id: 'lbl-1', name: 'Έγινε ticket' }]),
+    );
+    const store = useDiscoveryStore();
+
+    await store.load('mailLabels', 'acc-1');
+
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/mail/labels', {
+      query: { accountId: 'acc-1' },
+    });
+    expect(store.entry('mailLabels', 'acc-1').options).toEqual([
+      { value: 'lbl-1', label: 'Έγινε ticket' },
+    ]);
+  });
+
+  it('χωρίς λογαριασμό δεν ζητά καθόλου ετικέτες', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+    const store = useDiscoveryStore();
+
+    await store.load('mailLabels');
+
+    expect(mock).not.toHaveBeenCalled();
+    expect(store.entry('mailLabels').status).toBe('idle');
   });
 
   it('οργανισμός με βέβαιο 403 δείχνεται απενεργοποιημένος, με εξήγηση — δεν κρύβεται', async () => {

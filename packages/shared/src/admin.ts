@@ -32,7 +32,14 @@ export type ReadinessProblemCode =
   | 'MISSING_SETTING'
   | 'FOLDER_NOT_FOUND'
   | 'MODEL_UNSUPPORTED'
-  | 'DEPARTMENT_NOT_IN_ORG';
+  | 'DEPARTMENT_NOT_IN_ORG'
+  /**
+   * Η έκβαση ζητά κάτι που δεν είναι ρυθμισμένο: φάκελο σε `move`, ετικέτα σε
+   * `label`, ή κάποιο από τα δύο σε `both` (D24). Ξεχωριστός κωδικός από το
+   * `MISSING_SETTING` γιατί δεν λείπει μια **υποχρεωτική** ρύθμιση — λείπει
+   * ό,τι έκανε υποχρεωτικό η επιλογή του χρήστη.
+   */
+  | 'DISPOSITION_TARGET_MISSING';
 
 export interface ReadinessProblem {
   readonly code: ReadinessProblemCode;
@@ -114,6 +121,15 @@ export interface MailAccountOption {
 export interface MailFolderOption {
   readonly id: string;
   readonly path: string;
+  readonly name: string;
+}
+
+/**
+ * Ετικέτα του Zoho Mail (D24). Χωρίς `path`, σε αντίθεση με τον φάκελο: οι
+ * ετικέτες δεν έχουν ιεραρχία — το όνομα είναι ολόκληρη η ταυτότητα.
+ */
+export interface MailLabelOption {
+  readonly id: string;
   readonly name: string;
 }
 

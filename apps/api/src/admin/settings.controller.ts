@@ -29,7 +29,19 @@ import type {
   SettingsFormSchema,
 } from '../config/settings.schema';
 import { SettingsService } from '../config/settings.service';
-import type { SettingsSnapshot } from '../config/settings.types';
+import {
+  DISPOSITION_OUTCOMES,
+  DISPOSITION_TARGETS,
+  describeMissingDispositionTarget,
+  dispositionOf,
+  dispositionUsesFolder,
+  missingDispositionTargets,
+} from '../config/settings.types';
+import type {
+  DispositionOutcome,
+  SettingsSnapshot,
+  SettingsValues,
+} from '../config/settings.types';
 import { SettingsRepository } from '../persistence/repositories/settings.repository';
 import { ZohoDeskClient } from '../zoho/desk/zoho-desk.client';
 import {
@@ -51,10 +63,20 @@ const MAX_HISTORY_LIMIT = 200;
  */
 const CHANGED_BY = 'admin-api';
 
-/** Οι ρυθμίσεις που, αν αγγιχτούν, απαιτούν έλεγχο φακέλων πριν την εγγραφή. */
-const FOLDER_RELATED_KEYS: readonly SettingKey[] = [
+/**
+ * Οι ρυθμίσεις που καθορίζουν **πού καταλήγει** ένα μήνυμα: λογαριασμός,
+ * φάκελοι, και —μετά το D24— τα disposition και οι ετικέτες των τριών
+ * εκβάσεων. Αν αγγιχτεί οποιαδήποτε, το PUT ξαναελέγχει προορισμούς και
+ * φακέλους: αλλαγή disposition χωρίς επανέλεγχο θα άφηνε να περάσει ένα
+ * `label` χωρίς ετικέτα.
+ */
+const OUTCOME_RELATED_KEYS: readonly SettingKey[] = [
   'zohoMailAccountId',
   ...MAIL_FOLDER_SETTING_KEYS,
+  ...DISPOSITION_OUTCOMES.flatMap((outcome) => [
+    DISPOSITION_TARGETS[outcome].disposition,
+    DISPOSITION_TARGETS[outcome].label,
+  ]),
 ];
 
 const DEPARTMENT_RELATED_KEYS: readonly SettingKey[] = [
@@ -220,8 +242,15 @@ export class SettingsController {
     const touches = (keys: readonly SettingKey[]): boolean =>
       keys.some((key) => touched.includes(key));
 
-    if (touches(FOLDER_RELATED_KEYS)) {
-      problems.push(...(await this.checkFolders(candidate)));
+    if (touches(OUTCOME_RELATED_KEYS)) {
+      // Τοπικός έλεγχος πρώτα: όταν η έκβαση δεν έχει καν προορισμό, δεν
+      // υπάρχει λόγος να ρωτηθεί το Zoho για φακέλους.
+      const targets = this.checkDispositionTargets(candidate, touched);
+      problems.push(...targets);
+
+      if (targets.length === 0) {
+        problems.push(...(await this.checkFolders(candidate)));
+      }
     }
 
     if (touched.includes('openRouterModel')) {
@@ -235,14 +264,44 @@ export class SettingsController {
     return problems;
   }
 
+  /**
+   * «Έχει κάθε έκβαση ό,τι ζητά το disposition της;» (D24) — τοπικός έλεγχος,
+   * καμία κλήση. Το «λείπει τιμή» είναι **βέβαιο** όχι, άρα μπλοκάρει (D19).
+   *
+   * Ελέγχονται μόνο οι εκβάσεις που **αγγίζει** το PUT: ένα σύστημα που
+   * ρυθμίζεται σταδιακά (D18) πρέπει να μπορεί να αποθηκεύσει τον λογαριασμό
+   * του ενώ λείπει ακόμη ο φάκελος μιας άλλης έκβασης. Ό,τι μένει ελλιπές το
+   * αναφέρει το `/health/ready` και κρατά το gate κλειστό.
+   */
+  private checkDispositionTargets(
+    candidate: Record<string, unknown>,
+    touched: readonly SettingKey[],
+  ): ReadinessProblem[] {
+    const values = candidate as Partial<SettingsValues>;
+
+    return missingDispositionTargets(values)
+      .filter((target) => touchesOutcome(touched, target.outcome))
+      .map((target) => ({
+        code: 'DISPOSITION_TARGET_MISSING' as const,
+        setting: target.key,
+        detail: describeMissingDispositionTarget(values, target),
+      }));
+  }
+
   private async checkFolders(
     candidate: Record<string, unknown>,
   ): Promise<ReadinessProblem[]> {
     const accountId = stringOf(candidate.zohoMailAccountId);
-    const folders = MAIL_FOLDER_SETTING_KEYS.map((key) => ({
-      key,
-      value: stringOf(candidate[key]),
-    }));
+    // Μόνο οι φάκελοι που χρησιμοποιούνται (D24): το inbox πάντα, οι
+    // προορισμοί μόνο όσων εκβάσεων είναι σε `move` ή `both`.
+    const folders = [
+      'zohoMailInboxFolderId' as SettingKey,
+      ...DISPOSITION_OUTCOMES.filter((outcome) =>
+        dispositionUsesFolder(
+          dispositionOf(candidate as Partial<SettingsValues>, outcome),
+        ),
+      ).map((outcome) => DISPOSITION_TARGETS[outcome].folder),
+    ].map((key) => ({ key, value: stringOf(candidate[key]) }));
 
     // Ημιτελής ρύθμιση: ο έλεγχος θα ρωτούσε το Zoho με κενό id και θα
     // παρήγαγε παραπλανητικό σφάλμα. Το `MISSING_SETTING` το λέει το readiness.
@@ -408,6 +467,19 @@ function valuesOf(snapshot: SettingsSnapshot): Record<string, unknown> {
   }
 
   return values;
+}
+
+/** Αγγίζει το PUT κάποια από τις τρεις ρυθμίσεις αυτής της έκβασης; */
+function touchesOutcome(
+  touched: readonly SettingKey[],
+  outcome: DispositionOutcome,
+): boolean {
+  const targets = DISPOSITION_TARGETS[outcome];
+  return (
+    touched.includes(targets.disposition) ||
+    touched.includes(targets.folder) ||
+    touched.includes(targets.label)
+  );
 }
 
 function isSettingKey(key: string): key is SettingKey {

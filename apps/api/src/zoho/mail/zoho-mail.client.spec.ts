@@ -505,6 +505,101 @@ describe('ZohoMailClient — listAccounts', () => {
 });
 
 /**
+ * `GET /labels` — το μόνο wire σχήμα του αρχείου **χωρίς** ζωντανό snapshot
+ * (D24): το scope λείπει από το σημερινό token. Τα fixtures εδώ είναι
+ * inline, όχι αρχείο JSON στο `test/fixtures/zoho-mail/` — δεν θέλουμε να
+ * μοιάζουν με πραγματικό snapshot που δεν είναι.
+ */
+describe('ZohoMailClient — listLabels (D24, σχήμα χωρίς ζωντανό snapshot)', () => {
+  it('χαρτογραφεί τη λίστα ετικετών σε MailLabel[]', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/labels`)
+      .reply(200, {
+        status: { code: 200, description: 'success' },
+        data: [
+          { labelId: 'L1', labelName: 'Χρειάζεται προσοχή', color: '#ff0000' },
+          { labelId: 'L2', labelName: 'Έγινε ticket' },
+        ],
+      });
+
+    const { client } = createClient();
+
+    const labels = await client.listLabels();
+
+    expect(labels).toEqual([
+      { labelId: 'L1', name: 'Χρειάζεται προσοχή', color: '#ff0000' },
+      { labelId: 'L2', name: 'Έγινε ticket' },
+    ]);
+  });
+
+  it('ετικέτα χωρίς labelName παίρνει το labelId ως όνομα', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/labels`)
+      .reply(200, {
+        status: { code: 200, description: 'success' },
+        data: [{ labelId: 'L3' }],
+      });
+
+    const { client } = createClient();
+
+    const labels = await client.listLabels();
+
+    expect(labels).toEqual([{ labelId: 'L3', name: 'L3' }]);
+  });
+
+  it('επιστρέφει άδειο πίνακα όταν το data είναι κενό, χωρίς exception', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/labels`)
+      .reply(200, { status: { code: 200, description: 'success' }, data: [] });
+
+    const { client } = createClient();
+
+    await expect(client.listLabels()).resolves.toEqual([]);
+  });
+
+  /** Ίδιο μοτίβο με το `listFolders(accountId)` (T31). */
+  it('με ρητό accountId χτυπά εκείνον τον λογαριασμό, όχι της αποθηκευμένης ρύθμισης', async () => {
+    nock(MAIL_HOST)
+      .get('/api/accounts/OTHER-ACC/labels')
+      .reply(200, { status: { code: 200, description: 'success' }, data: [] });
+
+    const { client } = createClient();
+
+    await expect(client.listLabels('OTHER-ACC')).resolves.toEqual([]);
+  });
+});
+
+describe('ZohoMailClient — applyLabel (D24)', () => {
+  it('στέλνει PUT /updatemessage σε mode applyLabel με labelId ΣΕ ARRAY — όχι σκέτο string', async () => {
+    nock(MAIL_HOST)
+      .put(`/api/accounts/${ACCOUNT_ID}/updatemessage`, {
+        mode: 'applyLabel',
+        messageId: ['M1'],
+        labelId: ['L1'],
+      })
+      .reply(200, '');
+
+    const { client } = createClient();
+
+    await expect(client.applyLabel('M1', 'L1')).resolves.toBeUndefined();
+  });
+
+  /** Ο client δεν καταπίνει τίποτα — ο χειρισμός ανήκει στο act stage (T51). */
+  it('προωθεί το σφάλμα του Zoho — δεν το καταπίνει', async () => {
+    nock(MAIL_HOST)
+      .put(`/api/accounts/${ACCOUNT_ID}/updatemessage`)
+      .times(5)
+      .reply(503, {});
+
+    const { client } = createClient();
+
+    await expect(client.applyLabel('M1', 'L1')).rejects.toBeInstanceOf(
+      ZohoApiError,
+    );
+  });
+});
+
+/**
  * Το `listFolders()` δέχεται **προαιρετικό** accountId (T31): το UI ζητά τους
  * φακέλους ενός λογαριασμού που ο χρήστης μόλις διάλεξε και δεν έχει σωθεί
  * ακόμη πουθενά — και το ίδιο μονοπάτι επικυρώνει τους υποψήφιους φακέλους
@@ -703,6 +798,37 @@ describe('ZohoMailClient — έλεγχος φακέλων (D15)', () => {
     expect(result.ok === false && result.detail).toMatch(
       /ZOHO_MAIL_SKIPPED_FOLDER_ID/,
     );
+  });
+
+  /**
+   * D24: ο έλεγχος αφορά **όσα κλειδιά του δοθούν**. Μια έκβαση ρυθμισμένη σε
+   * `label` δεν έχει φάκελο να ελεγχθεί — και ένα folder id που δεν
+   * χρησιμοποιείται δεν επιτρέπεται να κρατά το gate κλειστό επειδή κάποιος
+   * έσβησε τον φάκελο.
+   */
+  it('ελέγχει μόνο τα folder ids που του δόθηκαν', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    await expect(
+      bootClient().verifyFolders({
+        zohoMailInboxFolderId: '4694303000000008014',
+      }),
+    ).resolves.toEqual({ ok: true });
+  });
+
+  it('αγνοεί κενό folder id αντί να το θεωρεί ανύπαρκτο φάκελο', async () => {
+    nock(MAIL_HOST)
+      .get(`/api/accounts/${ACCOUNT_ID}/folders`)
+      .reply(200, FOLDERS);
+
+    await expect(
+      bootClient().verifyFolders({
+        zohoMailInboxFolderId: '4694303000000008014',
+        zohoMailReviewFolderId: '   ',
+      }),
+    ).resolves.toEqual({ ok: true });
   });
 
   /**
