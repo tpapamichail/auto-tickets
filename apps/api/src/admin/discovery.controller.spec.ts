@@ -53,12 +53,14 @@ const MODELS = [
     supportedParameters: ['tools', 'structured_outputs'],
     // USD **ανά token**, σε strings — έτσι ακριβώς το δίνει το OpenRouter.
     pricing: { prompt: '0.000003', completion: '0.000015' },
+    outputModalities: ['text'],
   },
   {
     id: 'vendor/legacy',
     name: 'Vendor: Legacy',
     supportedParameters: [],
     pricing: null,
+    outputModalities: null,
   },
 ];
 
@@ -475,6 +477,136 @@ describe('DiscoveryController', () => {
         expect((response.body as LlmModelOption[])[0]?.pricing).toBeNull();
       },
     );
+
+    /**
+     * Το `output_modalities` του OpenRouter δείχνει image/audio generators
+     * και auto-routers που δηλώνουν `structured_outputs` όπως ένα κανονικό
+     * LLM κειμένου (π.χ. «Nano Banana 2», `["image","text"]`). Αυτά **δεν**
+     * είναι υποψήφια ποτέ — φιλτράρονται έξω, σε αντίθεση με τα ασύμβατα
+     * (κανόνας 2) που μένουν ορατά απενεργοποιημένα.
+     */
+    describe('φιλτράρισμα μη-κειμένου μοντέλων', () => {
+      it('κόβει μοντέλο εικόνας (output_modalities: ["image","text"])', async () => {
+        listModels.mockResolvedValue([
+          {
+            id: 'google/nano-banana-2',
+            name: 'Nano Banana 2',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: ['image', 'text'],
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+
+        expect(response.body).toEqual([]);
+      });
+
+      it('κόβει μοντέλο ήχου (output_modalities: ["text","audio"])', async () => {
+        listModels.mockResolvedValue([
+          {
+            id: 'openai/gpt-audio',
+            name: 'GPT Audio',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: ['text', 'audio'],
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+
+        expect(response.body).toEqual([]);
+      });
+
+      it('κρατά μοντέλο κειμένου (output_modalities: ["text"])', async () => {
+        listModels.mockResolvedValue([
+          {
+            id: 'vendor/text-only',
+            name: 'Vendor: Text Only',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: ['text'],
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+
+        expect(response.body).toHaveLength(1);
+        expect((response.body as LlmModelOption[])[0]?.id).toBe(
+          'vendor/text-only',
+        );
+      });
+
+      it('κρατά μοντέλο χωρίς architecture — άγνωστο δεν είναι απόδειξη όχι', async () => {
+        listModels.mockResolvedValue([
+          {
+            id: 'vendor/unknown-architecture',
+            name: 'Vendor: Unknown Architecture',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: null,
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+
+        expect(response.body).toHaveLength(1);
+        expect((response.body as LlmModelOption[])[0]?.id).toBe(
+          'vendor/unknown-architecture',
+        );
+      });
+
+      it('κρατά μοντέλο με κενό output_modalities', async () => {
+        listModels.mockResolvedValue([
+          {
+            id: 'vendor/empty-modalities',
+            name: 'Vendor: Empty Modalities',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: [],
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+
+        expect(response.body).toHaveLength(1);
+        expect((response.body as LlmModelOption[])[0]?.id).toBe(
+          'vendor/empty-modalities',
+        );
+      });
+
+      /**
+       * Το κριτήριο «παράγει κείμενο» (`includes('text')`) είναι λάθος: το
+       * Nano Banana 2 παράγει και κείμενο μαζί με εικόνα. Το σωστό κριτήριο
+       * είναι «παράγει **μόνο** κείμενο» — αυτό το test αποτυγχάνει ρητά αν
+       * κάποιος γυρίσει το φίλτρο σε `includes('text')`.
+       */
+      it('δεν πιάνει το κριτήριο ανάποδα — includes("text") θα περνούσε λάθος το Nano Banana', async () => {
+        listModels.mockResolvedValue([
+          {
+            id: 'google/nano-banana-2',
+            name: 'Nano Banana 2',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: ['image', 'text'],
+          },
+          {
+            id: 'vendor/text-only',
+            name: 'Vendor: Text Only',
+            supportedParameters: ['structured_outputs'],
+            pricing: null,
+            outputModalities: ['text'],
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+        const ids = (response.body as LlmModelOption[]).map(
+          (model) => model.id,
+        );
+
+        expect(ids).toEqual(['vendor/text-only']);
+      });
+    });
   });
 
   describe('αποτυχία → 502, ποτέ κενή λίστα', () => {

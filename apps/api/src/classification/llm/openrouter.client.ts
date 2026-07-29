@@ -14,6 +14,13 @@ interface OpenRouterModelEntry {
    * (π.χ. `"0.000003"`) — όχι ανά εκατομμύριο.
    */
   pricing?: { prompt?: string; completion?: string };
+  /**
+   * Τι παράγει το μοντέλο (π.χ. `["text"]`, `["image","text"]`,
+   * `["text","audio"]`). Το `structured_outputs` δεν αποδεικνύει «LLM
+   * κειμένου» — image/audio generators το δηλώνουν το ίδιο. Το ποιο μοντέλο
+   * είναι επιλέξιμο το κρίνει ο controller, όχι εδώ.
+   */
+  architecture?: { output_modalities?: string[] };
 }
 
 /**
@@ -27,6 +34,11 @@ interface OpenRouterModelEntry {
  * Ίδιος κανόνας για το `pricing`: περνά όπως ήρθε — strings ανά token, χωρίς
  * parsing και χωρίς μετατροπή. Τη μονάδα που βλέπει ο άνθρωπος την επιλέγει ο
  * controller.
+ *
+ * Ίδιος κανόνας και για το `outputModalities`: αυτούσιο από το
+ * `architecture.output_modalities` του API, `null` όταν λείπει το
+ * `architecture` ή δεν είναι πίνακας. Το αν αυτό κάνει το μοντέλο μη
+ * επιλέξιμο (π.χ. image/audio generator) το κρίνει ο controller.
  */
 export interface OpenRouterModel {
   readonly id: string;
@@ -36,6 +48,7 @@ export interface OpenRouterModel {
     readonly prompt?: string;
     readonly completion?: string;
   } | null;
+  readonly outputModalities: readonly string[] | null;
 }
 
 export interface LlmUsage {
@@ -171,6 +184,9 @@ export class OpenRouterClient {
         name: entry.name ?? (entry.id as string),
         supportedParameters: entry.supported_parameters ?? [],
         pricing: entry.pricing ?? null,
+        outputModalities: Array.isArray(entry.architecture?.output_modalities)
+          ? entry.architecture.output_modalities
+          : null,
       }));
   }
 

@@ -444,12 +444,14 @@ describe('OpenRouterClient — listModels', () => {
         name: 'Vendor: Model X',
         supportedParameters: ['tools', 'structured_outputs'],
         pricing: null,
+        outputModalities: null,
       },
       {
         id: 'vendor/legacy',
         name: 'Vendor: Legacy',
         supportedParameters: [],
         pricing: null,
+        outputModalities: null,
       },
     ]);
   });
@@ -462,8 +464,51 @@ describe('OpenRouterClient — listModels', () => {
     const client = await createClient();
 
     await expect(client.listModels()).resolves.toEqual([
-      { id: MODEL, name: MODEL, supportedParameters: [], pricing: null },
+      {
+        id: MODEL,
+        name: MODEL,
+        supportedParameters: [],
+        pricing: null,
+        outputModalities: null,
+      },
     ]);
+  });
+
+  /**
+   * Το `outputModalities` (T-model-filter) περνά **αυτούσιο** από το
+   * `architecture.output_modalities` του `GET /models` — καμία κρίση εδώ. Το
+   * αν ένα μοντέλο είναι επιλέξιμο (μόνο-κειμένου) το αποφασίζει ο
+   * controller, όχι ο client (ίδιο μοτίβο με το `supportedParameters`).
+   */
+  it('περνά το architecture.output_modalities αυτούσιο', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(
+        200,
+        modelsBody([
+          {
+            id: MODEL,
+            name: 'Vendor: Model X',
+            architecture: { output_modalities: ['image', 'text'] },
+          },
+        ]),
+      );
+
+    const client = await createClient();
+    const models = await client.listModels();
+
+    expect(models[0]?.outputModalities).toEqual(['image', 'text']);
+  });
+
+  it('δίνει outputModalities null όταν λείπει το architecture', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(200, modelsBody([{ id: MODEL, name: 'Vendor: Model X' }]));
+
+    const client = await createClient();
+    const models = await client.listModels();
+
+    expect(models[0]?.outputModalities).toBeNull();
   });
 
   /**
