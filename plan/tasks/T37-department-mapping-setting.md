@@ -1,6 +1,6 @@
 # T37 — Ρύθμιση αντιστοίχισης τμημάτων
 
-    Status: todo
+    Status: done
     Phase: 9
     depends_on: T28, T31
     blocks: T38, T39

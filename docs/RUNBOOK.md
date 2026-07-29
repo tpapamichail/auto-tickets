@@ -888,23 +888,15 @@ pnpm test && pnpm test:e2e && pnpm lint && pnpm build
 
 ### Department
 
-Σήμερα υπάρχει **ένα** department και το `department` **δεν** υπάρχει στο
-`ClassificationSchema` (D3): ένα enum μιας τιμής δεν είναι απόφαση, είναι
-θόρυβος που το μοντέλο μπορεί να αστοχήσει. Κάθε ticket παίρνει το
-`ZOHO_DESK_DEFAULT_DEPARTMENT_ID` από config.
+**Δεν αγγίζεις κώδικα** (D20). Τα τμήματα είναι ρύθμιση: η λίστα
+`zohoDeskDepartments`, μία γραμμή ανά τμήμα.
 
-**Αν προστεθεί δεύτερο department**, η αλλαγή είναι μεγαλύτερη — αγγίζει το
-συμβόλαιο με το LLM:
-
-| Αρχείο | Τι αλλάζεις |
+| Πεδίο | Τι είναι |
 |---|---|
-| `src/classification/llm/classification.schema.ts` | Πρόσθεσε `department` στο `ClassificationSchema` ως enum με τα slugs, με `describe()` ανά τιμή |
-| `src/classification/llm/prompt.ts` | Οδηγίες για το πότε επιλέγεται ποιο department· **ανέβασε το `PROMPT_VERSION`** |
-| `src/config/env.schema.ts` | Νέα μεταβλητή για την αντιστοίχιση slug → Desk department ID (τα IDs **δεν** γίνονται ποτέ hardcoded) |
-| `src/config/app-config.service.ts` | Typed getter για τη νέα μεταβλητή |
-| `src/processing/stages/act.stage.ts` | Στο `createTicket`, αντικατάστησε το σταθερό `departmentId: this.config.zohoDeskDefaultDepartmentId` με ανάλυση από την ταξινόμηση, **με fallback στο default** όταν το slug δεν αντιστοιχίζεται |
-| `.env.example` | Η νέα μεταβλητή, με σχόλιο |
-| `README.md` | Νέα γραμμή στον πίνακα μεταβλητών |
+| `key` | Σταθερό slug (`sales`, `technical`). **Αυτό βλέπει το μοντέλο** και αυτό γράφεται στο audit |
+| `label` | Ανθρώπινο όνομα για το UI |
+| `description` | **Πότε** επιλέγεται αυτό το τμήμα. Πάει αυτούσιο στο prompt — εδώ κρίνεται η ποιότητα της διαλογής |
+| `zohoDepartmentId` | Το ID του department στο Zoho Desk |
 
 **Πρώτα βρες τα πραγματικά IDs** — μην τα μαντέψεις:
 
@@ -912,15 +904,37 @@ pnpm test && pnpm test:e2e && pnpm lint && pnpm build
 pnpm zoho:discover
 ```
 
-Το script τυπώνει τα departments του org με τα IDs τους. Υπενθύμιση από το D14:
-το department ID που είχε δοθεί αρχικά ως «Sales» στην προδιαγραφή **δεν
-υπάρχει** — τα πραγματικά (`Support`, `Sales`) είναι στο
+Το script τυπώνει τα departments του org με τα IDs τους. Το ίδιο δίνει και το
+`GET /admin/discovery/desk/departments?orgId=…`, που τροφοδοτεί το UI.
+Υπενθύμιση από το D14: το department ID που είχε δοθεί αρχικά ως «Sales» στην
+προδιαγραφή **δεν υπάρχει** — τα πραγματικά (`Support`, `Sales`) είναι στο
 [`plan/DECISIONS.md`](../plan/DECISIONS.md) και τα επιβεβαιώνει το script.
 
-**Ο κανόνας ασφαλείας:** άγνωστο ή μη αντιστοιχισμένο slug **δεν** ρίχνει το
-ticket — πάει στο default department. Ένα ticket σε λάθος department το
-μετακινεί ο agent σε δύο κλικ· ένα ticket που δεν δημιουργήθηκε ποτέ είναι
-χαμένος πελάτης.
+Το PUT απορρίπτει (422 `DEPARTMENT_NOT_IN_ORG`) κάθε γραμμή που δείχνει σε
+department εκτός του οργανισμού, λέγοντας **ποιο `key`** φταίει.
+
+**Η περιγραφή είναι το μόνο που καθοδηγεί το μοντέλο.** Γράψε τι ζητά ο
+πελάτης, όχι πώς λέγεται το τμήμα εσωτερικά: «προσφορές, τιμολόγηση, νέες
+συνδρομές, ερωτήσεις πριν την αγορά» δουλεύει· «τμήμα Β» όχι.
+
+**Κενή λίστα σημαίνει «όπως πριν»** (D3): κανένα πεδίο τμήματος στο συμβόλαιο
+με το LLM και κάθε ticket στο `zohoDeskDefaultDepartmentId`. Η ρύθμιση αυτή
+παραμένει υποχρεωτική και είναι η απάντηση στο «πού πάει το ticket όταν δεν
+υπάρχει αντιστοίχιση».
+
+**Ο κανόνας ασφαλείας άλλαξε** (D20). Όταν το μοντέλο δεν είναι σίγουρο για το
+τμήμα — `departmentConfidence` κάτω από το `llmDepartmentConfidenceThreshold`
+(default `0.7`) — **δεν δημιουργείται ticket**. Το μήνυμα πάει
+`NEEDS_REVIEW/LOW_DEPARTMENT_CONFIDENCE` και στον φάκελο `/Review`.
+
+Αυτό **δεν** είναι «ticket που δεν δημιουργήθηκε ποτέ»: το email κάθεται σε
+φάκελο που κοιτάζει άνθρωπος, με το `NEEDS_REVIEW` στη Mongo και ορατό στο
+shadow report. Κανένας πελάτης δεν χάνεται. Το εναλλακτικό — ticket στο
+προεπιλεγμένο τμήμα — παράγει σιωπηλά λάθος που **κανείς δεν ξέρει ότι είναι
+λάθος**, και είναι ακριβώς αυτό που η ενότητα ήθελε να αποφύγει.
+
+Αν τα review γεμίσουν, το πρόβλημα είναι οι **περιγραφές**, όχι το κατώφλι.
+Διόρθωσε πρώτα αυτές· το κατώφλι κατεβαίνει μόνο συνειδητά.
 
 ### Priority — γιατί **δεν** το αλλάζεις ελεύθερα
 

@@ -1,6 +1,6 @@
 # T39 — Το ticket πάει στο τμήμα που επέλεξε το LLM
 
-    Status: todo
+    Status: done
     Phase: 9
     depends_on: T37, T38
     blocks: T40

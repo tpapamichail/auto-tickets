@@ -1,6 +1,6 @@
 # T38 — Το LLM επιλέγει τμήμα
 
-    Status: todo
+    Status: done
     Phase: 9
     depends_on: T37
     blocks: T39
