@@ -1,4 +1,4 @@
-import type { SettingsChangeEntry } from '@auto-sales/shared';
+import type { SettingControl, SettingsChangeEntry } from '@auto-sales/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 
@@ -15,10 +15,19 @@ function change(overrides: Partial<SettingsChangeEntry> = {}): SettingsChangeEnt
 }
 
 async function mount(
-  props: { change: SettingsChangeEntry; controlType?: string },
+  props: { change: SettingsChangeEntry; control?: SettingControl },
 ) {
   return mountSuspended(HistoryDiff, { props });
 }
+
+const dispositionControl: SettingControl = {
+  type: 'choice',
+  options: [
+    { value: 'move', label: 'Μετακίνηση σε φάκελο' },
+    { value: 'label', label: 'Ετικέτα, χωρίς μετακίνηση' },
+    { value: 'both', label: 'Και τα δύο' },
+  ],
+};
 
 describe('HistoryDiff — πρωτόγονες τιμές', () => {
   it('αλλαγή με fromSource "db" δείχνει παλιό → νέο, χωρίς σημείωση αρχικοποίησης', async () => {
@@ -34,7 +43,7 @@ describe('HistoryDiff — πρωτόγονες τιμές', () => {
   it('boolean: false → true δείχνει όχι → ναι', async () => {
     const wrapper = await mount({
       change: change({ from: false, to: true }),
-      controlType: 'boolean',
+      control: { type: 'boolean' },
     });
 
     expect(wrapper.text()).toContain('όχι');
@@ -70,7 +79,7 @@ describe('HistoryDiff — string-list', () => {
         from: ['spam.example'],
         to: ['spam.example', 'ads.example'],
       }),
-      controlType: 'string-list',
+      control: { type: 'string-list' },
     });
 
     expect(wrapper.text()).toContain('προστέθηκαν');
@@ -85,7 +94,7 @@ describe('HistoryDiff — string-list', () => {
         from: ['spam.example', 'ads.example'],
         to: ['spam.example'],
       }),
-      controlType: 'string-list',
+      control: { type: 'string-list' },
     });
 
     expect(wrapper.text()).toContain('αφαιρέθηκαν');
@@ -99,7 +108,7 @@ describe('HistoryDiff — string-list', () => {
         from: ['spam.example'],
         to: ['spam.example'],
       }),
-      controlType: 'string-list',
+      control: { type: 'string-list' },
     });
 
     expect(wrapper.find('[data-testid="list-diff-empty"]').exists()).toBe(true);
@@ -127,7 +136,7 @@ describe('HistoryDiff — department-mapping-list', () => {
         from: [sales],
         to: [sales, support],
       }),
-      controlType: 'department-mapping-list',
+      control: { type: 'department-mapping-list' },
     });
 
     expect(wrapper.text()).toContain('Υποστήριξη');
@@ -141,7 +150,7 @@ describe('HistoryDiff — department-mapping-list', () => {
         from: [sales, support],
         to: [sales],
       }),
-      controlType: 'department-mapping-list',
+      control: { type: 'department-mapping-list' },
     });
 
     expect(wrapper.text()).toContain('διαγράφηκε');
@@ -155,7 +164,7 @@ describe('HistoryDiff — department-mapping-list', () => {
         from: [sales],
         to: [renamed],
       }),
-      controlType: 'department-mapping-list',
+      control: { type: 'department-mapping-list' },
     });
 
     expect(wrapper.text()).toContain('Πωλήσεις');
@@ -169,7 +178,7 @@ describe('HistoryDiff — department-mapping-list', () => {
         from: [sales],
         to: [{ ...sales }],
       }),
-      controlType: 'department-mapping-list',
+      control: { type: 'department-mapping-list' },
     });
 
     expect(wrapper.find('[data-testid="department-diff-empty"]').exists()).toBe(
@@ -190,5 +199,41 @@ describe('HistoryDiff — άλλο αντικείμενο', () => {
 
     expect(wrapper.text()).toContain('"a": 1');
     expect(wrapper.text()).toContain('"a": 2');
+  });
+});
+
+describe('HistoryDiff — choice (D24)', () => {
+  it('αλλαγή move → label αποδίδεται με τα δύο ελληνικά, όχι τις ωμές τιμές', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'zohoMailReviewDisposition',
+        from: 'move',
+        to: 'label',
+      }),
+      control: dispositionControl,
+    });
+
+    expect(wrapper.text()).toContain('Μετακίνηση σε φάκελο');
+    expect(wrapper.text()).toContain('Ετικέτα, χωρίς μετακίνηση');
+    expect(wrapper.text()).not.toContain('move');
+    expect(wrapper.text()).not.toContain('label');
+  });
+
+  it('Αρχικοποίηση δείχνει επίσης το ελληνικό, όχι την ωμή τιμή', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'zohoMailReviewDisposition',
+        from: 'move',
+        to: 'both',
+        fromSource: 'default',
+      }),
+      control: dispositionControl,
+    });
+
+    expect(wrapper.find('[data-testid="initialization-badge"]').exists()).toBe(
+      true,
+    );
+    expect(wrapper.text()).toContain('Και τα δύο');
+    expect(wrapper.text()).toContain('Μετακίνηση σε φάκελο');
   });
 });

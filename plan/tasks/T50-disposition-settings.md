@@ -1,6 +1,6 @@
 # T50 — Ρυθμίσεις: disposition ανά απόφαση και ετικέτες
 
-    Status: todo
+    Status: done
     Phase: 11
     depends_on: —
     blocks: T51, T52

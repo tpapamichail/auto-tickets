@@ -160,7 +160,7 @@ function changesOf(entry: SettingsHistoryEntry): SettingsHistoryEntry['changes']
                 <div class="text-sm font-medium" :title="change.key">
                   {{ labelOf(change.key) }}
                 </div>
-                <HistoryDiff :change="change" :control-type="fieldOf(change.key)?.control.type" />
+                <HistoryDiff :change="change" :control="fieldOf(change.key)?.control" />
               </li>
             </ul>
           </li>

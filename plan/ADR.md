@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D23), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D24), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -35,7 +35,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-sales', mode='get')
 τον θόρυβο (auto-replies, bulk, blocked domains) και ταιριάζει συνέχειες συζητήσεων,
 και ό,τι απομένει ταξινομείται από LLM (μέσω OpenRouter) σε δομημένο schema. Η
 απόφαση καταλήγει σε δημιουργία ticket, σχόλιο σε υπάρχον ticket, απόρριψη ή
-ανθρώπινο review — και το email μετακινείται στον αντίστοιχο φάκελο.
+ανθρώπινο review — και το email σημαίνεται ανάλογα, με μετακίνηση ή ετικέτα.
 
 Θεμελιώδης κανόνας του domain: τίποτα δεν πάει στα σκουπίδια σιωπηλά. Κάθε
 αμφιβολία, σφάλμα ή timeout καταλήγει σε NEEDS_REVIEW, ποτέ σε σιωπηλή απόρριψη.
@@ -44,7 +44,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-sales', mode='get')
 pipeline, βλέπει τι αποφασίστηκε, και εξηγεί γιατί ένα email κατέληξε εκεί που
 κατέληξε — χωρίς πρόσβαση στο filesystem και χωρίς restart.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D23, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D24, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
@@ -68,7 +68,7 @@ ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 ## ARCHITECTURE
 
 Δύο apps και ένα shared package (D21). Το apps/api είναι modular NestJS
-monolith, 99 αρχεία TS χωρίς τα specs. Layers όπως προκύπτουν από το γράφημα:
+monolith, ~100 αρχεία TS χωρίς τα specs. Layers όπως προκύπτουν από το γράφημα:
 
 - entry: ingestion/ (poller, watermark store, claim reaper), processing/
   (BullMQ worker + pipeline)
@@ -88,8 +88,8 @@ fetchContent, normalize, redact, ruleEngine, [llmClassifier], decide, act, final
 
 - act.stage.ts είναι το μοναδικό σημείο ελέγχου του shadowMode. Κανένα
   if (shadowMode) δεν επιτρέπεται μέσα στους Zoho clients.
-- finalize γράφει πρώτα στο Mongo· η μετακίνηση του email γίνεται τελευταία
-  και η αποτυχία της δεν αλλάζει το status.
+- finalize γράφει πρώτα στο Mongo· η σήμανση του email (disposeOf) γίνεται
+  τελευταία και η αποτυχία της δεν αλλάζει το status.
 
 Ροή ingestion: ο poller κάνει client-side watermark paging (το messages/view
 δέχεται μόνο start/limit, όχι φίλτρο receivedTime — D8), με overlap 10 λεπτών και
@@ -98,7 +98,8 @@ fetchContent, normalize, redact, ruleEngine, [llmClassifier], decide, act, final
 CLAIM_REAPER_STALE_MINUTES (D9).
 
 Ρυθμίσεις: Mongo, μετά env, μετά default (D17). Οι λειτουργικές ρυθμίσεις (μοντέλο,
-κατώφλια, folder/org/department IDs, blocked domains, shadow mode) ζουν στη Mongo
+κατώφλια, folder/label/org/department IDs, disposition ανά έκβαση, blocked domains,
+shadow mode) ζουν στη Mongo
 και διαβάζονται μόνο από τον SettingsService. Οι bootstrap ρυθμίσεις (runtime,
 υποδομή, κρυπτογραφία, secrets, region base URLs, HTTP timeouts,
 QUEUE_CONCURRENCY) μένουν στο .env και διαβάζονται μόνο από τον AppConfigService.
@@ -130,7 +131,7 @@ processed_messages και classification_audit. Καμία κλήση προς Z
 read-only: καμία ενέργεια πάνω σε μήνυμα.
 
 packages/shared: οι τύποι του wire contract και τα enums (statuses, decision
-paths, categories, DepartmentMapping, DTOs των admin endpoints), workspace
+paths, categories, DepartmentMapping, Disposition, DTOs των admin endpoints), workspace
 dependency και των δύο apps. Αλλαγή συμβολαίου σπάει compile, όχι runtime. Το
 apps/web κάνει alias στην πηγή (packages/shared/src) επειδή το dist είναι
 CommonJS για χάρη του Nest.
@@ -166,11 +167,21 @@ CommonJS για χάρη του Nest.
 - priority ευθυγραμμισμένο με το picklist του Desk (D13) — Normal, Medium, High,
   χωρίς μεταφραστικό στρώμα. Το Low και το Urgent της αρχικής προδιαγραφής θα
   απορρίπτονταν από το Desk.
-- Κάθε μήνυμα καταλήγει σε φάκελο (D16) — TICKETED στο /Ticketed, SKIPPED στο
-  /Skipped, NEEDS_REVIEW στο /Review. Το status στη Mongo και ο φάκελος στο Zoho
-  λένε το ίδιο πράγμα με το ίδιο όνομα.
-- Το app δεν δημιουργεί ποτέ φακέλους (D15) — μόνο επικυρώνει. Τους δημιουργεί
-  idempotent το scripts/zoho-discover.mjs --create-folders.
+- Κάθε μήνυμα σημαίνεται με disposition ανά έκβαση (D16, αναθεωρημένο από D24) —
+  move (φάκελος, προεπιλογή), label (ετικέτα, το μήνυμα μένει), ή both.
+  Προεπιλογή move σε TICKETED στο /Ticketed, SKIPPED στο /Skipped, NEEDS_REVIEW
+  στο /Review — το status στη Mongo και ο φάκελος στο Zoho λένε το ίδιο πράγμα
+  με το ίδιο όνομα. Ο φάκελος-προορισμού δεν είναι πια στατικά υποχρεωτικός· η
+  απαίτηση είναι σημασιολογική, ανά disposition (readiness gate + PUT validation,
+  όχι τύπος του compiler).
+- Σε both η ετικέτα μπαίνει πριν τη μετακίνηση (D24) — αν το μήνυμα φύγει πρώτα
+  και μετά αποτύχει η ετικέτα, έχει ήδη φύγει από τα μάτια του ανθρώπου με
+  ελλιπή σήμανση. Το markAsRead τρέχει μόνο μετά από επιτυχή μετακίνηση: μήνυμα
+  που μένει στο inbox και σημαίνεται διαβασμένο χάνει την ορατότητα για την
+  οποία δεν μετακινήθηκε.
+- Το app δεν δημιουργεί ποτέ φάκελο ή ετικέτα (D15, D24) — μόνο επικυρώνει. Τους
+  φακέλους τους δημιουργεί idempotent το scripts/zoho-discover.mjs
+  --create-folders· δεν υπάρχει αντίστοιχο --create-labels.
 - Validation στο PUT, όχι στο boot (D18/D19) — οι έλεγχοι τρέχουν μόνο όταν το
   υποψήφιο snapshot έχει όλα όσα χρειάζονται, πάνω στις προτεινόμενες τιμές
   συγχωνευμένες με τις τρέχουσες. Μπλοκάρει μόνο το βέβαιο όχι (missing,
@@ -181,13 +192,17 @@ CommonJS για χάρη του Nest.
 - Η φόρμα ρυθμίσεων παράγεται από το schema, δεν γράφεται στο χέρι — ολόκληρη
   χτίζεται από το GET /admin/settings/schema. Καμία ρύθμιση δεν αναφέρεται με το
   όνομά της στο apps/web· ό,τι μπαίνει στο SETTINGS_DEFINITION του api
-  εμφανίζεται στο UI μόνο του.
+  εμφανίζεται στο UI μόνο του. Το ίδιο control τροφοδοτεί και το ιστορικό, ώστε
+  φόρμα και ιστορικό να λένε το ίδιο πράγμα με τα ίδια λόγια.
 - Ποτέ περιεχόμενο email στα logs — μόνο IDs, decisions, μετρικές. Κάθε log line
   φέρει zohoMessageId ως correlation id. Το redactor.ts καθαρίζει passwords, IBAN,
   κάρτες, ΑΦΜ πριν φύγει οτιδήποτε προς το LLM.
 - Καμία δικτυακή κλήση στα unit tests — Zoho Mail/Desk, OpenRouter, Mongo, Redis
   πάντα mocked. Ονόματα tests περιγράφουν συμπεριφορά, όχι υλοποίηση.
-- Κανένα ID hardcoded — org, department, folders, base URLs πάντα από
+- Τα σχήματα του Zoho επαληθεύονται ζωντανά πριν γραφτεί fixture (D15, D24) — η
+  τεκμηρίωση έχει αποδειχθεί λάθος σε πέντε σημεία, και τα λάθη επιβίωσαν σε 790
+  πράσινα tests επειδή τα fixtures ήταν γραμμένα από αυτήν.
+- Κανένα ID hardcoded — org, department, folders, labels, base URLs πάντα από
   env/settings (D1, D14).
 
 ## TRADEOFFS
@@ -234,12 +249,25 @@ CommonJS για χάρη του Nest.
 - Το UI δεν δείχνει το σώμα του email (D23). Δεν αποθηκεύεται πουθενά· το
   κοντινότερο είναι το redactedInput του audit. Για το πλήρες κείμενο ο
   χειριστής ανοίγει το Zoho Mail με το zohoMessageId που του δίνει το UI.
+- Το ιστορικό δείχνει folder και label IDs ωμά, όχι ονόματα (D23). Η μετάφραση
+  θα απαιτούσε ζωντανή κλήση στο Zoho ανά προβολή σελίδας. Οι τιμές choice
+  μεταφράζονται κανονικά — τα ελληνικά τους είναι τοπικά, μέσα στο schema.
 - Το monorepo κόστισε μία μετακίνηση που άγγιξε κάθε path (D21) — tsconfig,
   jest, nest-cli, docs, εντολές. Έγινε με git mv σε αποκλειστικό task, χωρίς
   καμία αλλαγή συμπεριφοράς.
 - Χτίζουμε στο demo Desk org (D14). Το production org 660405058 (Pointer)
   επιστρέφει 403 με το τρέχον token· η υλοποίηση γίνεται στο 919565358. Η μετάβαση
   θέλει νέο refresh token και diff των δύο discovery snapshots.
+- Σε disposition label το inbox δεν αδειάζει ποτέ (D24). Ο poller ξαναβλέπει το
+  ίδιο μήνυμα σε κάθε κύκλο και το απορρίπτει στο claim (idempotent, καμία διπλή
+  επεξεργασία) — αλλά «πόσο γεμάτο είναι το inbox» παύει να είναι δείκτης υγείας.
+  Σχεδιασμός, όχι διαρροή: η εναλλακτική (μετακίνηση) ήταν το ίδιο το πρόβλημα
+  που το D24 λύνει.
+- Η ανάγνωση της λίστας ετικετών χρειάζεται scope που το σημερινό
+  ZOHO_MAIL_REFRESH_TOKEN δεν έχει (D24) — GET /api/accounts/{id}/labels απαντά
+  401 INVALID_OAUTHSCOPE, το discovery endpoint το μεταφράζει σε 502. Η εφαρμογή
+  ετικέτας δεν επηρεάζεται (αρκεί το υπάρχον ZohoMail.messages.UPDATE). Διόρθωση:
+  νέο Generate Code για Mail με το scope ανάγνωσης ετικετών.
 
 ## PHILOSOPHY
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SettingsChangeEntry } from '@auto-sales/shared';
+import type { SettingControl, SettingsChangeEntry } from '@auto-sales/shared';
 import { computed } from 'vue';
 
 import { formatJson } from '~/utils/format';
@@ -25,10 +25,10 @@ import {
  */
 const props = defineProps<{
   change: SettingsChangeEntry;
-  controlType?: string;
+  control?: SettingControl;
 }>();
 
-const shape = computed(() => shapeOf(props.controlType, props.change.to));
+const shape = computed(() => shapeOf(props.control?.type, props.change.to));
 const isInitialization = computed(() => props.change.fromSource !== 'db');
 
 const sourceLabel = computed<string | null>(() => {
@@ -50,10 +50,10 @@ const departmentDiff = computed(() =>
 );
 
 const fromDisplay = computed(() =>
-  formatSettingValue(props.change.from, shape.value),
+  formatSettingValue(props.change.from, shape.value, props.control),
 );
 const toDisplay = computed(() =>
-  formatSettingValue(props.change.to, shape.value),
+  formatSettingValue(props.change.to, shape.value, props.control),
 );
 
 function departmentBadge(status: 'added' | 'removed' | 'changed'): {

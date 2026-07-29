@@ -21,7 +21,7 @@ import { basename } from 'node:path';
 
 import {
   C, say, head, ok, warn, fail,
-  loadEnv, need, getAccessToken, post, tryGet,
+  loadEnv, need, getAccessToken, post, get, tryGet, describeAuthError,
 } from './zoho-common.mjs';
 
 const OUT_DIR = '.zoho-discovery';
@@ -39,6 +39,38 @@ const WORK_FOLDERS = ['Review', 'Ticketed', 'Skipped'];
 // zoho-attachments-probe.mjs τα χρειάζεται αυτούσια. Re-export εδώ ό,τι
 // καλύπτει το zoho-discover.test.mjs, ώστε το test να μη χρειαστεί αλλαγή.
 export { describeAuthError } from './zoho-common.mjs';
+
+/**
+ * Μαπάρει την ωμή απάντηση του `/labels` σε `{labelId, name}` — αμυντικά,
+ * γιατί το σχήμα **δεν** έχει ζωντανό snapshot (το scope λείπει, D24). Ίδιο
+ * σκεπτικό με το `MailLabel` του api: ποτέ κενό όνομα, fallback στο id.
+ */
+export function toLabelList(json) {
+  return (json?.data ?? []).map((l) => {
+    const labelId = String(l.labelId ?? l.id ?? '');
+    return { labelId, name: l.labelName ?? l.name ?? labelId };
+  });
+}
+
+/**
+ * Μήνυμα για αποτυχία ανάγνωσης ετικετών, στο μοτίβο του υπάρχοντος μηνύματος
+ * για `folders.CREATE` (`discoverMail`, --create-folders): ποιο scope λείπει
+ * και τι να κάνει ο χρήστης. Δεν πετά ποτέ — απλή string, ο καλών αποφασίζει
+ * τι θα κάνει (D24: το 401 INVALID_OAUTHSCOPE είναι αναμενόμενη κατάσταση
+ * σήμερα, όχι σφάλμα του script).
+ */
+export function describeLabelsScopeError(status, json) {
+  const code = json?.errorCode;
+  if (status === 401 && (code === 'INVALID_OAUTHSCOPE' || !code)) {
+    return (
+      `${status}${code ? ` ${code}` : ''} — λείπει scope ανάγνωσης ετικετών από το σημερινό token (D24, αναμενόμενο μέχρι να ανανεωθεί).\n` +
+      '    Κατά την τεκμηρίωση του Zoho (όχι ζωντανά επιβεβαιωμένο, δες D15 για το γιατί δεν την εμπιστευόμαστε τυφλά): ZohoMail.tags.READ.\n' +
+      '    Κάνε νέο Generate Code για Mail προσθέτοντας το scope, μετά:\n' +
+      '    pnpm zoho:discover --exchange-code <code> --service MAIL'
+    );
+  }
+  return describeAuthError(status, json);
+}
 
 /** Ανταλλαγή authorization code → refresh token (μιας χρήσης, λήγει γρήγορα). */
 async function exchangeCode(env, code, service) {
@@ -148,7 +180,31 @@ async function discoverMail(env) {
   }
   say(`    ${C.dim}(όλοι οι φάκελοι είναι στο snapshot)${C.r}`);
 
-  return { account, accounts: list, folders };
+  // Ετικέτες (D24) — GET /labels. Καμία δημιουργία (χωρίς --create-labels,
+  // δεν υπάρχει τέτοια απόφαση, δες plan/tasks/T53). Το try/catch είναι
+  // σκόπιμα ξεχωριστό από τη λίστα φακέλων παραπάνω: ό,τι κι αν συμβεί εδώ
+  // (401 λόγω scope, timeout, ό,τι άλλο) δεν πρέπει να επηρεάσει τους
+  // φακέλους — αυτοί έχουν ήδη τυπωθεί.
+  let labels = [];
+  try {
+    const labelsUrl = `${env.ZOHO_MAIL_BASE_URL}/api/accounts/${account.accountId}/labels`;
+    const labelsRaw = await get(labelsUrl, token);
+    if (labelsRaw.ok) {
+      labels = toLabelList(labelsRaw.json);
+    } else {
+      warn(`Ετικέτες: ${describeLabelsScopeError(labelsRaw.status, labelsRaw.json)}`);
+    }
+  } catch (e) {
+    warn(`Ετικέτες: ${e.message}`);
+  }
+
+  say(`\n  ${C.b}Labels${C.r} ${C.dim}(${labels.length})${C.r}`);
+  for (const l of labels) say(`    ${l.labelId.padEnd(20)} ${l.name}`);
+  if (!labels.length) {
+    say(`    ${C.dim}(καμία — δες το μήνυμα scope παραπάνω, ή ο λογαριασμός δεν έχει ετικέτες)${C.r}`);
+  }
+
+  return { account, accounts: list, folders, labels };
 }
 
 /**
@@ -298,10 +354,10 @@ async function discoverDesk(env) {
 function printEnvLines(mail, desk) {
   head('Γραμμές για το .env');
 
-  const pick = (folders, ...names) => {
+  const pick = (items, idField, ...names) => {
     for (const n of names) {
-      const f = folders.find((x) => x.name.toLowerCase() === n.toLowerCase());
-      if (f) return f.folderId;
+      const it = items.find((x) => x.name.toLowerCase() === n.toLowerCase());
+      if (it) return it[idField];
     }
     return null;
   };
@@ -309,14 +365,26 @@ function printEnvLines(mail, desk) {
   const lines = [];
   if (mail) {
     lines.push(`ZOHO_MAIL_ACCOUNT_ID=${mail.account.accountId}`);
-    const inbox = pick(mail.folders, 'Inbox');
-    const review = pick(mail.folders, 'Review', 'NeedsReview', 'Needs Review');
-    const ticketed = pick(mail.folders, 'Ticketed', 'Done');
-    const skipped = pick(mail.folders, 'Skipped', 'Skip');
+    const inbox = pick(mail.folders, 'folderId', 'Inbox');
+    const review = pick(mail.folders, 'folderId', 'Review', 'NeedsReview', 'Needs Review');
+    const ticketed = pick(mail.folders, 'folderId', 'Ticketed', 'Done');
+    const skipped = pick(mail.folders, 'folderId', 'Skipped', 'Skip');
     lines.push(`ZOHO_MAIL_INBOX_FOLDER_ID=${inbox ?? '← διάλεξε από τη λίστα Folders'}`);
-    lines.push(`ZOHO_MAIL_REVIEW_FOLDER_ID=${review ?? '← φτιάξε φάκελο "Review" και ξανατρέξε'}`);
-    lines.push(`ZOHO_MAIL_TICKETED_FOLDER_ID=${ticketed ?? '← φτιάξε φάκελο "Ticketed" και ξανατρέξε'}`);
-    lines.push(`ZOHO_MAIL_SKIPPED_FOLDER_ID=${skipped ?? '← φτιάξε φάκελο "Skipped" και ξανατρέξε'}`);
+    // Οι τρεις φάκελοι-προορισμοί είναι πλέον προαιρετικοί (D24): χρειάζονται
+    // μόνο όταν το αντίστοιχο ZOHO_MAIL_*_DISPOSITION είναι move ή both.
+    lines.push(`ZOHO_MAIL_REVIEW_FOLDER_ID=${review ?? '← φτιάξε φάκελο "Review" και ξανατρέξε (μόνο αν disposition=move|both)'}`);
+    lines.push(`ZOHO_MAIL_TICKETED_FOLDER_ID=${ticketed ?? '← φτιάξε φάκελο "Ticketed" και ξανατρέξε (μόνο αν disposition=move|both)'}`);
+    lines.push(`ZOHO_MAIL_SKIPPED_FOLDER_ID=${skipped ?? '← φτιάξε φάκελο "Skipped" και ξανατρέξε (μόνο αν disposition=move|both)'}`);
+
+    // Ετικέτες (D24) — χρειάζονται μόνο σε disposition=label|both. Χωρίς το
+    // scope ZohoMail.tags.READ το mail.labels είναι κενό (δες discoverMail) —
+    // οι γραμμές τυπώνονται πάντα, με το ίδιο fallback υπόδειξης.
+    const reviewLabel = pick(mail.labels, 'labelId', 'Review', 'NeedsReview', 'Needs Review');
+    const ticketedLabel = pick(mail.labels, 'labelId', 'Ticketed', 'Done');
+    const skippedLabel = pick(mail.labels, 'labelId', 'Skipped', 'Skip');
+    lines.push(`ZOHO_MAIL_REVIEW_LABEL_ID=${reviewLabel ?? '← προαιρετικό, μόνο αν disposition=label|both'}`);
+    lines.push(`ZOHO_MAIL_TICKETED_LABEL_ID=${ticketedLabel ?? '← προαιρετικό, μόνο αν disposition=label|both'}`);
+    lines.push(`ZOHO_MAIL_SKIPPED_LABEL_ID=${skippedLabel ?? '← προαιρετικό, μόνο αν disposition=label|both'}`);
   }
   if (desk) {
     lines.push(`ZOHO_DESK_ORG_ID=${desk.org.orgId}`);
@@ -326,7 +394,7 @@ function printEnvLines(mail, desk) {
 
   say();
   for (const l of lines) say(`  ${l}`);
-  say(`\n  ${C.dim}Οι φάκελοι Review/Ticketed/Skipped μαντεύονται από το όνομα — επιβεβαίωσέ τους.${C.r}`);
+  say(`\n  ${C.dim}Οι φάκελοι Review/Ticketed/Skipped και οι αντίστοιχες ετικέτες μαντεύονται από το όνομα — επιβεβαίωσέ τους.${C.r}`);
 }
 
 // ── snapshot ─────────────────────────────────────────────────
@@ -337,7 +405,12 @@ function writeSnapshot(mail, desk, label) {
   const snapshot = {
     capturedAt: new Date().toISOString(),
     label,
-    mail: mail && { account: mail.account, accounts: mail.accounts, folders: mail.folders },
+    mail: mail && {
+      account: mail.account,
+      accounts: mail.accounts,
+      folders: mail.folders,
+      labels: mail.labels,
+    },
     desk: desk && {
       org: desk.org,
       orgs: desk.orgs,
@@ -381,6 +454,11 @@ function runDiff(fileA, fileB) {
 
   diffLists('Mail folders', a.mail?.folders, b.mail?.folders,
     (f) => f.name, (f) => `${f.name} · ${f.folderId}`);
+
+  // Παλιά snapshots δεν έχουν labels (πριν το T53) — diffLists δέχεται
+  // undefined όπως κάθε άλλη λίστα εδώ.
+  diffLists('Mail labels', a.mail?.labels, b.mail?.labels,
+    (l) => l.name, (l) => `${l.name} · ${l.labelId}`);
 
   diffLists('Desk departments', a.desk?.departments, b.desk?.departments,
     (d) => d.name, (d) => `${d.name} · ${d.id}${d.isDefault ? ' (default)' : ''}`);

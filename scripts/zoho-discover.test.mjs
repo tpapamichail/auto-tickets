@@ -9,7 +9,9 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveOrgTargets, describeAuthError } from './zoho-discover.mjs';
+import {
+  resolveOrgTargets, describeAuthError, toLabelList, describeLabelsScopeError,
+} from './zoho-discover.mjs';
 
 const ORGS = [
   { orgId: '660405058', name: 'Pointer', portal: 'pointergr' },
@@ -90,5 +92,57 @@ describe('describeAuthError', () => {
     const msg = describeAuthError(500, { boom: true });
     assert.match(msg, /500/);
     assert.match(msg, /boom/);
+  });
+});
+
+describe('toLabelList (D24, σχήμα χωρίς ζωντανό snapshot)', () => {
+  test('μαπάρει labelId/labelName σε {labelId, name}', () => {
+    const list = toLabelList({ data: [{ labelId: 'L1', labelName: 'Review' }] });
+    assert.deepEqual(list, [{ labelId: 'L1', name: 'Review' }]);
+  });
+
+  test('ετικέτα χωρίς όνομα παίρνει το labelId ως όνομα', () => {
+    const list = toLabelList({ data: [{ labelId: 'L2' }] });
+    assert.deepEqual(list, [{ labelId: 'L2', name: 'L2' }]);
+  });
+
+  test('κενό ή απόν data δίνει άδεια λίστα χωρίς exception', () => {
+    assert.deepEqual(toLabelList({ data: [] }), []);
+    assert.deepEqual(toLabelList({}), []);
+    assert.deepEqual(toLabelList(null), []);
+  });
+});
+
+describe('describeLabelsScopeError (D24 — GET /labels χωρίς scope)', () => {
+  test('401 INVALID_OAUTHSCOPE δίνει χρήσιμο μήνυμα με το scope και την εντολή διόρθωσης — δεν πετά', () => {
+    const msg = describeLabelsScopeError(401, {
+      errorCode: 'INVALID_OAUTHSCOPE',
+      message: 'OAuth scope mismatch',
+    });
+    assert.match(msg, /401/);
+    assert.match(msg, /INVALID_OAUTHSCOPE/);
+    assert.match(msg, /ZohoMail\.tags\.READ/);
+    assert.match(msg, /zoho:discover --exchange-code/);
+  });
+
+  test('401 χωρίς errorCode αποδίδεται στο ίδιο σενάριο scope', () => {
+    const msg = describeLabelsScopeError(401, {});
+    assert.match(msg, /scope/i);
+    assert.match(msg, /ZohoMail\.tags\.READ/);
+  });
+
+  test('άλλο status (π.χ. 500) πέφτει στο γενικό describeAuthError, όχι στο μήνυμα scope', () => {
+    const msg = describeLabelsScopeError(500, { boom: true });
+    assert.doesNotMatch(msg, /ZohoMail\.tags\.READ/);
+    assert.match(msg, /500/);
+  });
+
+  test('OAUTH_ORG_MISMATCH σε 403 δεν αναφέρεται ως θέμα scope ετικετών', () => {
+    const msg = describeLabelsScopeError(403, {
+      errorCode: 'OAUTH_ORG_MISMATCH',
+      message: 'not valid for this organization',
+    });
+    assert.doesNotMatch(msg, /ZohoMail\.tags\.READ/);
+    assert.match(msg, /OAUTH_ORG_MISMATCH/);
   });
 });

@@ -1,4 +1,4 @@
-import type { DepartmentMapping } from '@auto-sales/shared';
+import type { DepartmentMapping, SettingControl } from '@auto-sales/shared';
 
 import { EMPTY_VALUE, formatJson } from './format';
 
@@ -71,10 +71,30 @@ export function formatPrimitive(value: unknown): string {
   return String(value);
 }
 
+/**
+ * Το ελληνικό μιας τιμής `choice`, όπως το βλέπει ο χειριστής στη φόρμα
+ * (`control.options[].label`) — π.χ. `move` → «Μετακίνηση σε φάκελο» (D24).
+ *
+ * Fallback στην ωμή τιμή, ποτέ κενό: το ιστορικό κρατά τιμές γραμμένες με
+ * παλιότερο schema — μια επιλογή που καταργήθηκε πρέπει να φαίνεται ως ό,τι
+ * ήταν, όχι να εξαφανίζεται. Ίδιο σκεπτικό με το «μάντεψε από το σχήμα» του
+ * `shapeOf` για άγνωστα κλειδιά.
+ */
+export function formatChoice(value: unknown, control?: SettingControl): string {
+  if (control?.type === 'choice') {
+    const match = control.options.find((option) => option.value === value);
+    if (match !== undefined) {
+      return match.label;
+    }
+  }
+  return formatPrimitive(value);
+}
+
 /** Μια ολόκληρη τιμή (όχι diff) — π.χ. για να δειχτεί «αρχικοποιήθηκε σε X». */
 export function formatSettingValue(
   value: unknown,
   shape: SettingValueShape,
+  control?: SettingControl,
 ): string {
   switch (shape) {
     case 'string-list':
@@ -91,7 +111,7 @@ export function formatSettingValue(
     case 'object':
       return formatJson(value);
     default:
-      return formatPrimitive(value);
+      return formatChoice(value, control);
   }
 }
 

@@ -1,6 +1,6 @@
 # T51 — Act stage: έκβαση αντί για μετακίνηση
 
-    Status: todo
+    Status: done
     Phase: 11
     depends_on: T49, T50
     blocks: T53

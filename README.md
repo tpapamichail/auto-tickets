@@ -77,9 +77,14 @@ flowchart TD
   ACT --> FIN
 ```
 
-Μετά το `finalize`: `NEEDS_REVIEW` → φάκελος **Review**, `SKIP` → φάκελος
-**Skipped**, ό,τι έγινε ticket (`CREATE_TICKET`/`APPEND_TO_TICKET`) → φάκελος
-**Ticketed**. Κάθε μήνυμα καταλήγει σε φάκελο — το inbox αδειάζει (D16).
+Μετά το `finalize`, κάθε έκβαση σημαίνεται με μια από τρεις **dispositions**,
+ρυθμιζόμενη ξεχωριστά ανά έκβαση (D24): `move` (μετακίνηση σε φάκελο —
+προεπιλογή, η συμπεριφορά του D16), `label` (ετικέτα, το μήνυμα μένει στο
+inbox) ή `both`. Με την προεπιλογή: `NEEDS_REVIEW` → φάκελος **Review**,
+`SKIP` → φάκελος **Skipped**, ό,τι έγινε ticket
+(`CREATE_TICKET`/`APPEND_TO_TICKET`) → φάκελος **Ticketed** — και το inbox
+αδειάζει. Σε `label` το μήνυμα μένει εκεί που είναι· το inbox **δεν**
+αδειάζει ποτέ, σκόπιμα (δες «Ρύθμιση disposition ανά έκβαση» παρακάτω).
 
 ## Δομή του repo
 
@@ -202,6 +207,9 @@ openssl rand -hex 24     # → ADMIN_BEARER_TOKEN (ελάχιστο 16 χαρα�
 
    > Το `folders.CREATE` χρειάζεται **μόνο** για το βήμα 6
    > (`--create-folders`). Το ίδιο το app δεν δημιουργεί ποτέ φακέλους (D15).
+   > Αν σκοπεύεις να χρησιμοποιήσεις **ετικέτες** αντί για φακέλους (D24), δες
+   > το βήμα 7 πριν κάνεις Generate Code — η ανάγνωση της λίστας ετικετών
+   > θέλει ένα ακόμη scope που δεν είναι εδώ.
 
 3. **Generate Code #2 — Desk.** Scope:
 
@@ -261,7 +269,54 @@ pnpm zoho:discover --create-folders
 Μετά, βάλε τα `folderId` που τυπώθηκαν στα `ZOHO_MAIL_REVIEW_FOLDER_ID`,
 `ZOHO_MAIL_TICKETED_FOLDER_ID` και `ZOHO_MAIL_SKIPPED_FOLDER_ID`.
 
-### 7. OpenRouter
+### 7. Ρύθμιση disposition ανά έκβαση — φάκελος, ετικέτα, ή και τα δύο (D24)
+
+Ο φάκελος του βήματος 6 δεν είναι πια ο μόνος τρόπος να δείξει το σύστημα τι
+έκανε. Κάθε έκβαση (`Review`/`Ticketed`/`Skipped`) έχει **δικό της**
+`ZOHO_MAIL_*_DISPOSITION`, με τρεις τιμές:
+
+| Τιμή | Τι κάνει | Φάκελος/ετικέτα χρειάζεται |
+|---|---|---|
+| `move` (**default**) | Μετακίνηση σε φάκελο — η συμπεριφορά του D16. | `ZOHO_MAIL_*_FOLDER_ID` |
+| `label` | Ετικέτα Zoho Mail· το μήνυμα **μένει** στο inbox. | `ZOHO_MAIL_*_LABEL_ID` |
+| `both` | Και τα δύο. | και τα δύο IDs |
+
+Χωρίς καμία αλλαγή, όλα μένουν `move` — κανένα υπάρχον περιβάλλον δεν αλλάζει
+συμπεριφορά. Το φάκελος-προορισμού παύει να είναι **υποχρεωτική** ρύθμιση: αν
+μια έκβαση είναι `label`, ο αντίστοιχος φάκελος μπορεί να μείνει κενός· το
+readiness ζητά μόνο ό,τι το επιλεγμένο disposition όντως χρειάζεται
+(`DISPOSITION_TARGET_MISSING` αν λείπει).
+
+> **Σε `label` το inbox δεν αδειάζει ποτέ.** Το μήνυμα μένει εκεί που είναι
+> και σημειώνεται με ετικέτα — αυτό είναι το **σχεδιασμένο** τίμημα του D24,
+> όχι διαρροή: ο poller ξαναβλέπει το ίδιο μήνυμα σε κάθε κύκλο, το claim
+> είναι idempotent οπότε δεν ξαναγίνεται τίποτα, αλλά «πόσο γεμάτο είναι το
+> inbox» παύει να είναι δείκτης υγείας του συστήματος.
+
+**Η εφαρμογή ετικέτας δεν χρειάζεται νέο scope** — το υπάρχον
+`ZohoMail.messages.UPDATE` αρκεί, επιβεβαιωμένο ζωντανά (D24). Αυτό που
+**χρειάζεται** νέο scope είναι μόνο η **λίστα** ετικετών του discovery
+(`GET /admin/discovery/mail/labels`, και το αντίστοιχο τμήμα του
+`pnpm zoho:discover`): το σημερινό `ZOHO_MAIL_REFRESH_TOKEN` απαντά `401
+INVALID_OAUTHSCOPE` σε αυτό το endpoint — **αναμενόμενο σήμερα**, όχι bug.
+Αν δεις `502` από το `/admin/discovery/mail/labels` ή προειδοποίηση για
+ετικέτες στο `pnpm zoho:discover`, αυτός είναι ο λόγος.
+
+Μέχρι να ανανεωθεί το token: βρες το `labelId` με το μάτι (Zoho Mail → labels
+→ πληροφορίες ετικέτας στο URL) ή δώσ' το απευθείας στο `ZOHO_MAIL_*_LABEL_ID`
+— η **εφαρμογή** δουλεύει κανονικά ακόμη κι όταν η **ανάγνωση** της λίστας
+δεν δουλεύει. Για να δουλέψει και η ανάγνωση, χρειάζεται νέο **Generate
+Code** για Mail (ίδια διαδικασία με το βήμα 4) που να προσθέτει το scope
+ανάγνωσης ετικετών· κατά την τεκμηρίωση του Zoho είναι `ZohoMail.tags.READ`
+(οι ετικέτες λέγονται «tags» στο namespace των scopes — **δεν** το έχουμε
+ζωντανά επιβεβαιώσει, δες D15 για το γιατί δεν εμπιστευόμαστε τυφλά την
+τεκμηρίωση του Zoho):
+
+```bash
+pnpm zoho:discover --exchange-code <code> --service MAIL
+```
+
+### 8. OpenRouter
 
 Το `OPENROUTER_MODEL` **πρέπει** να είναι μοντέλο που δηλώνει
 `structured_outputs` στα `supported_parameters` του OpenRouter. Αλλιώς
@@ -289,7 +344,7 @@ nvidia/nemotron-nano-9b-v2:free
 openai/gpt-oss-20b:free
 ```
 
-### 8. Τρέξιμο — api και web
+### 9. Τρέξιμο — api και web
 
 Μία εντολή σηκώνει και τα δύο σε watch mode:
 
@@ -323,7 +378,7 @@ POLLER_ENABLED=false pnpm dev         # ή: POLLER_ENABLED=false node apps/api/d
 Χωρίς αυτό, και μόνο το boot ξεκινά κύκλο polling προς το πραγματικό API.
 Ο worker, ο claim reaper και όλα τα endpoints δουλεύουν κανονικά.
 
-### 9. Ρύθμιση από το UI
+### 10. Ρύθμιση από το UI
 
 Οι **λειτουργικές** ρυθμίσεις (λογαριασμός, φάκελοι, org, τμήμα, μοντέλο,
 κατώφλια, shadow mode) δεν χρειάζεται να μπουν στο `.env`: το σύστημα σηκώνεται
@@ -344,7 +399,7 @@ POLLER_ENABLED=false pnpm dev         # ή: POLLER_ENABLED=false node apps/api/d
 Το ιστορικό των αλλαγών (ποιος, πότε, τι άλλαξε) είναι στο
 **<http://localhost:3001/history>**.
 
-### 10. Επαλήθευση
+### 11. Επαλήθευση
 
 ```bash
 export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' apps/api/.env | cut -d= -f2-)"
@@ -381,8 +436,8 @@ triage_settings_problems       gauge    labels: code (MISSING_SETTING, …)
 
 ## Τι λείπει πριν το **πρώτο πραγματικό** τρέξιμο
 
-Ο κώδικας είναι ολοκληρωμένος (1313 unit tests του api, 113 e2e, 277 tests του
-web, 62 των scripts — όλα πράσινα). Τα παρακάτω είναι **λειτουργικά** κενά που
+Ο κώδικας είναι ολοκληρωμένος (1419 unit tests του api, 123 e2e, 305 tests του
+web, 73 των scripts — όλα πράσινα). Τα παρακάτω είναι **λειτουργικά** κενά που
 πρέπει να κλείσουν πριν βγει από το shadow mode:
 
 1. **Χτίζουμε στο demo Desk org `919565358`** (`pointergr1774953979901`). Το
@@ -409,8 +464,11 @@ web, 62 των scripts — όλα πράσινα). Τα παρακάτω είν�
 - **Οι τρεις φάκελοι εργασίας υπάρχουν** (2026-07-29): `Review`, `Ticketed` και
   `Skipped` δημιουργήθηκαν με `pnpm zoho:discover --create-folders` (D15, D16)
   και τα IDs τους είναι στο `apps/api/.env`. Το readiness τα επικυρώνει σε κάθε
-  έλεγχο — `settings: up` σημαίνει ότι και τα τέσσερα folder IDs υπάρχουν όντως
-  στον λογαριασμό.
+  έλεγχο — `settings: up` σημαίνει ότι το inbox και ό,τι folder id χρησιμοποιεί
+  το ενεργό disposition υπάρχουν όντως στον λογαριασμό (από το D24 οι τρεις
+  φάκελοι-προορισμοί δεν είναι πια υποχρεωτικοί από μόνοι τους — μόνο όταν το
+  disposition της αντίστοιχης έκβασης τους ζητά, δες «Ρύθμιση disposition ανά
+  έκβαση» στο setup).
 - **Το σύστημα έχει τρέξει εκτός shadow mode**: υπάρχουν μηνύματα με
   `shadowMode: false` και πραγματικό `deskTicketId`, δηλαδή η αλυσίδα
   poll → classify → act → finalize έχει δουλέψει άκρη σε άκρη με πραγματικά
@@ -440,9 +498,12 @@ web, 62 των scripts — όλα πράσινα). Τα παρακάτω είν�
   θέση στην pipeline (δες D16 για το γιατί). Ο παλιός `Processed` μένει στον
   λογαριασμό, ανέπαφος και αδιαχείριστος πια από το script.
 - Ο **έλεγχος των folder IDs υπάρχει**: το `ZohoMailClient` καλεί
-  `listFolders()` και επικυρώνει και τα **τέσσερα** `ZOHO_MAIL_*_FOLDER_ID`
-  (D15, D16). Από το D18 ο έλεγχος **δεν τρέχει στο boot** αλλά στο readiness
-  (`GET /health/ready`, με cache 30''). Τρία σημεία που αξίζει να ξέρεις:
+  `listFolders()` και επικυρώνει το `ZOHO_MAIL_INBOX_FOLDER_ID` πάντα, και τα
+  τρία `ZOHO_MAIL_{REVIEW,TICKETED,SKIPPED}_FOLDER_ID` **μόνο** όσα από αυτά
+  χρησιμοποιεί το ενεργό disposition — με την προεπιλογή `move` παντού είναι
+  και τα τέσσερα, όπως πριν (D15, D16, D24). Από το D18 ο έλεγχος **δεν
+  τρέχει στο boot** αλλά στο readiness (`GET /health/ready`, με cache 30'').
+  Τρία σημεία που αξίζει να ξέρεις:
   - Folder ID που **δεν υπάρχει** στον λογαριασμό δίνει `503` με
     `FOLDER_NOT_FOUND` και τα ονόματα των μεταβλητών που φταίνε — και κρατά
     τον poller σε παύση, αντί να ρίξει τη διεργασία.
@@ -546,7 +607,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 Πηγή αλήθειας: [`apps/api/.env.example`](apps/api/.env.example) (ονόματα) και
 [`apps/api/src/config/env.schema.ts`](apps/api/src/config/env.schema.ts) (defaults, validation).
-**54 μεταβλητές του api, όλες παρακάτω** — συν τις δύο του `apps/web/.env`
+**60 μεταβλητές του api, όλες παρακάτω** — συν τις δύο του `apps/web/.env`
 (`NUXT_API_BASE_URL`, `NUXT_ADMIN_BEARER_TOKEN`, βήμα 1 του setup).
 Το app κάνει crash στο boot αν λείπει
 οποιαδήποτε υποχρεωτική **bootstrap** μεταβλητή (υποδομή, secrets, region) —
@@ -602,11 +663,22 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | Μεταβλητή | Τι κάνει | Default | Υποχρ. |
 |---|---|---|:--:|
 | `ZOHO_MAIL_ACCOUNT_ID` | Ο λογαριασμός που σαρώνεται. `pnpm zoho:discover`. | — | **ναι** |
-| `ZOHO_MAIL_INBOX_FOLDER_ID` | Ο φάκελος που σαρώνει ο poller. | — | **ναι** |
-| `ZOHO_MAIL_REVIEW_FOLDER_ID` | Προορισμός των `NEEDS_REVIEW`. Δημιουργείται με `--create-folders` (D15). | — | **ναι** |
-| `ZOHO_MAIL_TICKETED_FOLDER_ID` | Προορισμός των `CREATE_TICKET`/`APPEND_TO_TICKET` — έγιναν ticket, φάκελος `Ticketed` (D16). Ίδια διαδικασία δημιουργίας. | — | **ναι** |
-| `ZOHO_MAIL_SKIPPED_FOLDER_ID` | Προορισμός των `SKIP` (D16). Δημιουργείται με `--create-folders`. | — | **ναι** |
-| `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το readiness επικυρώνει ότι τα **τέσσερα** folder IDs υπάρχουν όντως (D15, D16)· ανύπαρκτο ID ή αποτυχία δικτύου δίνει `503` και παύση, όχι crash (D18). | `true` | — |
+| `ZOHO_MAIL_INBOX_FOLDER_ID` | Ο φάκελος που σαρώνει ο poller. Καμία ρύθμιση disposition τον αφορά — μένει πάντα υποχρεωτικός. | — | **ναι** |
+| `ZOHO_MAIL_REVIEW_DISPOSITION` | `move` \| `label` \| `both` για τα `NEEDS_REVIEW` (D24). | `move` | — |
+| `ZOHO_MAIL_REVIEW_FOLDER_ID` | Προορισμός των `NEEDS_REVIEW` όταν το disposition είναι `move`/`both`. Δημιουργείται με `--create-folders` (D15). **Δεν** είναι πια υποχρεωτικό από μόνο του — δες `ZOHO_MAIL_REVIEW_DISPOSITION`. | — | βλ. disposition |
+| `ZOHO_MAIL_REVIEW_LABEL_ID` | Ετικέτα των `NEEDS_REVIEW` όταν το disposition είναι `label`/`both` (D24). `pnpm zoho:discover` τη βρίσκει μόνο αν το token έχει το scope ανάγνωσης ετικετών — δες «Ρύθμιση disposition ανά έκβαση» στο setup. | — | βλ. disposition |
+| `ZOHO_MAIL_TICKETED_DISPOSITION` | `move` \| `label` \| `both` για `CREATE_TICKET`/`APPEND_TO_TICKET` (D24). | `move` | — |
+| `ZOHO_MAIL_TICKETED_FOLDER_ID` | Προορισμός των `CREATE_TICKET`/`APPEND_TO_TICKET` όταν το disposition είναι `move`/`both` — έγιναν ticket, φάκελος `Ticketed` (D16). Ίδια διαδικασία δημιουργίας. | — | βλ. disposition |
+| `ZOHO_MAIL_TICKETED_LABEL_ID` | Ετικέτα των `CREATE_TICKET`/`APPEND_TO_TICKET` όταν το disposition είναι `label`/`both`. | — | βλ. disposition |
+| `ZOHO_MAIL_SKIPPED_DISPOSITION` | `move` \| `label` \| `both` για τα `SKIP` (D24). | `move` | — |
+| `ZOHO_MAIL_SKIPPED_FOLDER_ID` | Προορισμός των `SKIP` όταν το disposition είναι `move`/`both` (D16). Δημιουργείται με `--create-folders`. | — | βλ. disposition |
+| `ZOHO_MAIL_SKIPPED_LABEL_ID` | Ετικέτα των `SKIP` όταν το disposition είναι `label`/`both`. | — | βλ. disposition |
+| `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το readiness επικυρώνει ότι το inbox **και** ό,τι folder id χρησιμοποιεί το ενεργό disposition υπάρχουν όντως (D15, D16, D24)· ανύπαρκτο ID ή αποτυχία δικτύου δίνει `503` και παύση, όχι crash (D18). | `true` | — |
+
+`βλ. disposition` σημαίνει: όχι πια στατικά υποχρεωτικό (D24) — το readiness
+απαιτεί ό,τι ζητά το αντίστοιχο `ZOHO_MAIL_*_DISPOSITION` και τίποτα άλλο.
+Με την προεπιλογή `move` σε όλα, η συμπεριφορά είναι ίδια με πριν: **και τα
+τρία** folder IDs χρειάζονται.
 
 ### Zoho Desk — IDs
 
@@ -685,13 +757,13 @@ pnpm typecheck                      # tsc --noEmit στο api, vue-tsc στο we
 pnpm start:dev                      # μόνο το api, watch mode
 pnpm start:prod                     # μόνο το api: node apps/api/dist/main
 
-pnpm test                           # 1313 unit tests του api (jest, apps/api/src/**/*.spec.ts)
+pnpm test                           # 1419 unit tests του api (jest, apps/api/src/**/*.spec.ts)
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
 pnpm test -- path/to/x.spec.ts      # ένα αρχείο (μονοπάτι σχετικό με apps/api)
 pnpm test:cov                       # coverage
-pnpm test:e2e                       # 113 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
-pnpm test:web                       # 277 tests του UI (vitest, apps/web/app/**/*.spec.ts)
-pnpm test:scripts                   # 62 tests για τα helpers του scripts/ (node:test)
+pnpm test:e2e                       # 123 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:web                       # 305 tests του UI (vitest, apps/web/app/**/*.spec.ts)
+pnpm test:scripts                   # 73 tests για τα helpers του scripts/ (node:test)
 
 pnpm lint                           # eslint --fix (apps/api)
 pnpm format                         # prettier (apps/api)
@@ -739,9 +811,10 @@ Nuxt, που προσθέτει το bearer token (D22) — π.χ. `/api/admin/m
 | `GET /admin/settings` | bearer | Οι τρέχουσες λειτουργικές ρυθμίσεις και η κατάσταση readiness. |
 | `GET /admin/settings/schema` | bearer | Το schema από το οποίο **παράγεται** η φόρμα του UI. |
 | `GET /admin/settings/history?limit=N` | bearer | Το ιστορικό αλλαγών, με το τι άλλαξε σε κάθε εγγραφή. |
-| `PUT /admin/settings` | bearer | Αποθήκευση. `400` σε λάθος τύπο ή εύρος, `409` σε ταυτόχρονη αλλαγή (`expectedVersion`), και `422` όταν η τιμή δείχνει σε ανύπαρκτο φάκελο/org/department/μοντέλο (D19). |
+| `PUT /admin/settings` | bearer | Αποθήκευση. `400` σε λάθος τύπο ή εύρος, `409` σε ταυτόχρονη αλλαγή (`expectedVersion`), και `422` όταν η τιμή δείχνει σε ανύπαρκτο φάκελο/org/department/μοντέλο (D19) **ή** όταν λείπει ό,τι ζητά το disposition — φάκελος/ετικέτα (`DISPOSITION_TARGET_MISSING`, D24). |
 | `GET /admin/discovery/mail/accounts` | bearer | Ζωντανά από το Zoho: λογαριασμοί… |
 | `GET /admin/discovery/mail/folders` | bearer | …φάκελοι… |
+| `GET /admin/discovery/mail/labels?accountId=` | bearer | …ετικέτες. Απαντά `502` σήμερα (D24): το token δεν έχει το scope ανάγνωσης ετικετών — δες «Ρύθμιση disposition ανά έκβαση» στο setup. |
 | `GET /admin/discovery/desk/organizations` | bearer | …organizations του Desk… |
 | `GET /admin/discovery/desk/departments?orgId=` | bearer | …τμήματα ενός org… |
 | `GET /admin/discovery/llm/models` | bearer | …και μοντέλα OpenRouter με το `supportsStructuredOutputs` τους. |

@@ -1,6 +1,6 @@
 # T49 — Ετικέτες Zoho Mail: client και discovery
 
-    Status: todo
+    Status: done
     Phase: 11
     depends_on: —
     blocks: T51, T52

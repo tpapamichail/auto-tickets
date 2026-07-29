@@ -1,13 +1,24 @@
+import type { SettingControl } from '@auto-sales/shared';
 import { describe, expect, it } from 'vitest';
 
 import { EMPTY_VALUE } from './format';
 import {
   diffDepartmentMappings,
   diffStringList,
+  formatChoice,
   formatPrimitive,
   formatSettingValue,
   shapeOf,
 } from './format-setting-value';
+
+const dispositionControl: SettingControl = {
+  type: 'choice',
+  options: [
+    { value: 'move', label: 'Μετακίνηση σε φάκελο' },
+    { value: 'label', label: 'Ετικέτα, χωρίς μετακίνηση' },
+    { value: 'both', label: 'Και τα δύο' },
+  ],
+};
 
 describe('formatPrimitive', () => {
   it('δείχνει string και number αυτούσια', () => {
@@ -67,10 +78,46 @@ describe('shapeOf', () => {
   });
 });
 
+describe('formatChoice', () => {
+  it('δίνει το ελληνικό label της επιλογής', () => {
+    expect(formatChoice('label', dispositionControl)).toBe(
+      'Ετικέτα, χωρίς μετακίνηση',
+    );
+    expect(formatChoice('move', dispositionControl)).toBe('Μετακίνηση σε φάκελο');
+  });
+
+  it('τιμή εκτός options επιστρέφεται αυτούσια, όχι κενή', () => {
+    expect(formatChoice('archived', dispositionControl)).toBe('archived');
+  });
+
+  it('χωρίς control η τιμή μένει ωμή', () => {
+    expect(formatChoice('label', undefined)).toBe('label');
+  });
+
+  it('control άλλου τύπου δεν μεταφράζει την τιμή', () => {
+    expect(formatChoice('label', { type: 'boolean' })).toBe('label');
+  });
+
+  it('null/undefined/κενό δείχνουν το EMPTY_VALUE όπως το formatPrimitive', () => {
+    expect(formatChoice(null, dispositionControl)).toBe(EMPTY_VALUE);
+    expect(formatChoice(undefined, dispositionControl)).toBe(EMPTY_VALUE);
+  });
+});
+
 describe('formatSettingValue', () => {
   it('primitive: μορφοποιεί όπως το formatPrimitive', () => {
     expect(formatSettingValue(true, 'primitive')).toBe('ναι');
     expect(formatSettingValue(null, 'primitive')).toBe(EMPTY_VALUE);
+  });
+
+  it('primitive: control τύπου choice μεταφράζει την τιμή στο ελληνικό', () => {
+    expect(
+      formatSettingValue('label', 'primitive', dispositionControl),
+    ).toBe('Ετικέτα, χωρίς μετακίνηση');
+  });
+
+  it('primitive: χωρίς control παραμένει ωμή τιμή (string-list/department παραμένουν ανεπηρέαστα)', () => {
+    expect(formatSettingValue('acc-1', 'primitive')).toBe('acc-1');
   });
 
   it('string-list: ενωμένο με κόμμα, κενή λίστα → EMPTY_VALUE', () => {

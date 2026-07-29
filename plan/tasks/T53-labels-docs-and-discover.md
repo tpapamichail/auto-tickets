@@ -1,6 +1,6 @@
 # T53 — Τεκμηρίωση, ADR και discover script για τις ετικέτες
 
-    Status: todo
+    Status: done
     Phase: 11
     depends_on: T51, T52
     blocks: —

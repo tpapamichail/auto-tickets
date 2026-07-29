@@ -153,6 +153,53 @@ describe('checkFoldersPresent', () => {
     assert.equal(result.ok, false);
     assert.equal(result.missing.length, 4);
   });
+
+  // ── D24: ο φάκελος έκβασης ελέγχεται μόνο όταν τον χρησιμοποιεί το
+  // disposition. Χωρίς αυτό, ένα σύστημα ρυθμισμένο σε `label` θα ανέφερε
+  // ψευδώς «λείπει φάκελος» για κάτι που δεν χρειάζεται καν.
+  test('φάκελος έκβασης σε label δεν ελέγχεται καθόλου', () => {
+    const labelled = {
+      zohoMailInboxFolderId: 'inbox',
+      zohoMailReviewDisposition: 'label',
+      zohoMailTicketedDisposition: 'label',
+      zohoMailSkippedDisposition: 'label',
+    };
+    assert.deepEqual(checkFoldersPresent(labelled, folders), {
+      ok: true,
+      missing: [],
+    });
+  });
+
+  test('το inbox ελέγχεται πάντα, ό,τι κι αν λέει το disposition', () => {
+    const result = checkFoldersPresent(
+      { zohoMailReviewDisposition: 'label' },
+      folders,
+    );
+    assert.equal(result.ok, false);
+    assert.ok(result.missing.includes('zohoMailInboxFolderId'));
+  });
+
+  test('σε both ο φάκελος εξακολουθεί να απαιτείται', () => {
+    const result = checkFoldersPresent(
+      { zohoMailInboxFolderId: 'inbox', zohoMailReviewDisposition: 'both' },
+      folders,
+    );
+    assert.equal(result.ok, false);
+    assert.ok(result.missing.includes('zohoMailReviewFolderId'));
+  });
+
+  test('απουσία disposition σημαίνει move — ο φάκελος απαιτείται', () => {
+    const result = checkFoldersPresent(
+      { zohoMailInboxFolderId: 'inbox' },
+      folders,
+    );
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.missing, [
+      'zohoMailReviewFolderId',
+      'zohoMailTicketedFolderId',
+      'zohoMailSkippedFolderId',
+    ]);
+  });
 });
 
 describe('checkOrgAccessible', () => {

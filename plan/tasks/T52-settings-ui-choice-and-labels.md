@@ -1,6 +1,6 @@
 # T52 — UI: control κλειστών επιλογών και λίστα ετικετών
 
-    Status: todo
+    Status: done
     Phase: 11
     depends_on: T49, T50
     blocks: T53
