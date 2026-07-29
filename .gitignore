@@ -1,6 +1,10 @@
 # compiled output
 /dist
+/apps/*/dist
+/packages/*/dist
 /node_modules
+/apps/*/node_modules
+/packages/*/node_modules
 /build
 
 # Logs
@@ -17,6 +21,8 @@ lerna-debug.log*
 
 # Tests
 /coverage
+/apps/*/coverage
+/packages/*/coverage
 /.nyc_output
 
 # IDEs and editors

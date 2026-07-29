@@ -17,6 +17,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { basename } from 'node:path';
 
 import {
   C, say, head, ok, warn, fail,
@@ -413,7 +414,10 @@ async function main() {
 
   const fileIdx = args.indexOf('--env-file');
   const envFile = fileIdx !== -1 ? args[fileIdx + 1] : '.env';
-  const label = envFile.replace(/^\.env\.?/, '') || 'default';
+  // Το label βγαίνει από το filename, όχι το πλήρες path (π.χ. `apps/api/.env`
+  // δίνει το ίδιο label με `.env`) — αλλιώς το snapshot filename κουβαλάει
+  // slashes και σκάει το writeFileSync (T40: το .env μετακόμισε σε apps/api/).
+  const label = basename(envFile).replace(/^\.env\.?/, '') || 'default';
 
   const folderIdx = args.indexOf('--folder');
   if (folderIdx !== -1) folderFilter = args[folderIdx + 1] ?? null;

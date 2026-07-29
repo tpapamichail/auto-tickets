@@ -1,6 +1,6 @@
 # T40 — Μετατροπή σε pnpm monorepo (`apps/api`)
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: —
     blocks: T41, T43

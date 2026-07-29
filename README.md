@@ -102,7 +102,7 @@ default `6380` και στο env schema.
 
 ```bash
 pnpm install
-cp .env.example .env
+cp apps/api/.env.example apps/api/.env
 ```
 
 ### 2. Τοπικά Mongo και Redis
@@ -189,7 +189,7 @@ pnpm zoho:discover
 pnpm zoho:discover --folder support        # ψάχνει μέσα στους ~227 φακέλους
 pnpm zoho:discover --org <orgId>           # συγκεκριμένο Desk organization
 pnpm zoho:discover --all-orgs              # σάρωση όλων, αγνοεί το env
-pnpm zoho:discover --env-file .env.production
+pnpm zoho:discover --env-file apps/api/.env.production
 node scripts/zoho-discover.mjs --diff <παλιό.json> <νέο.json>
 ```
 
@@ -237,13 +237,13 @@ openai/gpt-oss-20b:free
 
 ```bash
 pnpm build
-pnpm start:prod                       # ή: node dist/main
+pnpm start:prod                       # ή: node apps/api/dist/main
 ```
 
 Για **τοπικό** τρέξιμο χωρίς να χτυπηθεί το πραγματικό Zoho Mail:
 
 ```bash
-POLLER_ENABLED=false node dist/main
+POLLER_ENABLED=false node apps/api/dist/main
 ```
 
 Χωρίς αυτό, και μόνο το boot ξεκινά κύκλο polling προς το πραγματικό API.
@@ -252,7 +252,7 @@ POLLER_ENABLED=false node dist/main
 ### 9. Επαλήθευση
 
 ```bash
-export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' .env | cut -d= -f2-)"
+export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' apps/api/.env | cut -d= -f2-)"
 
 curl -s http://localhost:3000/health          # 200 + mongodb/redis up
 curl -s http://localhost:3000/health/ready    # + triage_worker up
@@ -283,7 +283,7 @@ shadow mode:
    token — επιστρέφει `403 OAUTH_ORG_MISMATCH` (D14), δηλαδή ο λογαριασμός που
    έδωσε το OAuth consent δεν είναι μέλος εκείνου του portal· **δεν** είναι θέμα
    scope. Η μετάβαση γίνεται με νέο refresh token που έχει πρόσβαση στο
-   production, `pnpm zoho:discover --env-file .env.production`, και `--diff` των
+   production, `pnpm zoho:discover --env-file apps/api/.env.production`, και `--diff` των
    δύο snapshots για να φανεί τι άλλαξε. Κανένα ID δεν είναι hardcoded.
 2. **Τα ticket fields που βλέπει το discovery είναι του demo org.** Οι τιμές
    `category: General | Defects` και `subCategory: Sub General | Sub Defects`
@@ -310,7 +310,7 @@ shadow mode:
   από την τεκμηρίωση, οπότε τα mocked tests επιβεβαίωναν λάθος σχήμα.
   - Το `messages/view` **δεν επιστρέφει `threadId`** — σε κανένα endpoint. Το
     κλειδί νήματος παράγεται πλέον από τα RFC 5322 headers (δες D5 και
-    `src/processing/thread-key.ts`).
+    `apps/api/src/processing/thread-key.ts`).
   - Το content endpoint θέλει **folderId στο path**:
     `/folders/{folderId}/messages/{id}/content`. Χωρίς αυτό απαντά 404. Το
     `originalmessage` αντίθετα δουλεύει **χωρίς** folderId.
@@ -408,8 +408,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 ## Πίνακας μεταβλητών περιβάλλοντος
 
-Πηγή αλήθειας: [`.env.example`](.env.example) (ονόματα) και
-[`src/config/env.schema.ts`](src/config/env.schema.ts) (defaults, validation).
+Πηγή αλήθειας: [`apps/api/.env.example`](apps/api/.env.example) (ονόματα) και
+[`apps/api/src/config/env.schema.ts`](apps/api/src/config/env.schema.ts) (defaults, validation).
 **52 μεταβλητές, όλες παρακάτω.** Το app κάνει crash στο boot αν λείπει
 οποιαδήποτε υποχρεωτική **bootstrap** μεταβλητή (υποδομή, secrets, region) —
 και το μήνυμα απαριθμεί **όλα** τα λάθη μαζί, όχι μόνο το πρώτο. Οι
@@ -549,7 +549,7 @@ pnpm test                           # 773 unit tests (jest, rootDir: src, *.spec
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
 pnpm test -- path/to/x.spec.ts      # ένα αρχείο
 pnpm test:cov                       # coverage
-pnpm test:e2e                       # 38 e2e (test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:e2e                       # 38 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
 pnpm test:scripts                   # 12 tests για τα helpers του scripts/ (node:test)
 
 pnpm lint                           # eslint --fix
