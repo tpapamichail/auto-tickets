@@ -1,0 +1,224 @@
+<script setup lang="ts">
+import type { DepartmentMapping, SettingsFormField } from '@auto-sales/shared';
+import { computed } from 'vue';
+
+import DepartmentMappingList from '~/components/settings/DepartmentMappingList.vue';
+import StringListInput from '~/components/settings/StringListInput.vue';
+import { discoverySourceOf, type DiscoveryEntry } from '~/stores/discovery';
+
+/**
+ * Ένα πεδίο της φόρμας, **παραγόμενο** από το schema (T26/T31).
+ *
+ * Το component δεν ξέρει καμία ρύθμιση με το όνομά της: ό,τι δείχνει —ετικέτα,
+ * βοήθεια, τύπος control, όρια, αν είναι υποχρεωτική, αν θέλει restart— έρχεται
+ * από το `SettingsFormField`. Μια νέα ρύθμιση στο `SETTINGS_DEFINITION`
+ * εμφανίζεται εδώ χωρίς να αλλάξει γραμμή στο web.
+ *
+ * Τα δεδομένα του discovery **δίνονται**, δεν φορτώνονται από εδώ: έτσι το
+ * dispatch μένει καθαρή συνάρτηση του `control.type` και το κόστος των πέντε
+ * λιστών το διαχειρίζεται ένα σημείο (το `SettingsGroup`), όχι τριάντα πεδία.
+ */
+const props = defineProps<{
+  field: SettingsFormField;
+  modelValue?: unknown;
+  errors?: string[];
+  discovery: DiscoveryEntry;
+}>();
+
+const emit = defineEmits<{ 'update:modelValue': [unknown]; refresh: [] }>();
+
+const control = computed(() => props.field.control);
+
+/** `true` μόνο για τα πέντε select — τα υπόλοιπα controls δεν έχουν πηγή. */
+const isSelect = computed(() => discoverySourceOf(control.value.type) !== null);
+
+const canSelect = computed(
+  () =>
+    props.discovery.status !== 'error' && props.discovery.options.length > 0,
+);
+
+const selectItems = computed(() =>
+  props.discovery.options.map((option) => ({
+    label: option.hint ? `${option.label} — ${option.hint}` : option.label,
+    value: option.value,
+    disabled: option.disabled,
+  })),
+);
+
+const bounds = computed(() =>
+  control.value.type === 'number'
+    ? {
+        min: control.value.min,
+        max: control.value.max,
+        step: control.value.step,
+      }
+    : {},
+);
+
+/** Κενό string = απούσα τιμή — ίδιος κανόνας με το `requireSetting` του api. */
+const isMissing = computed(() => {
+  if (!props.field.required) {
+    return false;
+  }
+  const value = props.modelValue;
+  return (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'string' && value.trim() === '')
+  );
+});
+
+const stringValue = computed(() =>
+  typeof props.modelValue === 'string' ? props.modelValue : '',
+);
+
+const listValue = computed(() =>
+  Array.isArray(props.modelValue) ? (props.modelValue as string[]) : [],
+);
+
+const departmentsValue = computed(() =>
+  Array.isArray(props.modelValue)
+    ? (props.modelValue as DepartmentMapping[])
+    : [],
+);
+
+const numberValue = computed(() =>
+  typeof props.modelValue === 'number' ? props.modelValue : undefined,
+);
+
+const booleanValue = computed(() => props.modelValue === true);
+
+function update(value: unknown): void {
+  emit('update:modelValue', value);
+}
+</script>
+
+<template>
+  <div class="space-y-1 py-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-sm font-medium">{{ field.label }}</span>
+
+      <UBadge
+        v-if="field.required"
+        color="neutral"
+        label="υποχρεωτικό"
+        size="sm"
+        variant="subtle"
+      />
+      <UBadge
+        v-if="field.restartRequired"
+        color="warning"
+        icon="i-lucide-power"
+        label="απαιτεί επανεκκίνηση"
+        size="sm"
+        :title="`Η αλλαγή του ${field.env} πιάνει μόνο μετά από restart.`"
+        variant="subtle"
+      />
+      <UBadge
+        v-if="isMissing"
+        color="warning"
+        icon="i-lucide-triangle-alert"
+        label="λείπει"
+        size="sm"
+        title="Χωρίς αυτή τη ρύθμιση το σύστημα μένει αρύθμιστο."
+        variant="subtle"
+        data-testid="control-missing"
+      />
+    </div>
+
+    <p v-if="field.help" class="text-sm text-muted">{{ field.help }}</p>
+
+    <!-- ── Το dispatch: ένα control ανά `control.type` του schema ── -->
+    <div class="pt-1">
+      <USwitch
+        v-if="control.type === 'boolean'"
+        :model-value="booleanValue"
+        data-testid="control-boolean"
+        @update:model-value="update($event)"
+      />
+
+      <UInputNumber
+        v-else-if="control.type === 'number'"
+        :model-value="numberValue"
+        v-bind="bounds"
+        class="w-56"
+        data-testid="control-number"
+        @update:model-value="update($event)"
+      />
+
+      <StringListInput
+        v-else-if="control.type === 'string-list'"
+        :model-value="listValue"
+        data-testid="control-string-list"
+        @update:model-value="update($event)"
+      />
+
+      <DepartmentMappingList
+        v-else-if="control.type === 'department-mapping-list'"
+        :model-value="departmentsValue"
+        :discovery="discovery"
+        data-testid="control-department-mapping-list"
+        @update:model-value="update($event)"
+        @refresh="emit('refresh')"
+      />
+
+      <div v-else-if="isSelect" class="flex max-w-xl gap-1">
+        <USelectMenu
+          v-if="canSelect"
+          :items="selectItems"
+          :model-value="stringValue"
+          value-key="value"
+          class="flex-1"
+          data-testid="control-select"
+          @update:model-value="update($event)"
+        />
+        <UInput
+          v-else
+          :model-value="stringValue"
+          :placeholder="`τιμή για το ${field.env}`"
+          class="flex-1"
+          data-testid="control-select-free"
+          @update:model-value="update($event)"
+        />
+        <UButton
+          color="neutral"
+          icon="i-lucide-refresh-cw"
+          :loading="discovery.status === 'loading'"
+          title="Ξαναφέρε τη λίστα"
+          variant="ghost"
+          data-testid="control-refresh"
+          @click="emit('refresh')"
+        />
+      </div>
+
+      <UInput
+        v-else
+        :model-value="stringValue"
+        class="max-w-xl w-full"
+        data-testid="control-text"
+        @update:model-value="update($event)"
+      />
+    </div>
+
+    <!--
+      Η αποτυχία του discovery είναι **προειδοποίηση**, όχι σφάλμα του πεδίου:
+      η τιμή γράφεται κανονικά και ο έλεγχος γίνεται στο PUT (πνεύμα D19).
+    -->
+    <p
+      v-if="isSelect && discovery.status === 'error'"
+      class="text-sm text-warning"
+    >
+      {{ discovery.error }} Η τιμή γράφεται με το χέρι — ο έλεγχος θα γίνει
+      στην αποθήκευση.
+    </p>
+
+    <p
+      v-for="message in errors ?? []"
+      :key="message"
+      class="text-sm text-error"
+      data-testid="control-error"
+    >
+      {{ message }}
+    </p>
+  </div>
+</template>

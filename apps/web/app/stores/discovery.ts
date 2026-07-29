@@ -1,0 +1,271 @@
+import type {
+  DeskDepartmentOption,
+  DeskOrganizationOption,
+  LlmModelOption,
+  MailAccountOption,
+  MailFolderOption,
+  SettingControlType,
+} from '@auto-sales/shared';
+import { defineStore } from 'pinia';
+import { ref } from 'vue';
+
+/**
+ * Οι πέντε λίστες που ανακαλύπτονται ζωντανά (T31) — η **μοναδική** εξαίρεση
+ * του D23: εδώ ο άνθρωπος ζητά ρητά φρέσκια λίστα από το Zoho/OpenRouter,
+ * μέσα από τη φόρμα ρυθμίσεων.
+ */
+export type DiscoverySource =
+  | 'mailAccounts'
+  | 'mailFolders'
+  | 'deskOrganizations'
+  | 'deskDepartments'
+  | 'llmModels';
+
+/** Μια επιλογή του select, ανεξάρτητη από το ποια πηγή τη γέννησε. */
+export interface DiscoveryOption {
+  value: string;
+  label: string;
+  /** Δευτερεύον κείμενο: email, path, ή ο λόγος που δεν επιλέγεται. */
+  hint?: string;
+  /** Μόνο για το **βέβαιο** «όχι» — ποτέ για άγνωστη κατάσταση (D19). */
+  disabled?: boolean;
+}
+
+export type DiscoveryStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+export interface DiscoveryEntry {
+  status: DiscoveryStatus;
+  options: DiscoveryOption[];
+  /** Το μήνυμα του api· η φόρμα το δείχνει και πέφτει σε ελεύθερη εισαγωγή. */
+  error: string | null;
+}
+
+const IDLE: DiscoveryEntry = { status: 'idle', options: [], error: null };
+
+interface SourceDefinition {
+  path: string;
+  /** Το όνομα του query param, όταν η λίστα εξαρτάται από άλλη ρύθμιση. */
+  param?: 'accountId' | 'orgId';
+  map: (raw: unknown) => DiscoveryOption[];
+}
+
+const SOURCES: Record<DiscoverySource, SourceDefinition> = {
+  mailAccounts: {
+    path: '/api/admin/discovery/mail/accounts',
+    map: (raw) =>
+      (raw as MailAccountOption[]).map((account) => ({
+        value: account.id,
+        label: account.name,
+        hint: account.primaryEmail,
+      })),
+  },
+  /**
+   * Ετικέτα το `path` και όχι το `name`: ο λογαριασμός έχει 227 φακέλους (D15)
+   * και δεκάδες από αυτούς λέγονται το ίδιο σε διαφορετικό γονέα.
+   */
+  mailFolders: {
+    path: '/api/admin/discovery/mail/folders',
+    param: 'accountId',
+    map: (raw) =>
+      (raw as MailFolderOption[]).map((folder) => ({
+        value: folder.id,
+        label: folder.path,
+        hint: folder.name,
+      })),
+  },
+  /**
+   * Τα μη προσβάσιμα orgs **δεν** φιλτράρονται: ένα org που λείπει διαβάζεται
+   * ως σφάλμα του συστήματος. Απενεργοποιείται μόνο το βέβαιο `403`· το
+   * `null` («δεν απαντήσαμε») μένει επιλέξιμο με ένδειξη — D19, μπλοκάρει
+   * μόνο το βέβαιο όχι.
+   */
+  deskOrganizations: {
+    path: '/api/admin/discovery/desk/organizations',
+    map: (raw) =>
+      (raw as DeskOrganizationOption[]).map((organization) => {
+        if (organization.accessible === false) {
+          return {
+            value: organization.id,
+            label: organization.name,
+            hint: 'το token δεν έχει πρόσβαση σε αυτόν τον οργανισμό',
+            disabled: true,
+          };
+        }
+        if (organization.accessible === null) {
+          return {
+            value: organization.id,
+            label: organization.name,
+            hint: 'άγνωστη προσβασιμότητα — δεν πήραμε απάντηση',
+          };
+        }
+        return { value: organization.id, label: organization.name };
+      }),
+  },
+  deskDepartments: {
+    path: '/api/admin/discovery/desk/departments',
+    param: 'orgId',
+    map: (raw) =>
+      (raw as DeskDepartmentOption[]).map((department) =>
+        department.isDefault
+          ? {
+              value: department.id,
+              label: department.name,
+              hint: 'προεπιλογή του οργανισμού',
+            }
+          : { value: department.id, label: department.name },
+      ),
+  },
+  /** Ίδιο μοτίβο με τα orgs: όλα ορατά, το ασύμβατο απενεργοποιημένο (D10). */
+  llmModels: {
+    path: '/api/admin/discovery/llm/models',
+    map: (raw) =>
+      (raw as LlmModelOption[]).map((model) =>
+        model.supportsStructuredOutputs
+          ? { value: model.id, label: model.name }
+          : {
+              value: model.id,
+              label: model.name,
+              hint: 'δεν υποστηρίζει structured_outputs',
+              disabled: true,
+            },
+      ),
+  },
+};
+
+/** Ποια πηγή τροφοδοτεί ποιο control του schema. `null` = δεν είναι select. */
+export function discoverySourceOf(
+  control: SettingControlType,
+): DiscoverySource | null {
+  switch (control) {
+    case 'account-select':
+      return 'mailAccounts';
+    case 'folder-select':
+      return 'mailFolders';
+    case 'org-select':
+      return 'deskOrganizations';
+    case 'department-select':
+      return 'deskDepartments';
+    case 'model-select':
+      return 'llmModels';
+    default:
+      return null;
+  }
+}
+
+type Fetcher = (
+  request: string,
+  options?: { query?: Record<string, string> },
+) => Promise<unknown>;
+
+/**
+ * Οι λίστες ανακάλυψης της φόρμας ρυθμίσεων (T44).
+ *
+ * ── Τρεις κανόνες ────────────────────────────────────────────────────
+ * 1. **Lazy.** Καμία κλήση πριν χρειαστεί η λίστα. Πέντε endpoints προς Zoho
+ *    και OpenRouter σε κάθε άνοιγμα της σελίδας θα ήταν φόρος σε rate limits
+ *    για πληροφορία που ο χρήστης ίσως δεν κοιτάξει καθόλου.
+ * 2. **Ανά παράμετρο.** Οι φάκελοι ανήκουν σε λογαριασμό και τα τμήματα σε
+ *    οργανισμό· αλλαγή του γονέα είναι **άλλη** λίστα, όχι ανανέωση της ίδιας.
+ * 3. **Η αποτυχία δεν κλειδώνει τίποτα.** Ούτε τη φόρμα (το πεδίο πέφτει σε
+ *    ελεύθερη εισαγωγή με ορατή προειδοποίηση — πνεύμα D19: το `unreachable`
+ *    δεν μπλοκάρει), ούτε την ίδια την πηγή: η επόμενη προσπάθεια ξαναρωτά,
+ *    γιατί ο χρήστης που μόλις διόρθωσε credentials περιμένει να δουλέψει.
+ */
+export const useDiscoveryStore = defineStore('discovery', () => {
+  const entries = ref<Record<string, DiscoveryEntry>>({});
+
+  function keyOf(source: DiscoverySource, param?: string): string {
+    return `${source}:${param ?? ''}`;
+  }
+
+  function entry(source: DiscoverySource, param?: string): DiscoveryEntry {
+    return entries.value[keyOf(source, param)] ?? IDLE;
+  }
+
+  /** Φέρνει τη λίστα μόνο αν δεν την έχουμε ήδη. */
+  async function load(
+    source: DiscoverySource,
+    param?: string,
+  ): Promise<void> {
+    const current = entry(source, param);
+    if (current.status === 'ready' || current.status === 'loading') {
+      return;
+    }
+    await fetchSource(source, param);
+  }
+
+  /** Ρητό αίτημα του χρήστη: αγνοεί ό,τι έχουμε και ξαναρωτά. */
+  async function refresh(
+    source: DiscoverySource,
+    param?: string,
+  ): Promise<void> {
+    await fetchSource(source, param);
+  }
+
+  async function fetchSource(
+    source: DiscoverySource,
+    param?: string,
+  ): Promise<void> {
+    const definition = SOURCES[source];
+
+    // Χωρίς τον γονέα δεν υπάρχει ερώτηση να γίνει: μια κλήση με κενό
+    // `accountId` θα γύριζε άλλου λογαριασμού φακέλους ή σφάλμα — και τα δύο
+    // παραπλανητικά. Το πεδίο μένει `idle` και το λέει.
+    if (definition.param !== undefined && !param) {
+      return;
+    }
+
+    const key = keyOf(source, param);
+    write(key, { status: 'loading', options: entry(source, param).options, error: null });
+
+    try {
+      const raw = await fetcher()(definition.path, {
+        query: definition.param !== undefined ? { [definition.param]: param as string } : {},
+      });
+
+      write(key, {
+        status: 'ready',
+        options: definition.map(raw ?? []),
+        error: null,
+      });
+    } catch (error) {
+      write(key, {
+        status: 'error',
+        options: [],
+        error: describeError(error),
+      });
+    }
+  }
+
+  function write(key: string, value: DiscoveryEntry): void {
+    entries.value = { ...entries.value, [key]: value };
+  }
+
+  return { entries, entry, load, refresh };
+});
+
+function fetcher(): Fetcher {
+  const candidate = (globalThis as { $fetch?: Fetcher }).$fetch;
+
+  if (typeof candidate !== 'function') {
+    throw new Error('Το $fetch δεν είναι διαθέσιμο σε αυτό το περιβάλλον.');
+  }
+
+  return candidate;
+}
+
+/**
+ * Το `502` του discovery controller κουβαλά ήδη ελληνικό μήνυμα που λέει ποιο
+ * σύστημα δεν απάντησε και τι να ελέγξει ο χρήστης — δεν το ξαναγράφουμε.
+ */
+function describeError(error: unknown): string {
+  const body = (error as { data?: unknown } | null)?.data as
+    | { message?: unknown }
+    | undefined;
+
+  if (typeof body?.message === 'string' && body.message !== '') {
+    return body.message;
+  }
+
+  return error instanceof Error ? error.message : 'άγνωστο σφάλμα';
+}

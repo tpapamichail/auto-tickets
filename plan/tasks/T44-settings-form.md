@@ -1,6 +1,6 @@
 # T44 — Φόρμα ρυθμίσεων: schema-driven, discovery, PUT
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T41, T43
     blocks: T45
