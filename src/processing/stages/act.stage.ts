@@ -5,6 +5,7 @@ import {
   sanitizeSubject,
   sanitizeSummary,
 } from '../../common/text/sanitizer';
+import { textToHtml } from '../../common/text/text-to-html';
 import { requireSetting } from '../../config/settings.types';
 import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
@@ -122,12 +123,16 @@ export interface MoveResult {
  *    μετά την αμετάκλητη ενέργεια στο Desk· αν σκάσουν, το ticket υπάρχει
  *    ήδη. Επιστρέφουμε επιτυχία με `warning` — αλλιώς το finalize δεν θα
  *    έτρεχε ποτέ και το μήνυμα θα έμενε χωρίς status στη Mongo.
- * 2. **Το `bodyText` πάει στο Desk αυτούσιο.** Έχει ήδη περάσει από το
- *    `htmlToText` του normalize stage, οπότε markup δεν επιβιώνει· ένα
- *    δεύτερο πέρασμα από τον sanitizer θα κατέστρεφε ακριβώς το τεχνικό
- *    περιεχόμενο (logs, snippets, `a < b`) που χρειάζεται ο agent. Ο
- *    sanitizer εφαρμόζεται σε ό,τι παρήγαγε το **LLM** ή ό,τι ήρθε από
- *    header — subject, περίληψη, όνομα επαφής.
+ * 2. **Το `bodyText` πάει στο Desk χωρίς sanitizer, αλλά όχι αυτούσιο.** Έχει
+ *    ήδη περάσει από το `htmlToText` του normalize stage, οπότε markup δεν
+ *    επιβιώνει· ένα δεύτερο πέρασμα από τον sanitizer θα κατέστρεφε ακριβώς
+ *    το τεχνικό περιεχόμενο (logs, snippets, `a < b`) που χρειάζεται ο agent.
+ *    Ο sanitizer εφαρμόζεται σε ό,τι παρήγαγε το **LLM** ή ό,τι ήρθε από
+ *    header — subject, περίληψη, όνομα επαφής. Το `bodyText` περνά αντ' αυτού
+ *    από τον `textToHtml` (βλ. `buildDescription`), γιατί το Desk αποδίδει το
+ *    `description`/`content` ως HTML: χωρίς αυτό το βήμα οι αλλαγές γραμμής
+ *    θα χάνονταν (το `\n` είναι whitespace σε HTML) και ένα ωμό `<`/`&` στο
+ *    κείμενο του πελάτη θα ερμηνευόταν ως markup αντί να εμφανιστεί.
  */
 @Injectable()
 export class ActStage {
@@ -486,6 +491,16 @@ function buildTags(
  *
  * Όταν λείπει (απέτυχε το fetch), πέφτουμε στην περίληψη του LLM — που,
  * επειδή είναι output μοντέλου, περνά υποχρεωτικά από τον sanitizer.
+ *
+ * **Κάθε** τιμή που επιστρέφει αυτή η συνάρτηση — bodyText, περίληψη ή
+ * `DESCRIPTION_FALLBACK` — περνά στο τέλος από `textToHtml`, στο ενιαίο αυτό
+ * σημείο πριν φύγει προς το Desk (createTicket description, addComment
+ * content). Δύο λόγοι να είναι ένα σημείο και όχι σε κάθε caller: το Desk
+ * αποδίδει και τα δύο πεδία ως HTML — χωρίς τη μετατροπή οι αλλαγές γραμμής
+ * του `bodyText` (untrusted, μη-λογοκριμένο περιεχόμενο πελάτη) θα χάνονταν
+ * και ταυτόχρονα ένα ωμό `<script>`/`&`/quote στο κείμενο θα περνούσε ως
+ * markup στο Desk (XSS στο UI του agent) αν δεν γινόταν escape πρώτα. Ο
+ * `ZohoDeskClient` παραμένει χαζός μεταφορέας — δεν ξέρει τίποτα για HTML.
  */
 function buildDescription(
   ctx: PipelineContext,
@@ -494,7 +509,7 @@ function buildDescription(
   const body = ctx.bodyText;
 
   if (typeof body === 'string' && body.trim() !== '') {
-    return body;
+    return textToHtml(body);
   }
 
   const summary =
@@ -502,7 +517,7 @@ function buildDescription(
       ? ''
       : sanitizeSummary(classification.summary).trim();
 
-  return summary !== '' ? summary : DESCRIPTION_FALLBACK;
+  return textToHtml(summary !== '' ? summary : DESCRIPTION_FALLBACK);
 }
 
 /**

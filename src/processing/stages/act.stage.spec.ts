@@ -486,6 +486,50 @@ describe('ActStage — CREATE_TICKET, payload', () => {
     expect(ticketPayload(harness.desk).description).toBe(DESCRIPTION_FALLBACK);
   });
 
+  it('μετατρέπει τις αλλαγές γραμμής του bodyText σε <br /> ώστε το Desk (που αποδίδει HTML) να μην τις χάνει', async () => {
+    const harness = await createHarness();
+    const multilineBody = 'πρώτη γραμμή\nδεύτερη γραμμή\n\nτρίτη μετά κενή';
+
+    await harness.execute(
+      { ...context(), bodyText: multilineBody },
+      createTicketDecision(),
+    );
+
+    expect(ticketPayload(harness.desk).description).toBe(
+      'πρώτη γραμμή<br />δεύτερη γραμμή<br /><br />τρίτη μετά κενή',
+    );
+  });
+
+  it('μετατρέπει CRLF (\\r\\n) σε ένα <br />', async () => {
+    const harness = await createHarness();
+
+    await harness.execute(
+      { ...context(), bodyText: 'γραμμή1\r\nγραμμή2' },
+      createTicketDecision(),
+    );
+
+    expect(ticketPayload(harness.desk).description).toBe(
+      'γραμμή1<br />γραμμή2',
+    );
+  });
+
+  it('κάνει escape τα HTML metacharacters του bodyText ώστε ωμό markup του πελάτη να μην ερμηνευτεί από το Desk', async () => {
+    const harness = await createHarness();
+    const withMetachars =
+      'Tom & Jerry <script>alert(1)</script> "quote" \'apo\'';
+
+    await harness.execute(
+      { ...context(), bodyText: withMetachars },
+      createTicketDecision(),
+    );
+
+    const description = String(ticketPayload(harness.desk).description);
+    expect(description).toBe(
+      'Tom &amp; Jerry &lt;script&gt;alert(1)&lt;/script&gt; &quot;quote&quot; &#39;apo&#39;',
+    );
+    expect(description).not.toContain('<script>');
+  });
+
   it('περνά το priority αυτούσιο, χωρίς μετάφραση', async () => {
     const harness = await createHarness();
 
@@ -699,6 +743,18 @@ describe('ActStage — APPEND_TO_TICKET', () => {
     expect(harness.desk.addComment).toHaveBeenCalledWith(
       'ticket-42',
       DESCRIPTION_FALLBACK,
+    );
+  });
+
+  it('μετατρέπει τις αλλαγές γραμμής σε <br /> και κάνει escape στο σχόλιο όπως και στο description του ticket', async () => {
+    const harness = await createHarness();
+    const multilineBody = 'γραμμή1\nγραμμή2 & <b>bold</b>';
+
+    await harness.execute({ ...context(), bodyText: multilineBody }, decision);
+
+    expect(harness.desk.addComment).toHaveBeenCalledWith(
+      'ticket-42',
+      'γραμμή1<br />γραμμή2 &amp; &lt;b&gt;bold&lt;/b&gt;',
     );
   });
 });
