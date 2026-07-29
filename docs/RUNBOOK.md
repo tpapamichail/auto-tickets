@@ -21,7 +21,9 @@ export ENV_FILE=apps/api/.env                # D21: το .env ζει στο apps
 export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' "$ENV_FILE" | cut -d= -f2-)"
 export REDIS_PW="$(grep '^REDIS_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
 
-# docker compose — χωρίς --env-file δεν βρίσκει το REDIS_PASSWORD και σταματά
+# docker compose — χωρίς --env-file δεν βρίσκει το REDIS_PASSWORD και σταματά.
+# Για σκέτο up/down/ps/logs υπάρχουν έτοιμα: pnpm infra:up | infra:down |
+# infra:ps | infra:logs. Η `dc` χρειάζεται για ό,τι θέλει service και args.
 dc() { docker compose --env-file "$ENV_FILE" "$@"; }
 
 # mongosh μέσα στο container (δεν χρειάζεται τοπική εγκατάσταση)
@@ -76,7 +78,7 @@ cp apps/api/.env.example apps/api/.env    # συμπλήρωσε: MONGO_URI, RED
 cp apps/web/.env.example apps/web/.env    # NUXT_ADMIN_BEARER_TOKEN = το ίδιο token
 
 # 2. Υποδομή
-dc up -d && dc ps                         # και τα δύο "healthy"
+pnpm infra:up && pnpm infra:ps            # και τα δύο "healthy"
 
 # 3. Οι φάκελοι εργασίας στο Zoho Mail (idempotent, D15/D16)
 pnpm zoho:discover --create-folders

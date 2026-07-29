@@ -161,11 +161,12 @@ pnpm smoke                # έλεγχος admin API σε ζωντανό instanc
 Τοπική υποδομή:
 
 ```bash
-docker compose --env-file apps/api/.env up -d     # mongo + redis
+pnpm infra:up             # mongo + redis
+pnpm infra:ps             # κατάσταση, pnpm infra:logs, pnpm infra:down
 ```
 
-Το `--env-file` είναι υποχρεωτικό: το `.env` έφυγε στο `apps/api/` με το D21,
-ενώ το `docker compose` ψάχνει `.env` στη ρίζα.
+Ποτέ σκέτο `docker compose`: ψάχνει `.env` στη ρίζα, ενώ αυτό ζει στο
+`apps/api/` (D21). Τα `infra:*` scripts περνούν το `--env-file`.
 
 ## Συμβάσεις tests
 

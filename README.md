@@ -101,8 +101,8 @@ auto-sales/
 **Όλες οι εντολές τρέχουν από τη ρίζα.** Δύο συνέπειες που εκπλήσσουν:
 
 - Το `.env` του backend είναι στο **`apps/api/.env`**, όχι στη ρίζα. Το
-  `docker compose` όμως ψάχνει `.env` στη ρίζα — γι' αυτό κάθε εντολή του
-  θέλει `--env-file apps/api/.env`.
+  `docker compose` όμως ψάχνει `.env` στη ρίζα — γι' αυτό η υποδομή σηκώνεται
+  με `pnpm infra:up`, που περνά το `--env-file apps/api/.env`.
 - Το `pnpm test` τρέχει **μόνο** τα tests του api. Τα tests του UI είναι
   `pnpm test:web`.
 
@@ -158,14 +158,20 @@ API γυρίζει `401`.
 # βάλε τιμή στο REDIS_PASSWORD του apps/api/.env, π.χ.
 openssl rand -hex 16
 
-docker compose --env-file apps/api/.env up -d
-docker compose --env-file apps/api/.env ps    # και τα δύο "healthy"
+pnpm infra:up
+pnpm infra:ps        # και τα δύο πρέπει να είναι "healthy"
 ```
 
-> **Το `--env-file` δεν είναι προαιρετικό.** Χωρίς αυτό το compose ψάχνει `.env`
-> στη ρίζα, δεν το βρίσκει, και σταματά με
-> `required variable REDIS_PASSWORD is missing a value`. Το `.env` έφυγε στο
-> `apps/api/` με το D21 — είναι bootstrap του backend, όχι του repo.
+Τα υπόλοιπα: `pnpm infra:down`, `pnpm infra:logs`.
+
+> **Γιατί `pnpm infra:up` και όχι σκέτο `docker compose up -d`:** το compose
+> ψάχνει `.env` **στη ρίζα** για να αναλύσει το `${REDIS_PASSWORD}` του
+> `docker-compose.yml`, δεν το βρίσκει (έφυγε στο `apps/api/` με το D21) και
+> σταματά με `required variable REDIS_PASSWORD is missing a value`. Τα
+> `infra:*` scripts περνούν `--env-file apps/api/.env`. Το `env_file:` μέσα
+> στα services δεν θα βοηθούσε: γεμίζει το περιβάλλον του container, όχι το
+> interpolation του αρχείου — και θα έσπρωχνε όλα τα secrets σε ένα container
+> Redis.
 
 ### 3. Κλειδί κρυπτογράφησης
 
@@ -695,7 +701,10 @@ pnpm zoho:discover --exchange-code <code> --service MAIL|DESK
 pnpm zoho:discover --create-folders
 pnpm smoke                          # έλεγχος admin API σε ζωντανό instance
 
-docker compose --env-file apps/api/.env up -d    # mongo + redis
+pnpm infra:up                       # mongo + redis (docker compose)
+pnpm infra:ps                       # κατάσταση — πρέπει να λένε "healthy"
+pnpm infra:logs                     # τα τελευταία 50 log lines και των δύο
+pnpm infra:down                     # σταμάτημα
 ```
 
 Το `pnpm test` **δεν** καλύπτει το `apps/web`, και το `pnpm test:web` δεν

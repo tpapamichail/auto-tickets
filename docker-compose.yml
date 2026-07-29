@@ -1,3 +1,13 @@
+# Τρέξ' το με `pnpm infra:up` / `infra:down` / `infra:ps` / `infra:logs`.
+#
+# Σκέτο `docker compose up -d` από τη ρίζα **δεν δουλεύει**: το compose ψάχνει
+# `.env` στη ρίζα για το interpolation του `${REDIS_PASSWORD}` παρακάτω, ενώ το
+# αρχείο ζει στο `apps/api/.env` (D21 — είναι bootstrap του backend, όχι του
+# repo). Τα scripts του root package.json περνούν το `--env-file apps/api/.env`.
+#
+# Γιατί όχι `env_file:` στα services: το `env_file` γεμίζει το περιβάλλον **του
+# container**, όχι το interpolation αυτού του αρχείου — και θα έσπρωχνε ολόκληρο
+# το `.env` (Zoho refresh tokens, OpenRouter key) μέσα σε ένα container Redis.
 services:
   redis:
     image: redis:7-alpine

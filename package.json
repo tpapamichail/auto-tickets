@@ -22,6 +22,10 @@
     "test:e2e": "pnpm --filter @auto-sales/api test:e2e",
     "test:web": "pnpm --filter @auto-sales/web test",
     "test:scripts": "node --test \"scripts/*.test.mjs\"",
+    "infra:up": "docker compose --env-file apps/api/.env up -d",
+    "infra:down": "docker compose --env-file apps/api/.env down",
+    "infra:ps": "docker compose --env-file apps/api/.env ps",
+    "infra:logs": "docker compose --env-file apps/api/.env logs --tail=50",
     "zoho:discover": "node scripts/zoho-discover.mjs --env-file apps/api/.env",
     "zoho:attachments": "node scripts/zoho-attachments-probe.mjs",
     "smoke": "node scripts/smoke-admin-api.mjs"
