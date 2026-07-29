@@ -770,8 +770,14 @@ function bodyOrFallback(
  * Κενό notice δεν αφήνει ίχνος — ένα email χωρίς αρχεία δεν αποκτά ενότητα
  * «Συνημμένα: κανένα».
  */
+/**
+ * **Τρία** newlines, όχι δύο: το Desk αποδίδει κάθε `<br />` με αισθητό κενό,
+ * οπότε ένα διπλό newline δεν ξεχωρίζει από τα κενά ανάμεσα στις γραμμές του
+ * πελάτη — η ενότητα διαβάζεται σαν να τη σύνταξε ο ίδιος. Επιβεβαιωμένο σε
+ * ζωντανό ticket.
+ */
 function withNotice(text: string, notice: string): string {
-  return notice === '' ? text : `${text}\n\n${notice}`;
+  return notice === '' ? text : `${text}\n\n\n${notice}`;
 }
 
 /**

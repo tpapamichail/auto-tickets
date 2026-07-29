@@ -1135,6 +1135,25 @@ describe('ActStage — συνημμένα, τι ανεβαίνει', () => {
     ]);
   });
 
+  /**
+   * Το Desk αποδίδει κάθε `<br />` με αισθητό κενό, οπότε ένα σκέτο διπλό
+   * newline δεν ξεχωρίζει από τα κενά ανάμεσα στις γραμμές του πελάτη: η
+   * ενότητα διαβάζεται σαν να τη σύνταξε ο ίδιος. Χρειάζεται μεγαλύτερο
+   * κενό για να φανεί ότι το κείμενο από εκεί και κάτω είναι δικό μας.
+   */
+  it('ξεχωρίζει οπτικά την ενότητα των συνημμένων από το κείμενο του πελάτη', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With([LOGO]));
+
+    await harness.execute(context(), createTicketDecision());
+
+    const description = ticketPayload(harness.desk).description;
+
+    expect(description).toContain(
+      '<br /><br /><br />Συνημμένα: 1 αρχείο επισυνάπτεται',
+    );
+  });
+
   it('δεν αγγίζει ούτε το description ούτε το upload όταν το μήνυμα δεν έχει κανένα αρχείο', async () => {
     const harness = await createHarness();
     harness.mail.getOriginalMessage.mockResolvedValue(rfc822With([]));
