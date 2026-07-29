@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import type { DepartmentMapping } from '../../config/settings.schema';
 import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
@@ -12,7 +13,7 @@ import {
   NeedsReviewReason,
   PipelineContext,
 } from '../../processing/pipeline.types';
-import { ClassificationSchema } from './classification.schema';
+import { buildClassificationSchema } from './classification.schema';
 import { CircuitBreaker } from './circuit-breaker';
 import { CompletionResult, OpenRouterClient } from './openrouter.client';
 import { PROMPT_VERSION, buildClassificationPrompt } from './prompt';
@@ -32,8 +33,10 @@ export type LlmClassifierSettings = Pick<
   SettingsSnapshot,
   | 'llmSupportConfidenceThreshold'
   | 'llmNotSupportConfidenceThreshold'
+  | 'llmDepartmentConfidenceThreshold'
   | 'llmCircuitBreakerFailures'
   | 'llmCircuitBreakerCooldownMs'
+  | 'zohoDeskDepartments'
 >;
 
 const NO_CALL: CallOutcome = {
@@ -147,12 +150,19 @@ export class LlmClassifierService {
       return needsReview('LLM_UNAVAILABLE', 'circuit_open');
     }
 
-    const prompt = buildClassificationPrompt({
-      from: ctx.summary.fromAddress,
-      subject: ctx.summary.subject,
-      // Μόνο το redacted κείμενο — ποτέ το `ctx.bodyText`.
-      body: redactedText,
-    });
+    // Η λίστα τμημάτων έρχεται από το snapshot του job (D17) και ορίζει και το
+    // schema και το system μέρος του prompt — γι' αυτό διαβάζεται μία φορά εδώ.
+    const departments = readDepartments(settings);
+
+    const prompt = buildClassificationPrompt(
+      {
+        from: ctx.summary.fromAddress,
+        subject: ctx.summary.subject,
+        // Μόνο το redacted κείμενο — ποτέ το `ctx.bodyText`.
+        body: redactedText,
+      },
+      departments,
+    );
 
     const startedAt = Date.now();
     let completion: CompletionResult;
@@ -191,7 +201,7 @@ export class LlmClassifierService {
       latencyMs: asNumber(completion?.latencyMs, Date.now() - startedAt),
     };
 
-    const parsed = parseClassification(outcome.rawResponse);
+    const parsed = parseClassification(outcome.rawResponse, departments);
 
     if (!parsed.ok) {
       // Απόφαση: schema-miss / άκυρο JSON **μετράει** ως αποτυχία για το
@@ -294,10 +304,18 @@ export class LlmClassifierService {
   }
 }
 
-/** Το υποσύνολο των ρυθμίσεων που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη. */
+/**
+ * Το υποσύνολο των ρυθμίσεων που κρίνει αν μια ταξινόμηση είναι αρκετά βέβαιη.
+ *
+ * Μαζί με τα κατώφλια ταξιδεύει και η λίστα τμημάτων: χωρίς αυτήν η συνάρτηση
+ * δεν μπορεί να ξέρει αν το `departmentConfidence` έπρεπε καν να ζητηθεί.
+ */
 export type ConfidenceThresholds = Pick<
   SettingsSnapshot,
-  'llmSupportConfidenceThreshold' | 'llmNotSupportConfidenceThreshold'
+  | 'llmSupportConfidenceThreshold'
+  | 'llmNotSupportConfidenceThreshold'
+  | 'llmDepartmentConfidenceThreshold'
+  | 'zohoDeskDepartments'
 >;
 
 /**
@@ -320,11 +338,76 @@ export function decideFromClassification(
   const confident =
     threshold !== null && classification.confidence >= threshold;
 
-  return !confident
-    ? needsReview('LOW_CONFIDENCE', `confidence=${classification.confidence}`)
-    : classification.isSupportRequest
-      ? { kind: 'CREATE_TICKET', classification }
-      : { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+  if (!confident) {
+    return needsReview(
+      'LOW_CONFIDENCE',
+      `confidence=${classification.confidence}`,
+    );
+  }
+
+  if (!classification.isSupportRequest) {
+    return { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+  }
+
+  return decideDepartment(classification, thresholds);
+}
+
+/**
+ * Ο έλεγχος τμήματος τρέχει **μόνο** στο μονοπάτι που θα κατέληγε σε
+ * `CREATE_TICKET`: σε μήνυμα που δεν γίνεται ticket, το ποιο τμήμα θα το
+ * χειριζόταν δεν έχει καμία συνέπεια.
+ */
+function decideDepartment(
+  classification: ClassificationResult,
+  thresholds: ConfidenceThresholds,
+): Decision {
+  const departments = readDepartments(thresholds);
+
+  // Καμία ρύθμιση τμημάτων → η συμπεριφορά που ίσχυε πριν το T38: το ticket
+  // παίρνει το `zohoDeskDefaultDepartmentId`.
+  if (departments.length === 0) {
+    return { kind: 'CREATE_TICKET', classification };
+  }
+
+  const threshold = readThreshold(
+    () => thresholds.llmDepartmentConfidenceThreshold,
+  );
+  const confidence = classification.departmentConfidence;
+
+  // Άκυρο/απόν κατώφλι → NEEDS_REVIEW, ακριβώς όπως στα άλλα δύο κατώφλια.
+  // Fail-safe: καμία σταθερή τιμή δεν μπαίνει στη θέση της ρύθμισης.
+  const confident =
+    threshold !== null &&
+    typeof confidence === 'number' &&
+    Number.isFinite(confidence) &&
+    confidence >= threshold;
+
+  // Το detail κρατά μόνο τιμή βεβαιότητας και `key` — ποτέ περιεχόμενο email.
+  return confident
+    ? { kind: 'CREATE_TICKET', classification }
+    : needsReview(
+        'LOW_DEPARTMENT_CONFIDENCE',
+        `departmentConfidence=${confidence} department=${classification.department}`,
+      );
+}
+
+/**
+ * Η λίστα τμημάτων του snapshot, ή κενή λίστα.
+ *
+ * Κενή σημαίνει «όπως πριν το T38»: κανένα πεδίο τμήματος στο συμβόλαιο και
+ * καμία επιπλέον κρίση. Δεν είναι σιωπηλή διέλευση — απλώς η προεπιλεγμένη
+ * διαμόρφωση, στην οποία το ticket παίρνει το `zohoDeskDefaultDepartmentId`.
+ * Η ανάγνωση είναι αμυντική επειδή ο classifier δεν πετά ποτέ.
+ */
+function readDepartments(settings: {
+  zohoDeskDepartments?: readonly DepartmentMapping[];
+}): readonly DepartmentMapping[] {
+  try {
+    const value = settings?.zohoDeskDepartments;
+    return Array.isArray(value) ? (value as readonly DepartmentMapping[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** `null` σημαίνει «δεν υπάρχει αξιοποιήσιμο κατώφλι». */
@@ -350,7 +433,10 @@ type ParseResult =
  * Το `detail` κρατά μόνο κωδικούς και ονόματα πεδίων — ποτέ τιμές από την
  * απάντηση, που μπορεί να περιέχουν περιεχόμενο του email.
  */
-function parseClassification(raw: string): ParseResult {
+function parseClassification(
+  raw: string,
+  departments: readonly DepartmentMapping[],
+): ParseResult {
   let json: unknown;
 
   try {
@@ -359,7 +445,7 @@ function parseClassification(raw: string): ParseResult {
     return { ok: false, detail: 'invalid_json' };
   }
 
-  const result = ClassificationSchema.safeParse(json);
+  const result = buildClassificationSchema(departments).safeParse(json);
 
   if (!result.success) {
     const fields = result.error.issues

@@ -1,9 +1,16 @@
 import { z } from 'zod';
 
+import type { DepartmentMapping } from '../../config/settings.schema';
+
 /**
  * Το συμβόλαιο με το LLM. **Μία πηγή αλήθειας**: το zod object από κάτω
  * παράγει και το JSON Schema που στέλνεται στο `response_format`, ώστε να μην
  * μπορούν τα δύο να αποκλίνουν.
+ *
+ * Το συμβόλαιο **δεν είναι σταθερό**: η λίστα τμημάτων είναι ρύθμιση (T37),
+ * άρα το schema χτίζεται ανά κλήση από το snapshot του job (D17/D20). Κενή
+ * λίστα δίνει ακριβώς το schema που ίσχυε πριν το T38 — αυτή είναι η εγγύηση
+ * της αβλαβούς μετάβασης.
  */
 
 /**
@@ -66,13 +73,11 @@ const categoryLegend = CLASSIFICATION_CATEGORIES.map(
 ).join(' | ');
 
 /**
- * `strictObject` (όχι απλό `object`): άγνωστο κλειδί → **απόρριψη**, όχι
- * σιωπηλή αγνόηση. Με `strict: true` structured output το μοντέλο δεν πρέπει
- * να παράγει ποτέ επιπλέον πεδία (π.χ. `department`, D3). Αν το κάνει, κάτι
- * έχει σπάσει στο συμβόλαιο και το θέλουμε ορατό ως schema-miss →
- * `NEEDS_REVIEW`, όχι σιωπηλά καταπιωμένο.
+ * Τα πεδία που υπάρχουν **πάντα**, ανεξάρτητα από το αν ο διαχειριστής έχει
+ * ορίσει τμήματα. Τα zod schemas είναι immutable, οπότε το shape χτίζεται μία
+ * φορά και μοιράζεται σε κάθε κλήση του builder.
  */
-export const ClassificationSchema = z.strictObject({
+const BASE_SHAPE = {
   isSupportRequest: z
     .boolean()
     .describe(
@@ -120,9 +125,69 @@ export const ClassificationSchema = z.strictObject({
     .describe(
       'true αν το κείμενο περιέχει ή φαίνεται να περιέχει διαπιστευτήρια, κλειδιά ή άλλα μυστικά.',
     ),
-});
+};
 
-export type Classification = z.infer<typeof ClassificationSchema>;
+/**
+ * Το schema της διαμόρφωσης «καμία ρύθμιση τμημάτων» — υπάρχει ως const μόνο
+ * για να παραχθεί από αυτό ο τύπος `Classification`.
+ */
+const BASE_SCHEMA = z.strictObject(BASE_SHAPE);
+
+/**
+ * `strictObject` (όχι απλό `object`): άγνωστο κλειδί → **απόρριψη**, όχι
+ * σιωπηλή αγνόηση. Με `strict: true` structured output το μοντέλο δεν πρέπει
+ * να παράγει ποτέ πεδία εκτός συμβολαίου. Αν το κάνει, κάτι έχει σπάσει και
+ * το θέλουμε ορατό ως schema-miss → `NEEDS_REVIEW`, όχι σιωπηλά καταπιωμένο.
+ *
+ * Το ίδιο ισχύει και για το `department`: μοντέλο που το επιστρέφει ενώ δεν
+ * έχουν οριστεί τμήματα, ή με τιμή εκτός enum, πέφτει εδώ. Δεν χρειάζεται
+ * δεύτερο δίχτυ αλλού.
+ */
+export function buildClassificationSchema(
+  departments: readonly DepartmentMapping[],
+) {
+  if (departments.length === 0) {
+    return BASE_SCHEMA;
+  }
+
+  const keys = departments.map((department) => department.key);
+  const legend = departments
+    .map((department) => `${department.key} = ${department.description}`)
+    .join(' | ');
+
+  return z.strictObject({
+    ...BASE_SHAPE,
+    /**
+     * Τα `key`, **ποτέ** τα Zoho IDs: ένα ID 18 ψηφίων δεν φέρει νόημα για το
+     * μοντέλο και προσκαλεί παραίσθηση. Η αντιστοίχιση key → Zoho department
+     * γίνεται στον κώδικά μας, όπου είναι ντετερμινιστική.
+     */
+    department: z
+      .enum(keys as [string, ...string[]], {
+        error: () => 'δεν ανήκει στα ορισμένα τμήματα',
+      })
+      .describe(
+        `Το τμήμα που πρέπει να χειριστεί το αίτημα. Σημασία κάθε τιμής: ${legend}.`,
+      ),
+    departmentConfidence: z
+      .number()
+      .min(0)
+      .max(1)
+      .describe(
+        'Βαθμός βεβαιότητας για την επιλογή τμήματος, δεκαδικός από 0 έως 1.',
+      ),
+  });
+}
+
+/**
+ * Υπερσύνολο των δύο διαμορφώσεων: τα πεδία τμήματος είναι **προαιρετικά**
+ * στον τύπο ώστε οι καταναλωτές να μεταγλωττίζονται και με κενή λίστα και με
+ * ορισμένα τμήματα. Στο runtime η παρουσία τους την κρίνει το schema.
+ */
+export type Classification = z.infer<typeof BASE_SCHEMA> & {
+  department?: string;
+  departmentConfidence?: number;
+};
 
 export interface StrictJsonSchema {
   readonly type: 'object';
@@ -203,10 +268,18 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * Το JSON Schema για το `response_format` του OpenRouter — παράγεται από το
- * `ClassificationSchema`, δεν γράφεται στο χέρι.
+ * zod schema της **ίδιας** λίστας τμημάτων, δεν γράφεται στο χέρι.
+ *
+ * Χωρίς cache: ένα `z.toJSONSchema` ανά job κοστίζει ασύγκριτα λιγότερο από
+ * την κλήση HTTP που ακολουθεί, ενώ ένα παγκόσμιο cache θα κρατούσε ζωντανό
+ * το schema μιας ρύθμισης που άλλαξε.
  */
-export const CLASSIFICATION_JSON_SCHEMA: StrictJsonSchema = deepFreeze(
-  toStrictJsonSchema(
-    z.toJSONSchema(ClassificationSchema, { io: 'output' }),
-  ) as StrictJsonSchema,
-);
+export function buildClassificationJsonSchema(
+  departments: readonly DepartmentMapping[],
+): StrictJsonSchema {
+  return deepFreeze(
+    toStrictJsonSchema(
+      z.toJSONSchema(buildClassificationSchema(departments), { io: 'output' }),
+    ) as StrictJsonSchema,
+  );
+}

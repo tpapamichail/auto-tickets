@@ -34,6 +34,9 @@ export interface DecisionOutcome {
  * αστοχία του. Αν μετρούσε ως fallback, η αναφορά δεν θα μπορούσε να
  * ξεχωρίσει «το LLM δεν δούλεψε» από «το LLM δούλεψε και δίστασε» — δύο
  * καταστάσεις με εντελώς διαφορετική ενέργεια από τον άνθρωπο.
+ *
+ * Για τον ίδιο λόγο λείπει και το `LOW_DEPARTMENT_CONFIDENCE` (D20): το
+ * μοντέλο απάντησε κανονικά και δίστασε ως προς το τμήμα — `decisionPath: 'LLM'`.
  */
 export const FALLBACK_REASONS: readonly NeedsReviewReason[] = [
   'LLM_UNAVAILABLE',

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-import { ClassificationSchema } from '../../classification/llm/classification.schema';
+import { buildClassificationSchema } from '../../classification/llm/classification.schema';
 import {
   LlmClassifierService,
   decideFromClassification,
@@ -132,8 +132,13 @@ export class LlmStage {
 
     // Η εγγραφή του audit είναι `Mixed`: ό,τι κι αν βρεθεί εκεί περνά ξανά από
     // το συμβόλαιο πριν γίνει απόφαση — φθαρμένη ή παλιάς μορφής ταξινόμηση
-    // στέλνει το μήνυμα στο μοντέλο, ποτέ σε αυθαίρετη απόφαση.
-    const parsed = ClassificationSchema.safeParse(stored);
+    // στέλνει το μήνυμα στο μοντέλο, ποτέ σε αυθαίρετη απόφαση. Το συμβόλαιο
+    // χτίζεται από την **ίδια** λίστα τμημάτων του snapshot: ταξινόμηση που
+    // αποθηκεύτηκε με άλλη ρύθμιση δεν επαναχρησιμοποιείται.
+    const departments = Array.isArray(settings?.zohoDeskDepartments)
+      ? settings.zohoDeskDepartments
+      : [];
+    const parsed = buildClassificationSchema(departments).safeParse(stored);
 
     if (!parsed.success) {
       this.logger.warn(

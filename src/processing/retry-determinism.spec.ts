@@ -9,6 +9,7 @@ import {
   CompletionResult,
   OpenRouterClient,
 } from '../classification/llm/openrouter.client';
+import { PROMPT_VERSION } from '../classification/llm/prompt';
 import { SettingsService } from '../config/settings.service';
 import type { SettingsSnapshot } from '../config/settings.types';
 import { MetricsService } from '../metrics/metrics.service';
@@ -241,7 +242,7 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
     await harness.pipeline.run(MESSAGE_ID);
 
     await expect(
-      audits.findLatestClassification(MESSAGE_ID, 'v1'),
+      audits.findLatestClassification(MESSAGE_ID, PROMPT_VERSION),
     ).resolves.toMatchObject({ isSupportRequest: true });
   });
 
