@@ -81,6 +81,27 @@ describe('Persistence — Mongo schemas & indexes (integration, mongodb-memory-s
       expect(reaperIndex).toBeDefined();
     });
 
+    /**
+     * Η λίστα του `GET /admin/messages` (T42) φιλτράρει κατά `status` και
+     * ταξινομεί πάντα κατά `receivedTime` φθίνουσα. Με μόνο το `{status,
+     * updatedAt}` του reaper, η Mongo θα ταξινομούσε στη μνήμη κάθε σελίδα.
+     */
+    it('δημιουργεί compound index { status, receivedTime } για τη λίστα του admin', async () => {
+      const indexes = await connection
+        .collection('processed_messages')
+        .indexes();
+
+      const listIndex = indexes.find(
+        (idx) =>
+          idx.key &&
+          Object.keys(idx.key).length === 2 &&
+          idx.key.status === 1 &&
+          idx.key.receivedTime === -1,
+      );
+
+      expect(listIndex).toBeDefined();
+    });
+
     it('πετά duplicate key error (11000) σε δεύτερο insertOne με ίδιο zohoMessageId', async () => {
       const collection = connection.collection('processed_messages');
 

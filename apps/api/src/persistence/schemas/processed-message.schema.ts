@@ -97,3 +97,10 @@ ProcessedMessageSchema.index({ zohoThreadId: 1 });
 
 // Χρειάζεται από τον claim reaper (T14).
 ProcessedMessageSchema.index({ status: 1, updatedAt: 1 });
+
+// Η λίστα του `GET /admin/messages` (T42): φίλτρο σε `status`, ταξινόμηση
+// πάντα σε `receivedTime` φθίνουσα. Το index του reaper δεν την καλύπτει —
+// τελειώνει σε `updatedAt` — οπότε χωρίς αυτό κάθε σελίδα θα ταξινομούνταν
+// στη μνήμη. Το σκέτο `receivedTime` (index του πεδίου) καλύπτει την
+// αφιλτράριστη προβολή.
+ProcessedMessageSchema.index({ status: 1, receivedTime: -1 });

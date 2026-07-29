@@ -151,6 +151,61 @@ describe('ClassificationAuditRepository (integration, mongodb-memory-server)', (
     });
   });
 
+  describe('findByZohoMessageId (T42 — το ιστορικό στη λεπτομέρεια)', () => {
+    const seedAt = async (
+      createdAt: string,
+      overrides: Partial<AuditRecord> = {},
+    ): Promise<void> => {
+      await model.collection.insertOne({
+        ...record,
+        ...overrides,
+        createdAt: new Date(createdAt),
+      });
+    };
+
+    it('επιστρέφει όλες τις εγγραφές του μηνύματος με τη νεότερη πρώτη', async () => {
+      await seedAt('2026-01-01T10:00:00Z', { promptVersion: 'v1' });
+      await seedAt('2026-01-01T12:00:00Z', { promptVersion: 'v3' });
+      await seedAt('2026-01-01T11:00:00Z', { promptVersion: 'v2' });
+
+      const audits = await repository.findByZohoMessageId('msg-audit-1');
+
+      expect(audits.map((audit) => audit.promptVersion)).toEqual([
+        'v3',
+        'v2',
+        'v1',
+      ]);
+    });
+
+    /**
+     * Οι αποτυχημένες κλήσεις (breaker ανοιχτός, schema-miss) είναι ακριβώς
+     * αυτό που ψάχνει κάποιος στη λεπτομέρεια — δεν φιλτράρονται όπως στο
+     * `findLatestClassification`.
+     */
+    it('περιλαμβάνει και τις εγγραφές χωρίς parsedResult', async () => {
+      await seedAt('2026-01-01T10:00:00Z', { parsedResult: null });
+
+      const audits = await repository.findByZohoMessageId('msg-audit-1');
+
+      expect(audits).toHaveLength(1);
+      expect(audits[0].parsedResult).toBeNull();
+    });
+
+    it('δεν επιστρέφει εγγραφές άλλου μηνύματος', async () => {
+      await seedAt('2026-01-01T10:00:00Z', { zohoMessageId: 'άλλο-μήνυμα' });
+
+      await expect(
+        repository.findByZohoMessageId('msg-audit-1'),
+      ).resolves.toEqual([]);
+    });
+
+    it('επιστρέφει κενή λίστα όταν το μήνυμα δεν έχει καθόλου audit', async () => {
+      await expect(
+        repository.findByZohoMessageId('msg-audit-1'),
+      ).resolves.toEqual([]);
+    });
+  });
+
   it('δεν εκθέτει καμία μέθοδο update/delete πάνω σε υπάρχουσα εγγραφή', () => {
     const exposed = repository as unknown as Record<string, unknown>;
     expect(exposed.update).toBeUndefined();

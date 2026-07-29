@@ -1,6 +1,6 @@
 # T42 — Read-only endpoints: μηνύματα, λεπτομέρεια, στατιστικά
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T41
     blocks: T46, T47

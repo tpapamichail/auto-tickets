@@ -6,12 +6,18 @@ import { ZohoModule } from '../zoho/zoho.module';
 import { AdminController } from './admin.controller';
 import { BearerGuard } from './bearer.guard';
 import { DiscoveryController } from './discovery.controller';
+import { MessagesController } from './messages.controller';
 import { SettingsController } from './settings.controller';
 import { ShadowReportService } from './shadow-report.service';
+import { StatsService } from './stats.service';
 
 /**
- * Τα `/admin/*` endpoints: το shadow report (T23) και —από το T31— οι
- * ρυθμίσεις με το discovery τους.
+ * Τα `/admin/*` endpoints: το shadow report (T23), —από το T31— οι ρυθμίσεις
+ * με το discovery τους, και —από το T42— το read-model του UI (λίστα
+ * μηνυμάτων, λεπτομέρεια, στατιστικά).
+ *
+ * Ο `MessagesController` είναι **read-only** και δεν χρειάζεται τίποτα από το
+ * `ZohoModule`: ό,τι δείχνει το UI το έχει ήδη γράψει η pipeline στη Mongo.
  *
  * Το `ZohoModule` και το `ClassificationModule` μπαίνουν εδώ για τους clients
  * που χρειάζονται το discovery και το validation πριν την αποθήκευση: ένας
@@ -23,7 +29,12 @@ import { ShadowReportService } from './shadow-report.service';
  */
 @Module({
   imports: [PersistenceModule, ZohoModule, ClassificationModule],
-  controllers: [AdminController, SettingsController, DiscoveryController],
-  providers: [ShadowReportService, BearerGuard],
+  controllers: [
+    AdminController,
+    SettingsController,
+    DiscoveryController,
+    MessagesController,
+  ],
+  providers: [ShadowReportService, StatsService, BearerGuard],
 })
 export class AdminModule {}

@@ -343,4 +343,288 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
       expect(report.map((m) => m.zohoMessageId)).toEqual(['in-range']);
     });
   });
+
+  describe('list (T42 — read model της λίστας)', () => {
+    /** Τρία μηνύματα με ρητούς χρόνους: η σειρά δεν επιτρέπεται να είναι τύχη. */
+    const seedThree = async (): Promise<void> => {
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'old',
+          receivedTime: new Date('2026-01-01T08:00:00Z'),
+          subject: 'Παλιό αίτημα',
+          fromAddress: 'palios@example.com',
+        }),
+      );
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'middle',
+          receivedTime: new Date('2026-01-02T08:00:00Z'),
+          subject: 'Ενδιάμεσο αίτημα',
+          fromAddress: 'mesos@example.com',
+        }),
+      );
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'newest',
+          receivedTime: new Date('2026-01-03T08:00:00Z'),
+          subject: 'Νέο αίτημα',
+          fromAddress: 'neos@example.com',
+        }),
+      );
+    };
+
+    it('επιστρέφει τα μηνύματα με το νεότερο receivedTime πρώτο', async () => {
+      await seedThree();
+
+      const page = await repository.list({ page: 1, pageSize: 25 });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual([
+        'newest',
+        'middle',
+        'old',
+      ]);
+      expect(page.total).toBe(3);
+    });
+
+    it('κόβει τη σελίδα στο pageSize αλλά το total μετρά όλα όσα ταιριάζουν', async () => {
+      await seedThree();
+
+      const page = await repository.list({ page: 2, pageSize: 2 });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['old']);
+      expect(page.total).toBe(3);
+    });
+
+    it('επιστρέφει κενή λίστα με total 0 όταν δεν υπάρχει τίποτα', async () => {
+      const page = await repository.list({ page: 1, pageSize: 25 });
+
+      expect(page.items).toEqual([]);
+      expect(page.total).toBe(0);
+    });
+
+    it('φιλτράρει ανά status', async () => {
+      await seedThree();
+      await repository.markStatus('newest', { status: 'NEEDS_REVIEW' });
+
+      const page = await repository.list({
+        status: 'NEEDS_REVIEW',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['newest']);
+      expect(page.total).toBe(1);
+    });
+
+    it('φιλτράρει ανά decisionPath', async () => {
+      await seedThree();
+      await repository.markStatus('middle', {
+        status: 'TICKETED',
+        decisionPath: 'LLM',
+      });
+
+      const page = await repository.list({
+        decisionPath: 'LLM',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['middle']);
+    });
+
+    it('φιλτράρει ανά receivedTime με from και to συμπεριληπτικά', async () => {
+      await seedThree();
+
+      const page = await repository.list({
+        from: new Date('2026-01-02T08:00:00Z'),
+        to: new Date('2026-01-03T08:00:00Z'),
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual([
+        'newest',
+        'middle',
+      ]);
+    });
+
+    it('βρίσκει με το q substring του subject χωρίς να κοιτά πεζά/κεφαλαία', async () => {
+      await seedThree();
+
+      const page = await repository.list({
+        q: 'ΕΝΔΙΆΜΕΣΟ',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['middle']);
+    });
+
+    it('βρίσκει με το q substring του fromAddress', async () => {
+      await seedThree();
+
+      const page = await repository.list({
+        q: 'neos@',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['newest']);
+    });
+
+    /**
+     * Το `q` έρχεται από τον χρήστη: αν πήγαινε αυτούσιο σε `$regex`, ένα
+     * `.*` θα επέστρεφε τα πάντα και ένα `(` θα έριχνε το endpoint με
+     * `BadRegex`. Και τα δύο ελέγχονται εδώ.
+     */
+    it('μεταχειρίζεται τους ειδικούς χαρακτήρες του q ως κείμενο, όχι ως regex', async () => {
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'literal',
+          subject: 'Τιμή 10.5 ευρώ (τελική)',
+        }),
+      );
+      await repository.claim(
+        claimInput({ zohoMessageId: 'other', subject: 'Τιμή 1085 ευρώ' }),
+      );
+
+      const dotted = await repository.list({
+        q: '10.5',
+        page: 1,
+        pageSize: 25,
+      });
+      expect(dotted.items.map((item) => item.zohoMessageId)).toEqual([
+        'literal',
+      ]);
+
+      const wildcard = await repository.list({
+        q: '.*',
+        page: 1,
+        pageSize: 25,
+      });
+      expect(wildcard.items).toEqual([]);
+
+      const unbalanced = await repository.list({
+        q: '(τελική)',
+        page: 1,
+        pageSize: 25,
+      });
+      expect(unbalanced.items.map((item) => item.zohoMessageId)).toEqual([
+        'literal',
+      ]);
+    });
+
+    it('συνδυάζει τα φίλτρα με AND', async () => {
+      await seedThree();
+      await repository.markStatus('newest', {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'LLM',
+      });
+      await repository.markStatus('middle', {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'RULE',
+      });
+
+      const page = await repository.list({
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'LLM',
+        q: 'Νέο',
+        from: new Date('2026-01-03T00:00:00Z'),
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['newest']);
+      expect(page.total).toBe(1);
+    });
+  });
+
+  describe('countsSince (T42 — aggregation του /admin/stats)', () => {
+    const seedForStats = async (): Promise<void> => {
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'a',
+          receivedTime: new Date('2026-01-10T10:00:00Z'),
+          shadowMode: true,
+        }),
+      );
+      await repository.markStatus('a', {
+        status: 'TICKETED',
+        decisionPath: 'LLM',
+      });
+
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'b',
+          receivedTime: new Date('2026-01-10T11:00:00Z'),
+          shadowMode: false,
+        }),
+      );
+      await repository.markStatus('b', {
+        status: 'TICKETED',
+        decisionPath: 'RULE',
+      });
+
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'c',
+          receivedTime: new Date('2026-01-10T12:00:00Z'),
+          shadowMode: true,
+        }),
+      );
+      await repository.markStatus('c', {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'LLM',
+      });
+
+      // Εκτός παραθύρου — δεν επιτρέπεται να μετρηθεί πουθενά.
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'palio',
+          receivedTime: new Date('2026-01-01T10:00:00Z'),
+          shadowMode: true,
+        }),
+      );
+    };
+
+    it('μετρά total, ανά status, ανά decisionPath και τα shadow του παραθύρου', async () => {
+      await seedForStats();
+
+      const counts = await repository.countsSince(
+        new Date('2026-01-10T00:00:00Z'),
+      );
+
+      expect(counts.total).toBe(3);
+      expect(counts.byStatus).toEqual({ TICKETED: 2, NEEDS_REVIEW: 1 });
+      expect(counts.byDecisionPath).toEqual({ LLM: 2, RULE: 1 });
+      expect(counts.shadow).toBe(2);
+    });
+
+    it('επιστρέφει μηδενικά και κενούς χάρτες σε κενή βάση', async () => {
+      const counts = await repository.countsSince(new Date('2026-01-01Z'));
+
+      expect(counts).toEqual({
+        total: 0,
+        byStatus: {},
+        byDecisionPath: {},
+        shadow: 0,
+      });
+    });
+
+    it('δεν μετρά σε κανένα decisionPath τα μηνύματα χωρίς απόφαση', async () => {
+      await repository.claim(
+        claimInput({
+          zohoMessageId: 'aklirwto',
+          receivedTime: new Date('2026-01-10T10:00:00Z'),
+        }),
+      );
+
+      const counts = await repository.countsSince(
+        new Date('2026-01-10T00:00:00Z'),
+      );
+
+      expect(counts.total).toBe(1);
+      expect(counts.byDecisionPath).toEqual({});
+    });
+  });
 });

@@ -53,6 +53,74 @@ export interface StatusPatch {
   shadowMode?: boolean;
 }
 
+/**
+ * Τα φίλτρα της λίστας του T42 — **όλα προαιρετικά και όλα με AND** μεταξύ
+ * τους. Οι ημερομηνίες είναι `Date`: η μετατροπή από ISO γίνεται στο
+ * controller, το repository δεν παρσάρει κείμενο χρήστη.
+ */
+export interface MessageListFilter {
+  status?: ProcessedMessageStatus;
+  /** Μόνο γνωστό μονοπάτι — το `null` δεν είναι φίλτρο, είναι απουσία. */
+  decisionPath?: Exclude<DecisionPath, null>;
+  /** Substring σε `subject` ή `fromAddress`, case-insensitive. */
+  q?: string;
+  from?: Date;
+  to?: Date;
+  page: number;
+  pageSize: number;
+}
+
+export interface MessageListPage {
+  items: ProcessedMessage[];
+  /** Πόσα ταιριάζουν συνολικά στα φίλτρα — όχι πόσα γύρισε η σελίδα. */
+  total: number;
+}
+
+/**
+ * Ωμά counts του παραθύρου: **μόνο** τα κλειδιά που εμφανίστηκαν. Η
+ * συμπλήρωση με μηδενικά είναι δουλειά του `StatsService` — το repository δεν
+ * ξέρει ποιο enum θέλει να δει το UI.
+ */
+export interface MessageCounts {
+  total: number;
+  byStatus: Record<string, number>;
+  byDecisionPath: Record<string, number>;
+  shadow: number;
+}
+
+interface CountBucket {
+  _id: string | null;
+  count: number;
+}
+
+interface CountsFacet {
+  total: { count: number }[];
+  byStatus: CountBucket[];
+  byDecisionPath: CountBucket[];
+  shadow: { count: number }[];
+}
+
+/**
+ * Το `q` έρχεται από τον χρήστη και καταλήγει σε `$regex`. Χωρίς escaping ένα
+ * `.*` θα επέστρεφε τα πάντα ως «αναζήτηση» και ένα `(` θα έριχνε το endpoint
+ * με σφάλμα κακού regex της Mongo — δηλαδή injection στη μηχανή αναζήτησης.
+ */
+export function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function bucketsToRecord(buckets: CountBucket[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const bucket of buckets) {
+    // `null` = καμία απόφαση ακόμη· δεν είναι τιμή enum και δεν μετριέται.
+    if (bucket._id === null) {
+      continue;
+    }
+    counts[bucket._id] = bucket.count;
+  }
+  return counts;
+}
+
 function isDuplicateKeyError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -201,4 +269,91 @@ export class ProcessedMessageRepository {
   async findForReport(from: Date, to: Date): Promise<ProcessedMessage[]> {
     return this.model.find({ receivedTime: { $gte: from, $lte: to } }).exec();
   }
+
+  /**
+   * Η λίστα του `GET /admin/messages` (T42): φιλτραρισμένη σελίδα με το
+   * νεότερο `receivedTime` πρώτο, **συν** το πλήθος όσων ταιριάζουν.
+   *
+   * Read-only. Το `countDocuments` τρέχει με το ίδιο φίλτρο και όχι πάνω στα
+   * items: αλλιώς το UI δεν θα ήξερε ποτέ πόσες σελίδες υπάρχουν.
+   */
+  async list(filter: MessageListFilter): Promise<MessageListPage> {
+    const query = buildListQuery(filter);
+    const skip = (filter.page - 1) * filter.pageSize;
+
+    const [items, total] = await Promise.all([
+      this.model
+        .find(query)
+        .sort({ receivedTime: -1 })
+        .skip(skip)
+        .limit(filter.pageSize)
+        .lean<ProcessedMessage[]>()
+        .exec(),
+      this.model.countDocuments(query).exec(),
+    ]);
+
+    return { items, total };
+  }
+
+  /**
+   * Τα aggregates του `GET /admin/stats` (T42) **μέσα στη Mongo**: ένα
+   * `$facet` με `$group`, όχι κατέβασμα όλων των εγγραφών του παραθύρου για
+   * να μετρηθούν στη μνήμη του Node — σε τριάντα μέρες κίνησης η διαφορά
+   * είναι τάξεις μεγέθους.
+   */
+  async countsSince(from: Date): Promise<MessageCounts> {
+    const [facet] = await this.model
+      .aggregate<CountsFacet>([
+        { $match: { receivedTime: { $gte: from } } },
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
+            byDecisionPath: [
+              { $group: { _id: '$decisionPath', count: { $sum: 1 } } },
+            ],
+            shadow: [{ $match: { shadowMode: true } }, { $count: 'count' }],
+          },
+        },
+      ])
+      .exec();
+
+    return {
+      total: facet?.total[0]?.count ?? 0,
+      byStatus: bucketsToRecord(facet?.byStatus ?? []),
+      byDecisionPath: bucketsToRecord(facet?.byDecisionPath ?? []),
+      shadow: facet?.shadow[0]?.count ?? 0,
+    };
+  }
+}
+
+/** Τα φίλτρα ως ένα Mongo query — ό,τι λείπει απλώς δεν περιορίζει. */
+function buildListQuery(filter: MessageListFilter): Record<string, unknown> {
+  const query: Record<string, unknown> = {};
+
+  if (filter.status !== undefined) {
+    query.status = filter.status;
+  }
+
+  if (filter.decisionPath !== undefined) {
+    query.decisionPath = filter.decisionPath;
+  }
+
+  if (filter.from !== undefined || filter.to !== undefined) {
+    const range: Record<string, Date> = {};
+    if (filter.from !== undefined) {
+      range.$gte = filter.from;
+    }
+    if (filter.to !== undefined) {
+      range.$lte = filter.to;
+    }
+    query.receivedTime = range;
+  }
+
+  if (filter.q !== undefined && filter.q !== '') {
+    const pattern = { $regex: escapeRegex(filter.q), $options: 'i' };
+    query.$or = [{ subject: pattern }, { fromAddress: pattern }];
+  }
+
+  return query;
 }

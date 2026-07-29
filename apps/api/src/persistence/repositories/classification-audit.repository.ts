@@ -71,6 +71,28 @@ export class ClassificationAuditRepository {
    * `OPENROUTER_MODEL` (routing, `:free` παραλλαγές). Σύγκριση με το config θα
    * αστοχούσε σχεδόν πάντα και η επαναχρησιμοποίηση δεν θα γινόταν ποτέ.
    */
+  /**
+   * **Όλες** οι εγγραφές ενός μηνύματος, νεότερη πρώτη — το ιστορικό που
+   * δείχνει η λεπτομέρεια του `GET /admin/messages/:id` (T42).
+   *
+   * Σε αντίθεση με το `findLatestClassification`, **δεν** φιλτράρει τίποτα:
+   * οι κλήσεις που δεν έφεραν ποτέ απάντηση (breaker ανοιχτός, timeout,
+   * schema-miss) είναι ακριβώς αυτό που ψάχνει όποιος ρωτά «γιατί αυτό το
+   * email κατέληξε εκεί;». Καθαρή ανάγνωση, το append-only μένει άθικτο.
+   *
+   * Το index `{ zohoMessageId: 1, createdAt: -1 }` καλύπτει και φίλτρο και
+   * ταξινόμηση.
+   */
+  async findByZohoMessageId(
+    zohoMessageId: string,
+  ): Promise<ClassificationAudit[]> {
+    return this.model
+      .find({ zohoMessageId })
+      .sort({ createdAt: -1 })
+      .lean<ClassificationAudit[]>()
+      .exec();
+  }
+
   async findLatestClassification(
     zohoMessageId: string,
     promptVersion: string,

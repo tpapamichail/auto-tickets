@@ -7,6 +7,13 @@
  */
 
 import type {
+  ClassificationCategory,
+  ClassificationResult,
+  DecisionPath,
+  PersistedDecisionPath,
+  ProcessedMessageStatus,
+} from './message';
+import type {
   SettingKey,
   SettingSource,
   SettingsHistoryEntry,
@@ -188,4 +195,147 @@ export interface ShadowReport {
   byDecisionPath: ShadowReportByDecisionPath;
   confidenceDistribution: ConfidenceBucket[];
   lowestConfidence: LowestConfidenceEntry[];
+}
+
+// ── GET /admin/messages (T42) ──────────────────────────────────
+
+/**
+ * Το query της λίστας, **όπως το γράφει το UI στο URL** — όλες οι τιμές
+ * ταξιδεύουν ως strings στο query string· εδώ δηλώνονται με τον σημασιολογικό
+ * τους τύπο, ώστε το UI να μη στείλει ποτέ άγνωστο enum. Το api τις
+ * ξαναδιαβάζει με zod: πηγή αλήθειας παραμένει εκείνο.
+ */
+export interface MessageListQuery {
+  readonly status?: ProcessedMessageStatus;
+  readonly decisionPath?: DecisionPath;
+  /** Substring σε `subject` **ή** `fromAddress`, case-insensitive. */
+  readonly q?: string;
+  /** ISO — κάτω/άνω όριο του `receivedTime` (συμπεριληπτικά). */
+  readonly from?: string;
+  readonly to?: string;
+  readonly page?: number;
+  readonly pageSize?: number;
+}
+
+/** Πόσα το πολύ ανά σελίδα — μεγαλύτερο `pageSize` απορρίπτεται με `422`. */
+export const MESSAGE_LIST_MAX_PAGE_SIZE = 100;
+export const MESSAGE_LIST_DEFAULT_PAGE_SIZE = 25;
+
+/**
+ * Η **ελαφριά** όψη της απόφασης: μόνο όσα δείχνει η λίστα ως στήλες. Το
+ * πλήρες `decision` (reasoning, summary, redacted input) μένει στη
+ * λεπτομέρεια — μια σελίδα 100 μηνυμάτων δεν έχει λόγο να κουβαλά 100
+ * αιτιολογήσεις του μοντέλου.
+ *
+ * Τα πεδία είναι προαιρετικά γιατί μήνυμα που δεν πέρασε από LLM (rule skip,
+ * thread match) δεν έχει καθόλου `decision`, και το τμήμα υπάρχει μόνο όταν
+ * έχει ρυθμιστεί αντιστοίχιση τμημάτων (T37).
+ */
+export interface MessageDecisionSummary {
+  readonly category?: ClassificationCategory;
+  readonly department?: string;
+  readonly confidence?: number;
+}
+
+/** Μια γραμμή της λίστας — **χωρίς** σώμα email (D23: δεν υπάρχει καν). */
+export interface ProcessedMessageListItem {
+  readonly zohoMessageId: string;
+  readonly zohoThreadId: string | null;
+  readonly folderId: string;
+  readonly fromAddress: string;
+  readonly subject: string;
+  /** ISO. */
+  readonly receivedTime: string;
+  readonly status: ProcessedMessageStatus;
+  readonly decisionPath: PersistedDecisionPath;
+  readonly deskTicketId: string | null;
+  readonly attempts: number;
+  readonly shadowMode: boolean;
+  /** `null` όταν δεν υπάρχει απόφαση ακόμη. */
+  readonly decision: MessageDecisionSummary | null;
+  /** ISO. */
+  readonly createdAt: string | null;
+  /** ISO. */
+  readonly updatedAt: string | null;
+}
+
+export interface MessageListView {
+  readonly items: readonly ProcessedMessageListItem[];
+  /** Πόσα ταιριάζουν στα φίλτρα συνολικά — όχι πόσα γύρισε η σελίδα. */
+  readonly total: number;
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+// ── GET /admin/messages/:zohoMessageId ─────────────────────────
+
+/** Μια εγγραφή `classification_audit` στο wire — append-only ιστορικό. */
+export interface ClassificationAuditView {
+  readonly zohoMessageId: string;
+  readonly redactedInput: string;
+  readonly rawResponse: string;
+  readonly parsedResult: Record<string, unknown> | null;
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly latencyMs: number;
+  readonly promptVersion: string;
+  readonly settingsVersion: number;
+  /** ISO. */
+  readonly createdAt: string | null;
+}
+
+/**
+ * Η λεπτομέρεια: ό,τι έχει η λίστα, **συν** το πλήρες `decision`, το
+ * `lastError` και όλες τις εγγραφές audit (νεότερη πρώτη). Απαντά στο «γιατί
+ * αυτό το email κατέληξε εκεί;» χωρίς δεύτερη κλήση.
+ */
+export interface ProcessedMessageDetail
+  extends Omit<ProcessedMessageListItem, 'decision'> {
+  readonly decision: ClassificationResult | null;
+  readonly lastError: string | null;
+  readonly audits: readonly ClassificationAuditView[];
+}
+
+// ── GET /admin/stats ───────────────────────────────────────────
+
+/** Πόσο πίσω μπορεί να κοιτάξει το `hours` — 30 μέρες. */
+export const STATS_MAX_HOURS = 720;
+export const STATS_DEFAULT_HOURS = 24;
+
+/**
+ * Aggregates του παραθύρου, με **όλα** τα κλειδιά παρόντα (μηδενικά όπου δεν
+ * υπάρχουν εγγραφές): το UI χτίζει σταθερές κάρτες, χωρίς να μαντεύει ποια
+ * κλειδιά ήρθαν αυτή τη φορά.
+ *
+ * Το `byDecisionPath` μετρά μόνο τα τέσσερα γνωστά μονοπάτια — μήνυμα χωρίς
+ * απόφαση (`decisionPath: null`) μετρά στο `total` αλλά σε κανένα μονοπάτι,
+ * οπότε τα μερικά αθροίσματα **δεν** υποχρεούνται να ισούνται με το `total`.
+ */
+export interface StatsView {
+  readonly total: number;
+  readonly byStatus: Readonly<Record<ProcessedMessageStatus, number>>;
+  readonly byDecisionPath: Readonly<Record<DecisionPath, number>>;
+  /** Πόσα από τα `total` έτρεξαν με `shadowMode: true`. */
+  readonly shadow: number;
+}
+
+// ── Σφάλματα query των read endpoints ──────────────────────────
+
+/** Ένα άκυρο query param — το UI το δείχνει δίπλα στο αντίστοιχο φίλτρο. */
+export interface QueryParamError {
+  readonly param: string;
+  readonly message: string;
+}
+
+/**
+ * `422` — το query πέρασε συντακτικά αλλά ζητά κάτι που δεν υπάρχει (άγνωστο
+ * enum, `pageSize` πάνω από το όριο, ανάποδο εύρος ημερομηνιών). Ρητή
+ * απόρριψη, ποτέ σιωπηλή αγνόηση του φίλτρου: μια λίστα «όλων» που ο χρήστης
+ * νόμιζε ότι είναι φιλτραρισμένη είναι χειρότερη από ένα σφάλμα.
+ */
+export interface AdminQueryErrorBody {
+  readonly statusCode: 422;
+  readonly message: string;
+  readonly errors: readonly QueryParamError[];
 }
