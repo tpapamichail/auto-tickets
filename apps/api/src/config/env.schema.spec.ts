@@ -38,9 +38,15 @@ function validEnv(): Record<string, string> {
 
     ZOHO_MAIL_ACCOUNT_ID: 'mail-account-id',
     ZOHO_MAIL_INBOX_FOLDER_ID: 'inbox-folder-id',
+    ZOHO_MAIL_REVIEW_DISPOSITION: 'move',
     ZOHO_MAIL_REVIEW_FOLDER_ID: 'review-folder-id',
+    ZOHO_MAIL_REVIEW_LABEL_ID: 'review-label-id',
+    ZOHO_MAIL_TICKETED_DISPOSITION: 'move',
     ZOHO_MAIL_TICKETED_FOLDER_ID: 'ticketed-folder-id',
+    ZOHO_MAIL_TICKETED_LABEL_ID: 'ticketed-label-id',
+    ZOHO_MAIL_SKIPPED_DISPOSITION: 'move',
     ZOHO_MAIL_SKIPPED_FOLDER_ID: 'skipped-folder-id',
+    ZOHO_MAIL_SKIPPED_LABEL_ID: 'skipped-label-id',
 
     ZOHO_VERIFY_FOLDERS_ON_BOOT: 'true',
 

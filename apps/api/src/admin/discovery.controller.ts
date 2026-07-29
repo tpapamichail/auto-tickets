@@ -13,6 +13,7 @@ import type {
   LlmModelPricing,
   MailAccountOption,
   MailFolderOption,
+  MailLabelOption,
 } from '@auto-sales/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
@@ -47,6 +48,7 @@ export type {
   LlmModelPricing,
   MailAccountOption,
   MailFolderOption,
+  MailLabelOption,
 };
 
 interface CacheEntry {
@@ -118,6 +120,26 @@ export class DiscoveryController {
         id: folder.folderId,
         path: folder.path,
         name: folder.name,
+      }));
+    });
+  }
+
+  /**
+   * Οι ετικέτες εξαρτώνται από τον λογαριασμό — ίδιο μοτίβο με το
+   * `folders()` παραπάνω. **Καμία ειδική μεταχείριση του 401**: το scope για
+   * `GET /labels` λείπει σήμερα από το token (D24) — ο `attempt()` το κάνει
+   * ήδη `502` με σαφή αιτία, και κενή λίστα εδώ θα έδειχνε «ο λογαριασμός δεν
+   * έχει ετικέτες» ενώ το πρόβλημα είναι scope που λείπει (κανόνας 1).
+   */
+  @Get('mail/labels')
+  async labels(
+    @Query('accountId') accountId?: string,
+  ): Promise<MailLabelOption[]> {
+    return this.cached(`mail/labels:${accountId ?? ''}`, async () => {
+      const labels = await this.mail.listLabels(accountId);
+      return labels.map((label) => ({
+        id: label.labelId,
+        name: label.name,
       }));
     });
   }

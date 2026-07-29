@@ -39,6 +39,12 @@ export interface NumberControl {
   step?: number;
 }
 
+/** Κλειστό σύνολο τιμών — οι επιλογές ταξιδεύουν στο UI με τον τύπο. */
+export interface ChoiceControl {
+  type: 'choice';
+  options: readonly { readonly value: string; readonly label: string }[];
+}
+
 /** Ό,τι δεν χρειάζεται παραμέτρους: το είδος του widget αρκεί. */
 export interface SimpleControl {
   type:
@@ -48,14 +54,27 @@ export interface SimpleControl {
     | 'department-mapping-list'
     | 'account-select'
     | 'folder-select'
+    | 'label-select'
     | 'department-select'
     | 'org-select'
     | 'model-select';
 }
 
-export type SettingControl = NumberControl | SimpleControl;
+export type SettingControl = NumberControl | ChoiceControl | SimpleControl;
 
 export type SettingControlType = SettingControl['type'];
+
+/**
+ * Τι γίνεται με ένα μήνυμα όταν κριθεί η έκβασή του (D24).
+ *
+ * - `move` — μετακίνηση σε φάκελο· η συμπεριφορά του D16, προεπιλογή.
+ * - `label` — ετικέτα, το μήνυμα μένει στη θέση του.
+ * - `both` — και τα δύο.
+ *
+ * Οι **τιμές** ζουν στο `DISPOSITIONS` του `settings.schema.ts` (πηγή
+ * αλήθειας), που κατοχυρώνει σε compile time ότι δεν αποκλίνουν από εδώ.
+ */
+export type Disposition = 'move' | 'label' | 'both';
 
 /**
  * Τα κλειδιά κάθε λειτουργικής ρύθμισης — camelCase, ίδια στη βάση και στο
@@ -66,9 +85,16 @@ export type SettingKey =
   // ── Zoho Mail ────────────────────────────────────────────────
   | 'zohoMailAccountId'
   | 'zohoMailInboxFolderId'
+  // Ανά έκβαση: τι γίνεται (disposition), σε ποιον φάκελο, με ποια ετικέτα (D24).
+  | 'zohoMailReviewDisposition'
   | 'zohoMailReviewFolderId'
+  | 'zohoMailReviewLabelId'
+  | 'zohoMailTicketedDisposition'
   | 'zohoMailTicketedFolderId'
+  | 'zohoMailTicketedLabelId'
+  | 'zohoMailSkippedDisposition'
   | 'zohoMailSkippedFolderId'
+  | 'zohoMailSkippedLabelId'
   | 'zohoVerifyFoldersOnBoot'
   // ── Zoho Desk ────────────────────────────────────────────────
   | 'zohoDeskOrgId'

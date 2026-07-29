@@ -31,6 +31,11 @@ const FOLDERS = [
   { folderId: 'F-2', name: 'Review', path: '/Review', type: 'Personal' },
 ];
 
+const LABELS = [
+  { labelId: 'L-1', name: 'Χρειάζεται προσοχή' },
+  { labelId: 'L-2', name: 'Έγινε ticket' },
+];
+
 const ORGANIZATIONS = [
   { id: '660405058', name: 'Pointer' },
   { id: '919565358', name: 'pointergr1774953979901' },
@@ -67,6 +72,7 @@ describe('DiscoveryController', () => {
 
   let listAccounts: jest.Mock;
   let listFolders: jest.Mock;
+  let listLabels: jest.Mock;
   let listOrganizations: jest.Mock;
   let listDepartments: jest.Mock;
   let listModels: jest.Mock;
@@ -79,6 +85,7 @@ describe('DiscoveryController', () => {
   beforeEach(async () => {
     listAccounts = jest.fn().mockResolvedValue(ACCOUNTS);
     listFolders = jest.fn().mockResolvedValue(FOLDERS);
+    listLabels = jest.fn().mockResolvedValue(LABELS);
     listOrganizations = jest.fn().mockResolvedValue(ORGANIZATIONS);
     listDepartments = jest.fn().mockResolvedValue(DEPARTMENTS);
     listModels = jest.fn().mockResolvedValue(MODELS);
@@ -93,7 +100,7 @@ describe('DiscoveryController', () => {
         },
         {
           provide: ZohoMailClient,
-          useValue: { listAccounts, listFolders },
+          useValue: { listAccounts, listFolders, listLabels },
         },
         {
           provide: ZohoDeskClient,
@@ -116,6 +123,7 @@ describe('DiscoveryController', () => {
     it.each([
       '/admin/discovery/mail/accounts',
       '/admin/discovery/mail/folders',
+      '/admin/discovery/mail/labels',
       '/admin/discovery/desk/organizations',
       '/admin/discovery/desk/departments',
       '/admin/discovery/llm/models',
@@ -156,6 +164,24 @@ describe('DiscoveryController', () => {
       await get('/admin/discovery/mail/folders?accountId=ACC-9').expect(200);
 
       expect(listFolders).toHaveBeenCalledWith('ACC-9');
+    });
+  });
+
+  describe('GET /admin/discovery/mail/labels', () => {
+    it('επιστρέφει { id, name }', async () => {
+      const response = await get('/admin/discovery/mail/labels').expect(200);
+
+      expect(response.body).toEqual([
+        { id: 'L-1', name: 'Χρειάζεται προσοχή' },
+        { id: 'L-2', name: 'Έγινε ticket' },
+      ]);
+      expect(listLabels).toHaveBeenCalledWith(undefined);
+    });
+
+    it('περνά το ?accountId= στον client — οι ετικέτες εξαρτώνται από τον λογαριασμό', async () => {
+      await get('/admin/discovery/mail/labels?accountId=ACC-9').expect(200);
+
+      expect(listLabels).toHaveBeenCalledWith('ACC-9');
     });
   });
 
@@ -470,6 +496,22 @@ describe('DiscoveryController', () => {
       expect(body.message).toMatch(/401/);
     });
 
+    it('αποτυχία του listLabels → 502, ποτέ κενή λίστα', async () => {
+      listLabels.mockRejectedValue(
+        new ZohoApiError({
+          service: 'MAIL',
+          method: 'GET',
+          endpoint: '/api/accounts/ACC-1/labels',
+          status: 401,
+          attempts: 2,
+        }),
+      );
+
+      const response = await get('/admin/discovery/mail/labels').expect(502);
+
+      expect((response.body as ErrorBody).message).toMatch(/Zoho Mail/);
+    });
+
     it('αποτυχία του Zoho Desk → 502', async () => {
       listOrganizations.mockRejectedValue(new Error('boom'));
 
@@ -511,6 +553,13 @@ describe('DiscoveryController', () => {
           primaryEmail: 'support@pointer.gr',
         },
       ]);
+    });
+
+    it('δεύτερη κλήση στις ετικέτες μέσα στο παράθυρο δεν ξαναχτυπά το Zoho', async () => {
+      await get('/admin/discovery/mail/labels').expect(200);
+      await get('/admin/discovery/mail/labels').expect(200);
+
+      expect(listLabels).toHaveBeenCalledTimes(1);
     });
 
     it('διαφορετική παράμετρος → ξεχωριστή εγγραφή cache', async () => {

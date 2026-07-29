@@ -601,6 +601,87 @@ describe('SettingsController', () => {
       expect(update).toHaveBeenCalled();
     });
 
+    /**
+     * D24: αλλαγή disposition **πρέπει** να ξαναελέγχει. Χωρίς αυτό, ένα PUT
+     * που γυρίζει την έκβαση σε `label` χωρίς ετικέτα περνά, και το μήνυμα
+     * καταλήγει χωρίς καμία σήμανση.
+     */
+    it('αλλαγή μόνο του disposition σε label χωρίς ετικέτα → 422, καμία εγγραφή', async () => {
+      const response = await put({
+        values: { zohoMailReviewDisposition: 'label' },
+        expectedVersion: 3,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(body.problems).toHaveLength(1);
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'DISPOSITION_TARGET_MISSING',
+        setting: 'zohoMailReviewLabelId',
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('disposition και ετικέτα στο ίδιο PUT περνούν', async () => {
+      await put({
+        values: {
+          zohoMailReviewDisposition: 'label',
+          zohoMailReviewLabelId: 'LBL-1',
+        },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(update).toHaveBeenCalled();
+    });
+
+    it('σβήσιμο της ετικέτας ενώ η έκβαση είναι σε label → 422', async () => {
+      stored = {
+        ...CONFIGURED,
+        zohoMailSkippedDisposition: 'both',
+        zohoMailSkippedLabelId: 'LBL-2',
+      };
+
+      const response = await put({
+        values: { zohoMailSkippedLabelId: '   ' },
+        expectedVersion: 3,
+      }).expect(422);
+
+      expect((response.body as ErrorBody).problems?.[0]).toMatchObject({
+        code: 'DISPOSITION_TARGET_MISSING',
+        setting: 'zohoMailSkippedLabelId',
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('ο φάκελος που δεν χρησιμοποιείται δεν στέλνεται για έλεγχο', async () => {
+      stored = { ...CONFIGURED, zohoMailReviewLabelId: 'LBL-1' };
+
+      await put({
+        values: { zohoMailReviewDisposition: 'label' },
+        expectedVersion: 3,
+      }).expect(200);
+
+      const [passed] = verifyFolders.mock.calls[0] as [Record<string, unknown>];
+      expect(passed).not.toHaveProperty('zohoMailReviewFolderId');
+      expect(passed).toMatchObject({ zohoMailInboxFolderId: 'F-inbox' });
+    });
+
+    /**
+     * D19: ο έλεγχος αφορά τις εκβάσεις που **αγγίζει** το PUT. Αλλιώς ένα
+     * σύστημα που ρυθμίζεται σταδιακά δεν θα μπορούσε να αποθηκεύσει τον
+     * λογαριασμό όσο λείπει ένας φάκελος άλλης έκβασης.
+     */
+    it('έκβαση που δεν αγγίζει το PUT δεν μπλοκάρει την αποθήκευση', async () => {
+      stored = { ...CONFIGURED };
+      delete stored.zohoMailTicketedFolderId;
+
+      await put({
+        values: { zohoMailAccountId: 'ACC-2' },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(update).toHaveBeenCalled();
+    });
+
     it('ρύθμιση άσχετη με Zoho/LLM δεν προκαλεί καμία δικτυακή κλήση', async () => {
       await put({ values: { shadowMode: false }, expectedVersion: 3 }).expect(
         200,

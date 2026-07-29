@@ -299,6 +299,167 @@ describe('zohoDeskDepartments — αντιστοίχιση τμημάτων', ()
   });
 });
 
+/**
+ * D24: η έκβαση δηλώνεται με φάκελο, ετικέτα ή και τα δύο. Το default `'move'`
+ * είναι το κλειδί της μετάβασης — κανένα υπάρχον περιβάλλον δεν αλλάζει
+ * συμπεριφορά χωρίς ρητή ενέργεια.
+ */
+describe('disposition ανά έκβαση (D24)', () => {
+  const DISPOSITION_KEYS = [
+    'zohoMailReviewDisposition',
+    'zohoMailTicketedDisposition',
+    'zohoMailSkippedDisposition',
+  ] as const;
+
+  const LABEL_KEYS = [
+    'zohoMailReviewLabelId',
+    'zohoMailTicketedLabelId',
+    'zohoMailSkippedLabelId',
+  ] as const;
+
+  const DESTINATION_FOLDER_KEYS = [
+    'zohoMailReviewFolderId',
+    'zohoMailTicketedFolderId',
+    'zohoMailSkippedFolderId',
+  ] as const;
+
+  it.each(DISPOSITION_KEYS)(
+    'η απουσία του %s δίνει move, όχι undefined',
+    (key) => {
+      const parsed = settingsSchema.parse(validSettings()) as Record<
+        string,
+        unknown
+      >;
+
+      expect(parsed[key]).toBe('move');
+      expect(SETTINGS_DEFAULTS[key]).toBe('move');
+    },
+  );
+
+  it.each(DISPOSITION_KEYS)(
+    'ρητό label στο %s δεν πέφτει στο default',
+    (key) => {
+      const parsed = settingsSchema.parse({
+        ...validSettings(),
+        [key]: 'label',
+      }) as Record<string, unknown>;
+
+      expect(parsed[key]).toBe('label');
+    },
+  );
+
+  it('δέχεται και την τιμή both', () => {
+    expect(
+      settingsSchema.parse({
+        ...validSettings(),
+        zohoMailTicketedDisposition: 'both',
+      }).zohoMailTicketedDisposition,
+    ).toBe('both');
+  });
+
+  it.each(DISPOSITION_KEYS)(
+    'απορρίπτει άκυρη τιμή του %s με ελληνικό μήνυμα',
+    (key) => {
+      expect(
+        messagesFor({ ...validSettings(), [key]: 'αρχειοθέτηση' }, key),
+      ).toEqual(['πρέπει να είναι μία από τις τιμές: move, label, both']);
+    },
+  );
+
+  it.each(LABEL_KEYS)('το %s είναι προαιρετικό και χωρίς default', (key) => {
+    const parsed = settingsSchema.parse(validSettings()) as Record<
+      string,
+      unknown
+    >;
+
+    expect(parsed[key]).toBeUndefined();
+    expect(key in SETTINGS_DEFAULTS).toBe(false);
+    expect(REQUIRED_SETTINGS).not.toContain(key);
+  });
+
+  it.each(LABEL_KEYS)('δέχεται ρητή ετικέτα στο %s', (key) => {
+    const parsed = settingsSchema.parse({
+      ...validSettings(),
+      [key]: 'LBL-1',
+    }) as Record<string, unknown>;
+
+    expect(parsed[key]).toBe('LBL-1');
+  });
+
+  /**
+   * Το `required` είναι type-level εγγύηση, όχι σημαία «υποχρεωτικό αν» (D24):
+   * οι τρεις φάκελοι-προορισμοί βγαίνουν από τα `REQUIRED_SETTINGS` και ο
+   * έλεγχός τους γίνεται σημασιολογικός.
+   */
+  it.each(DESTINATION_FOLDER_KEYS)(
+    'το %s δεν είναι πια υποχρεωτική ρύθμιση',
+    (key) => {
+      expect(REQUIRED_SETTINGS).not.toContain(key);
+      expect(SETTINGS_DEFINITION[key].required).toBe(false);
+    },
+  );
+
+  it.each(DESTINATION_FOLDER_KEYS)(
+    'το snapshot περνά χωρίς το %s — τον έλεγχο τον κάνει το readiness',
+    (key) => {
+      const input = validSettings();
+      delete input[key];
+
+      expect(settingsSchema.safeParse(input).success).toBe(true);
+    },
+  );
+
+  /** Ο poller δεν έχει τι να σαρώσει χωρίς αυτόν — καμία disposition δεν τον αφορά. */
+  it('ο φάκελος εισερχομένων μένει υποχρεωτικός', () => {
+    expect(REQUIRED_SETTINGS).toContain('zohoMailInboxFolderId');
+
+    const input = validSettings();
+    delete input.zohoMailInboxFolderId;
+    expect(settingsSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('το help των φακέλων-προορισμών λέει πότε χρησιμοποιούνται', () => {
+    for (const key of DESTINATION_FOLDER_KEYS) {
+      expect(SETTINGS_DEFINITION[key].help).toMatch(/move.*both|both.*move/);
+    }
+  });
+
+  it('δίνει στο UI control κλειστού συνόλου με τις τρεις επιλογές', () => {
+    const control = SETTINGS_FORM_SCHEMA.fields.find(
+      (field) => field.key === 'zohoMailReviewDisposition',
+    )?.control;
+
+    expect(control).toEqual({
+      type: 'choice',
+      options: [
+        { value: 'move', label: expect.any(String) as string },
+        { value: 'label', label: expect.any(String) as string },
+        { value: 'both', label: expect.any(String) as string },
+      ],
+    });
+  });
+
+  it('δίνει στο UI control ετικέτας για τα label ids', () => {
+    for (const key of LABEL_KEYS) {
+      expect(
+        SETTINGS_FORM_SCHEMA.fields.find((field) => field.key === key)?.control
+          .type,
+      ).toBe('label-select');
+    }
+  });
+
+  it('διαβάζει τα νέα κλειδιά και από το env (D17)', () => {
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_MAIL_REVIEW_DISPOSITION: 'label',
+      ZOHO_MAIL_REVIEW_LABEL_ID: 'LBL-7',
+    });
+
+    expect(issues).toEqual([]);
+    expect(values.zohoMailReviewDisposition).toBe('label');
+    expect(values.zohoMailReviewLabelId).toBe('LBL-7');
+  });
+});
+
 describe('SETTINGS_DEFINITION — παράγωγα', () => {
   it('καλύπτει τις λειτουργικές ρυθμίσεις του D17', () => {
     expect(SETTING_KEYS).toEqual(
@@ -342,6 +503,11 @@ describe('SETTINGS_DEFINITION — παράγωγα', () => {
     expect(overlap).toEqual([]);
   });
 
+  /**
+   * Οι τρεις φάκελοι-προορισμοί έφυγαν από εδώ με το D24: δεν είναι πάντα
+   * απαραίτητοι, αλλά μόνο όταν το disposition της έκβασής τους τους ζητά. Ο
+   * έλεγχος μετακόμισε στο readiness και στο PUT, σημασιολογικός.
+   */
   it('τα REQUIRED_SETTINGS είναι ακριβώς οι ρυθμίσεις χωρίς λογικό default', () => {
     expect([...REQUIRED_SETTINGS].sort()).toEqual(
       [
@@ -350,21 +516,33 @@ describe('SETTINGS_DEFINITION — παράγωγα', () => {
         'zohoDeskOrgId',
         'zohoMailAccountId',
         'zohoMailInboxFolderId',
-        'zohoMailReviewFolderId',
-        'zohoMailSkippedFolderId',
-        'zohoMailTicketedFolderId',
       ].sort(),
     );
   });
 
+  /**
+   * Οι εξαιρέσεις είναι ρυθμίσεις που **δεν** έχουν λογικό default και δεν
+   * είναι υποχρεωτικές: ένα URL που μπορεί να μην υπάρχει, και οι έξι
+   * προορισμοί που εξαρτώνται από το disposition της έκβασής τους (D24).
+   */
   it('καμία required ρύθμιση δεν έχει default, και κάθε άλλη έχει', () => {
+    const withoutDefault: readonly string[] = [
+      'openRouterAppUrl',
+      'zohoMailReviewFolderId',
+      'zohoMailTicketedFolderId',
+      'zohoMailSkippedFolderId',
+      'zohoMailReviewLabelId',
+      'zohoMailTicketedLabelId',
+      'zohoMailSkippedLabelId',
+    ];
+
     for (const key of SETTING_KEYS) {
       const isRequired = REQUIRED_SETTINGS.includes(key);
       const hasDefault = key in SETTINGS_DEFAULTS;
 
       if (isRequired) {
         expect(hasDefault).toBe(false);
-      } else if (key !== 'openRouterAppUrl') {
+      } else if (!withoutDefault.includes(key)) {
         expect(hasDefault).toBe(true);
       }
     }

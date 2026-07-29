@@ -9,11 +9,13 @@ import { MailMessageSummary } from '../../processing/pipeline.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
 import { MailAccount } from './dto/mail-account.dto';
 import { MailFolder } from './dto/mail-folder.dto';
+import { MailLabel } from './dto/mail-label.dto';
 import {
   ZohoMailAccountWire,
   ZohoMailApiEnvelope,
   ZohoMailContentWire,
   ZohoMailFolderWire,
+  ZohoMailLabelWire,
   ZohoMailMessageWire,
 } from './dto/zoho-mail-wire.dto';
 
@@ -22,6 +24,9 @@ const MOVE_MESSAGE_MODE = 'moveMessage';
 
 /** `mode` του `PUT /updatemessage` για σήμανση ως διαβασμένο. */
 const MARK_AS_READ_MODE = 'markAsRead';
+
+/** `mode` του `PUT /updatemessage` για εφαρμογή ετικέτας (D24). */
+const APPLY_LABEL_MODE = 'applyLabel';
 
 /**
  * Οι τέσσερις ρυθμίσεις-φάκελοι που επικυρώνει το D15/D16. Δηλωμένες μία φορά
@@ -42,13 +47,18 @@ export type MailFolderSettingKey = (typeof MAIL_FOLDER_SETTING_KEYS)[number];
  * και το validation **πριν** την αποθήκευση (T31), που δουλεύει πάνω σε τιμές
  * που δεν έχουν γραφτεί ακόμη πουθενά.
  *
- * Το `zohoMailAccountId` είναι προαιρετικό και υπάρχει ακριβώς για εκείνη την
- * κλήση: ένα PUT που αλλάζει **ταυτόχρονα** λογαριασμό και φακέλους πρέπει να
- * ελέγξει τους νέους φακέλους στον **νέο** λογαριασμό. Όταν λείπει, ισχύει ο
- * αποθηκευμένος λογαριασμός — δηλαδή ό,τι έκανε ο έλεγχος πάντα (readiness).
+ * Τα folder ids είναι **προαιρετικά** (D24): ελέγχονται όσα δοθούν. Ο καλών
+ * περνά το inbox πάντα και τους προορισμούς μόνο όταν κάποιο disposition τους
+ * ζητά — ένα ρυθμισμένο folder id που δεν χρησιμοποιείται δεν πρέπει να κρατά
+ * το gate κλειστό επειδή κάποιος έσβησε τον φάκελο.
+ *
+ * Το `zohoMailAccountId` είναι προαιρετικό και υπάρχει ακριβώς για την κλήση
+ * του PUT: μια αλλαγή που αγγίζει **ταυτόχρονα** λογαριασμό και φακέλους
+ * πρέπει να ελέγξει τους νέους φακέλους στον **νέο** λογαριασμό. Όταν λείπει,
+ * ισχύει ο αποθηκευμένος λογαριασμός — ό,τι έκανε ο έλεγχος πάντα (readiness).
  */
 export type MailFolderSettings = Readonly<
-  Record<MailFolderSettingKey, string>
+  Partial<Record<MailFolderSettingKey, string>>
 > & {
   readonly zohoMailAccountId?: string;
 };
@@ -108,9 +118,12 @@ export class ZohoMailClient {
   }
 
   /**
-   * Ο έλεγχος του D15/D16: τα τέσσερα folder IDs αντιστοιχούν σε υπαρκτούς
-   * φακέλους του λογαριασμού; Το app **δεν δημιουργεί ποτέ φακέλους** — τους
-   * φτιάχνει το `pnpm zoho:discover --create-folders`.
+   * Ο έλεγχος του D15/D16: τα folder IDs που **δόθηκαν** αντιστοιχούν σε
+   * υπαρκτούς φακέλους του λογαριασμού; Το app **δεν δημιουργεί ποτέ
+   * φακέλους** — τους φτιάχνει το `pnpm zoho:discover --create-folders`.
+   *
+   * Ελέγχονται μόνο όσα κλειδιά έχουν τιμή (D24): ο καλών δίνει το inbox πάντα
+   * και τους προορισμούς μόνο όσων εκβάσεων τους χρησιμοποιούν.
    *
    * **Ήταν boot check που κρασάριζε τη διεργασία· τώρα απαντά** (D18). Η αξία
    * του δεν άλλαξε: χωρίς αυτόν, ένα λάθος ID φαίνεται μόνο ως αποτυχία
@@ -139,9 +152,15 @@ export class ZohoMailClient {
     }
 
     const known = new Set(folders.map((folder) => folder.folderId));
-    const missing = MAIL_FOLDER_SETTING_KEYS.filter(
-      (key) => !known.has(settings[key]),
-    );
+    // Κενή τιμή δεν είναι «ανύπαρκτος φάκελος» αλλά «δεν δόθηκε»: το
+    // `MISSING_SETTING`/`DISPOSITION_TARGET_MISSING` το λέει το readiness, με
+    // μήνυμα που οδηγεί στη σωστή διόρθωση.
+    const missing = MAIL_FOLDER_SETTING_KEYS.filter((key) => {
+      const value = settings[key];
+      return (
+        typeof value === 'string' && value.trim() !== '' && !known.has(value)
+      );
+    });
 
     if (missing.length === 0) {
       return { ok: true };
@@ -275,6 +294,51 @@ export class ZohoMailClient {
   }
 
   /**
+   * `GET /labels` — όλες οι ετικέτες ενός λογαριασμού (D24).
+   *
+   * Χωρίς όρισμα ισχύει ο λογαριασμός των ρυθμίσεων. Με όρισμα, ο λογαριασμός
+   * που ζήτησε ο καλών — ίδιο μοτίβο με το `listFolders` (T31): το UI δείχνει
+   * ετικέτες ενός λογαριασμού που ο χρήστης μόλις διάλεξε και δεν έχει
+   * αποθηκευτεί ακόμη.
+   *
+   * ΠΡΟΣΟΧΗ: το σχήμα της απάντησης **δεν** έχει επιβεβαιωθεί ζωντανά (D24,
+   * δες `ZohoMailLabelWire`) — ο mapper (`toMailLabel`) διαβάζει αμυντικά.
+   */
+  async listLabels(accountId?: string): Promise<MailLabel[]> {
+    const response = await this.http.json<
+      ZohoMailApiEnvelope<ZohoMailLabelWire[]>
+    >({
+      method: 'GET',
+      path: `/api/accounts/${accountId ?? (await this.accountId())}/labels`,
+    });
+
+    return (response.data ?? []).map(toMailLabel);
+  }
+
+  /**
+   * `PUT /updatemessage` σε mode `applyLabel` (D24).
+   *
+   * Το `labelId` μπαίνει **σε array** — σκέτο string ή αριθμός απαντά `404
+   * JSON_PARSE_ERROR` (επιβεβαιωμένο ζωντανά, D24). Μην το «απλοποιήσεις» στο
+   * μοτίβο του `destfolderId` του `moveToFolder`: είναι διαφορετικό πεδίο του
+   * ίδιου endpoint, με διαφορετικό τύπο.
+   *
+   * Καμία απόφαση εδώ για shadow mode ή πότε εφαρμόζεται ετικέτα — δουλειά
+   * του act stage (T51). Σφάλμα του Zoho προωθείται αυτούσιο.
+   */
+  async applyLabel(messageId: string, labelId: string): Promise<void> {
+    await this.http.send({
+      method: 'PUT',
+      path: `/api/accounts/${await this.accountId()}/updatemessage`,
+      body: {
+        mode: APPLY_LABEL_MODE,
+        messageId: [messageId],
+        labelId: [labelId],
+      },
+    });
+  }
+
+  /**
    * `GET /api/accounts` — οι λογαριασμοί στους οποίους έχει πρόσβαση το token.
    *
    * **Πετά** σε αποτυχία (δεν επιστρέφει κενή λίστα): ο καλών τη μεταφράζει σε
@@ -344,6 +408,19 @@ function toMailFolder(wire: ZohoMailFolderWire): MailFolder {
     name: wire.folderName,
     path: wire.path,
     type: wire.folderType ?? '',
+  };
+}
+
+/**
+ * `ZohoMailLabelWire` → `MailLabel`. **Ποτέ κενό όνομα**: όταν λείπει (ή
+ * είναι κενό) το `labelName`, πέφτει στο `labelId` — ίδιο σκεπτικό με το
+ * `toMailAccount` (μια ετικέτα χωρίς όνομα δεν επιλέγεται από λίστα).
+ */
+function toMailLabel(wire: ZohoMailLabelWire): MailLabel {
+  return {
+    labelId: wire.labelId,
+    name: wire.labelName || wire.labelId,
+    ...(wire.color !== undefined ? { color: wire.color } : {}),
   };
 }
 

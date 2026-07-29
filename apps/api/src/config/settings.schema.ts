@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 import type {
+  ChoiceControl,
   DepartmentMapping,
+  Disposition,
   NumberControl,
   SettingControl,
   SettingGroup,
@@ -19,7 +21,9 @@ import type {
  * τα metadata — και οι assertions πιο κάτω κατοχυρώνουν ότι τα δύο συμφωνούν.
  */
 export type {
+  ChoiceControl,
   DepartmentMapping,
+  Disposition,
   NumberControl,
   SettingControl,
   SettingGroup,
@@ -95,6 +99,42 @@ const requiredString = () =>
   z.string(REQUIRED_MESSAGE).min(1, REQUIRED_MESSAGE);
 
 const optionalUrl = () => z.url('πρέπει να είναι έγκυρο URL').optional();
+
+/**
+ * Προαιρετικό κείμενο: απόν **ή κενό** σημαίνει «δεν έχει οριστεί». Δεν
+ * απορρίπτει το κενό string, γιατί έτσι σβήνει μια τιμή η φόρμα· ό,τι είναι
+ * κενό μετράει ως απόν παντού (`missingDispositionTargets`, `folderId()` του
+ * act stage), ώστε κενό id να μη φτάνει ποτέ στο Zoho.
+ */
+const optionalString = () => z.string('πρέπει να είναι κείμενο').optional();
+
+/**
+ * Οι τρεις εκβάσεις του D24. Οι **τιμές** ορίζονται εδώ (πηγή αλήθειας) και ο
+ * τύπος `Disposition` ζει στο `@auto-sales/shared`, ώστε να τον βλέπει και το
+ * UI· η assertion πιο κάτω σπάει το build αν οι δύο αποκλίνουν.
+ */
+export const DISPOSITIONS = ['move', 'label', 'both'] as const;
+
+const _dispositionsAgree: Exact<(typeof DISPOSITIONS)[number], Disposition> =
+  true;
+void _dispositionsAgree;
+
+/** Οι επιλογές όπως τις δείχνει η φόρμα — ταξιδεύουν μαζί με τον τύπο. */
+export const DISPOSITION_OPTIONS = [
+  { value: 'move', label: 'Μετακίνηση σε φάκελο' },
+  { value: 'label', label: 'Ετικέτα, χωρίς μετακίνηση' },
+  { value: 'both', label: 'Και τα δύο' },
+] as const satisfies ChoiceControl['options'];
+
+const DISPOSITION_MESSAGE =
+  'πρέπει να είναι μία από τις τιμές: move, label, both';
+
+/**
+ * Default `'move'`: κάθε υπάρχον περιβάλλον συμπεριφέρεται ακριβώς όπως πριν
+ * το D24, χωρίς καμία ενέργεια. Το feature είναι opt-in.
+ */
+const disposition = () =>
+  z.enum(DISPOSITIONS, DISPOSITION_MESSAGE).default('move');
 
 const booleanValue = (defaultValue: boolean) =>
   z.boolean('πρέπει να είναι true ή false').default(defaultValue);
@@ -284,34 +324,109 @@ export const SETTINGS_DEFINITION = {
     required: true,
     restartRequired: false,
   },
+  /**
+   * ── Οι τρεις εκβάσεις (D24) ──────────────────────────────────
+   *
+   * Κάθε έκβαση δηλώνει **τι** γίνεται (`disposition`) και **πού**: φάκελος,
+   * ετικέτα, ή και τα δύο. Οι φάκελοι-προορισμοί είναι `required: false` όχι
+   * επειδή χαλάρωσε κάποια εγγύηση, αλλά επειδή το «υποχρεωτικό αν» δεν
+   * εκφράζεται σε type-level σημαία: ο έλεγχος έγινε σημασιολογικός και ζει
+   * στο readiness gate και στο PUT (`missingDispositionTargets`).
+   */
+  zohoMailReviewDisposition: {
+    schema: disposition(),
+    env: 'ZOHO_MAIL_REVIEW_DISPOSITION',
+    group: 'zohoMail',
+    control: { type: 'choice', options: DISPOSITION_OPTIONS },
+    label: 'Τι γίνεται με όσα χρειάζονται έλεγχο',
+    help: 'Μετακίνηση σε φάκελο, ετικέτα στη θέση του, ή και τα δύο.',
+    required: false,
+    restartRequired: false,
+  },
   zohoMailReviewFolderId: {
-    schema: requiredString(),
+    schema: optionalString(),
     env: 'ZOHO_MAIL_REVIEW_FOLDER_ID',
     group: 'zohoMail',
     control: { type: 'folder-select' },
     label: 'Φάκελος ανθρώπινου ελέγχου',
-    help: 'Εκεί καταλήγουν όσα μηνύματα χρειάζονται έλεγχο (NEEDS_REVIEW).',
-    required: true,
+    help:
+      'Εκεί καταλήγουν όσα μηνύματα χρειάζονται έλεγχο (NEEDS_REVIEW). ' +
+      'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι move ή both.',
+    required: false,
+    restartRequired: false,
+  },
+  zohoMailReviewLabelId: {
+    schema: optionalString(),
+    env: 'ZOHO_MAIL_REVIEW_LABEL_ID',
+    group: 'zohoMail',
+    control: { type: 'label-select' },
+    label: 'Ετικέτα ανθρώπινου ελέγχου',
+    help: 'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι label ή both.',
+    required: false,
+    restartRequired: false,
+  },
+  zohoMailTicketedDisposition: {
+    schema: disposition(),
+    env: 'ZOHO_MAIL_TICKETED_DISPOSITION',
+    group: 'zohoMail',
+    control: { type: 'choice', options: DISPOSITION_OPTIONS },
+    label: 'Τι γίνεται με όσα έγιναν ticket',
+    help: 'Μετακίνηση σε φάκελο, ετικέτα στη θέση του, ή και τα δύο.',
+    required: false,
     restartRequired: false,
   },
   zohoMailTicketedFolderId: {
-    schema: requiredString(),
+    schema: optionalString(),
     env: 'ZOHO_MAIL_TICKETED_FOLDER_ID',
     group: 'zohoMail',
     control: { type: 'folder-select' },
     label: 'Φάκελος όσων έγιναν ticket',
-    help: 'Εκεί καταλήγουν όσα μηνύματα δημιούργησαν ή ενημέρωσαν ticket.',
-    required: true,
+    help:
+      'Εκεί καταλήγουν όσα μηνύματα δημιούργησαν ή ενημέρωσαν ticket. ' +
+      'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι move ή both.',
+    required: false,
+    restartRequired: false,
+  },
+  zohoMailTicketedLabelId: {
+    schema: optionalString(),
+    env: 'ZOHO_MAIL_TICKETED_LABEL_ID',
+    group: 'zohoMail',
+    control: { type: 'label-select' },
+    label: 'Ετικέτα όσων έγιναν ticket',
+    help: 'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι label ή both.',
+    required: false,
+    restartRequired: false,
+  },
+  zohoMailSkippedDisposition: {
+    schema: disposition(),
+    env: 'ZOHO_MAIL_SKIPPED_DISPOSITION',
+    group: 'zohoMail',
+    control: { type: 'choice', options: DISPOSITION_OPTIONS },
+    label: 'Τι γίνεται με όσα παραλείφθηκαν',
+    help: 'Μετακίνηση σε φάκελο, ετικέτα στη θέση του, ή και τα δύο.',
+    required: false,
     restartRequired: false,
   },
   zohoMailSkippedFolderId: {
-    schema: requiredString(),
+    schema: optionalString(),
     env: 'ZOHO_MAIL_SKIPPED_FOLDER_ID',
     group: 'zohoMail',
     control: { type: 'folder-select' },
     label: 'Φάκελος όσων παραλείφθηκαν',
-    help: 'Εκεί καταλήγουν τα μηνύματα που απορρίπτονται από τους κανόνες (SKIP).',
-    required: true,
+    help:
+      'Εκεί καταλήγουν τα μηνύματα που απορρίπτονται από τους κανόνες (SKIP). ' +
+      'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι move ή both.',
+    required: false,
+    restartRequired: false,
+  },
+  zohoMailSkippedLabelId: {
+    schema: optionalString(),
+    env: 'ZOHO_MAIL_SKIPPED_LABEL_ID',
+    group: 'zohoMail',
+    control: { type: 'label-select' },
+    label: 'Ετικέτα όσων παραλείφθηκαν',
+    help: 'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι label ή both.',
+    required: false,
     restartRequired: false,
   },
   zohoVerifyFoldersOnBoot: {

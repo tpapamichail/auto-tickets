@@ -7,10 +7,20 @@ import type {
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { MetricsService } from '../metrics/metrics.service';
 import { ZohoMailClient } from '../zoho/mail/zoho-mail.client';
+import type { MailFolderSettings } from '../zoho/mail/zoho-mail.client';
 import { SETTINGS_DEFINITION } from './settings.schema';
 import type { SettingKey } from './settings.schema';
 import { SettingsService } from './settings.service';
-import { isConfigured, missingRequiredKeys } from './settings.types';
+import {
+  DISPOSITION_OUTCOMES,
+  DISPOSITION_TARGETS,
+  describeMissingDispositionTarget,
+  dispositionOf,
+  dispositionUsesFolder,
+  isConfigured,
+  missingDispositionTargets,
+  missingRequiredKeys,
+} from './settings.types';
 import type {
   ConfiguredSettingsSnapshot,
   SettingsSnapshot,
@@ -61,8 +71,9 @@ interface CachedReadiness {
  *
  * ── Σειρά και πρόωρος τερματισμός ───────────────────────────────────
  * 1. Υποχρεωτικές ρυθμίσεις → `MISSING_SETTING`.
- * 2. Φάκελοι (αν `zohoVerifyFoldersOnBoot`) → `FOLDER_NOT_FOUND`.
- * 3. Μοντέλο (αν `openRouterVerifyModelOnBoot`) → `MODEL_UNSUPPORTED`.
+ * 2. Προορισμοί ανά έκβαση (D24) → `DISPOSITION_TARGET_MISSING`.
+ * 3. Φάκελοι (αν `zohoVerifyFoldersOnBoot`) → `FOLDER_NOT_FOUND`.
+ * 4. Μοντέλο (αν `openRouterVerifyModelOnBoot`) → `MODEL_UNSUPPORTED`.
  *
  * Σταματά στην **πρώτη ομάδα** που αποτυγχάνει: χωρίς αυτό θα χτυπούσαμε το
  * Zoho με κενό accountId, δηλαδή θα παράγαμε ένα δεύτερο, παραπλανητικό
@@ -196,14 +207,39 @@ export class ReadinessService {
       }));
     }
 
-    // 2. Φάκελοι (D15/D16).
+    // 2. Προορισμοί ανά έκβαση (D24): χωρίς προορισμό δεν έχει νόημα να
+    //    ρωτήσουμε το Zoho αν υπάρχει ο φάκελος.
+    const targetProblems = this.checkDispositionTargets(snapshot);
+    if (targetProblems.length > 0) {
+      return targetProblems;
+    }
+
+    // 3. Φάκελοι (D15/D16).
     const folderProblems = await this.checkFolders(snapshot);
     if (folderProblems.length > 0) {
       return folderProblems;
     }
 
-    // 3. Μοντέλο (D10).
+    // 4. Μοντέλο (D10).
     return this.checkModel(snapshot);
+  }
+
+  /**
+   * «Έχει κάθε έκβαση ό,τι ζητά το disposition της;» (D24).
+   *
+   * Τοπικός έλεγχος, καμία κλήση: αυτό που αντικατέστησε το `required: true`
+   * των τριών φακέλων-προορισμών. Η ύπαρξη της **ετικέτας** δεν ελέγχεται —
+   * λείπει το scope ανάγνωσης (D24), και ένα gate που κλείνει επειδή δεν
+   * μπορούμε να ρωτήσουμε είναι χειρότερο από κανένα gate.
+   */
+  private checkDispositionTargets(
+    snapshot: ConfiguredSettingsSnapshot,
+  ): ReadinessProblem[] {
+    return missingDispositionTargets(snapshot).map((target) => ({
+      code: 'DISPOSITION_TARGET_MISSING' as const,
+      setting: target.key,
+      detail: describeMissingDispositionTarget(snapshot, target),
+    }));
   }
 
   private async checkFolders(
@@ -214,7 +250,7 @@ export class ReadinessService {
     }
 
     const verification = await this.attempt(
-      () => this.mail.verifyFolders(snapshot),
+      () => this.mail.verifyFolders(foldersInUse(snapshot)),
       (detail) => ({
         ok: false as const,
         reason: 'unreachable' as const,
@@ -319,6 +355,35 @@ export class ReadinessService {
 
     return result;
   }
+}
+
+/**
+ * Οι φάκελοι που **χρησιμοποιούνται**: το inbox πάντα (ο poller δεν έχει τι
+ * να σαρώσει χωρίς αυτόν) και οι προορισμοί μόνο όσων εκβάσεων τους ζητούν
+ * (D24). Ένα ρυθμισμένο folder id που δεν χρησιμοποιείται δεν επιτρέπεται να
+ * κρατά το gate κλειστό επειδή κάποιος έσβησε τον φάκελο.
+ */
+function foldersInUse(
+  snapshot: ConfiguredSettingsSnapshot,
+): MailFolderSettings {
+  const values = snapshot as unknown as Record<string, unknown>;
+  const folders: Record<string, string> = {
+    zohoMailAccountId: snapshot.zohoMailAccountId,
+    zohoMailInboxFolderId: snapshot.zohoMailInboxFolderId,
+  };
+
+  for (const outcome of DISPOSITION_OUTCOMES) {
+    if (!dispositionUsesFolder(dispositionOf(snapshot, outcome))) {
+      continue;
+    }
+    const key = DISPOSITION_TARGETS[outcome].folder;
+    const value = values[key];
+    if (typeof value === 'string' && value.trim() !== '') {
+      folders[key] = value;
+    }
+  }
+
+  return folders;
 }
 
 /** `ZOHO_MAIL_ACCOUNT_ID` για το `zohoMailAccountId` — και τα δύο ονόματα. */

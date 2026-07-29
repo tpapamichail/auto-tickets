@@ -261,4 +261,70 @@ describe('Αρύθμιστη εφαρμογή (e2e)', () => {
       expect(await metrics()).toMatch(/^triage_settings_ready 1$/m);
     });
   });
+
+  /**
+   * D24: το acceptance του «φάκελος **ή** ετικέτα, ανά απόφαση». Με τους τρεις
+   * φακέλους-προορισμούς `required: true` αυτή η ρύθμιση θα έμενε για πάντα
+   * UNCONFIGURED, χωρίς να υπάρχει τιμή που να την ξεκλειδώνει.
+   */
+  describe('έκβαση με ετικέτα αντί για φάκελο', () => {
+    beforeAll(() => {
+      const labelled = snapshotOf({ configured: true, version: 3 }) as Record<
+        string,
+        unknown
+      >;
+      for (const outcome of ['Review', 'Ticketed', 'Skipped']) {
+        labelled[`zohoMail${outcome}Disposition`] = 'label';
+        labelled[`zohoMail${outcome}LabelId`] = `LBL-${outcome}`;
+        delete labelled[`zohoMail${outcome}FolderId`];
+      }
+      current = labelled as unknown as SettingsSnapshot;
+      verifyFolders.mockClear();
+    });
+
+    it('το /health/ready μένει 200 χωρίς κανέναν φάκελο-προορισμό', async () => {
+      const response = await request(httpServer()).get('/health/ready');
+
+      expect(response.status).toBe(200);
+      expect(bodyOf(response).details.settings.status).toBe('up');
+    });
+
+    it('ο έλεγχος φακέλων ρωτά μόνο για τα εισερχόμενα', () => {
+      const [passed] = verifyFolders.mock.calls[0] as [Record<string, unknown>];
+
+      expect(passed).toMatchObject({ zohoMailInboxFolderId: 'inbox-1' });
+      expect(passed).not.toHaveProperty('zohoMailReviewFolderId');
+      expect(passed).not.toHaveProperty('zohoMailTicketedFolderId');
+      expect(passed).not.toHaveProperty('zohoMailSkippedFolderId');
+    });
+  });
+
+  /** Η αντίστροφη κατεύθυνση: έκβαση που ζητά προορισμό τον οποίο δεν έχει. */
+  describe('έκβαση χωρίς προορισμό', () => {
+    beforeAll(() => {
+      const broken = snapshotOf({ configured: true, version: 4 }) as Record<
+        string,
+        unknown
+      >;
+      broken.zohoMailSkippedDisposition = 'label';
+      current = broken as unknown as SettingsSnapshot;
+    });
+
+    it('το /health/ready γυρίζει 503 με DISPOSITION_TARGET_MISSING', async () => {
+      const response = await request(httpServer()).get('/health/ready');
+
+      expect(response.status).toBe(503);
+      const problems = bodyOf(response).error?.['settings'].problems ?? [];
+      expect(JSON.stringify(problems)).toContain('DISPOSITION_TARGET_MISSING');
+      expect(JSON.stringify(problems)).toContain('zohoMailSkippedLabelId');
+    });
+
+    it('ο poller σταματά ξανά, χωρίς restart', async () => {
+      listMessages.mockClear();
+
+      await app.get(PollerService).pollOnce();
+
+      expect(listMessages).not.toHaveBeenCalled();
+    });
+  });
 });
