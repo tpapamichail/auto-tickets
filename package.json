@@ -7,6 +7,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "build": "pnpm -r build",
+    "dev": "pnpm -r --parallel dev",
     "typecheck": "pnpm --filter @auto-sales/shared build && pnpm -r typecheck",
     "format": "pnpm --filter @auto-sales/api format",
     "start": "pnpm --filter @auto-sales/api start",
@@ -19,6 +20,7 @@
     "test:cov": "pnpm --filter @auto-sales/api test:cov",
     "test:debug": "pnpm --filter @auto-sales/api test:debug",
     "test:e2e": "pnpm --filter @auto-sales/api test:e2e",
+    "test:web": "pnpm --filter @auto-sales/web test",
     "test:scripts": "node --test \"scripts/*.test.mjs\"",
     "zoho:discover": "node scripts/zoho-discover.mjs --env-file apps/api/.env",
     "zoho:attachments": "node scripts/zoho-attachments-probe.mjs",

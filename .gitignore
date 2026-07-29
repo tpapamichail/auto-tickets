@@ -7,6 +7,12 @@
 /packages/*/node_modules
 /build
 
+# Nuxt (apps/web)
+/apps/*/.nuxt
+/apps/*/.output
+/apps/*/.nitro
+/apps/*/.data
+
 # Logs
 logs
 *.log

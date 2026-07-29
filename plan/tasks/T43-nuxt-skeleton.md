@@ -1,6 +1,6 @@
 # T43 — Σκελετός Nuxt (`apps/web`): shell, proxy, health
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T40
     blocks: T44, T46, T47
