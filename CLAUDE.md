@@ -121,26 +121,62 @@ git flow feature start {ID}-{slug}      # → feature/{ID}-{slug}
 Καθαρά μηχανικές αλλαγές χωρίς νέα συμπεριφορά: renames, formatting,
 config/env αρχεία, docs, dependency bumps, scaffolding από `nest g`.
 
+## Δομή: pnpm monorepo (D21)
+
+```
+apps/api/       NestJS — pipeline, admin API. Εδώ ζει το .env
+apps/web/       Nuxt 4 SPA — UI χειριστή. Δικό του .env (2 κλειδιά)
+packages/shared/  τύποι του wire contract, workspace dependency και των δύο
+scripts/        zero-dep εργαλεία (zoho-discover, smoke) — μένουν στη ρίζα
+```
+
+Όλες οι εντολές τρέχουν **από τη ρίζα**· τα root scripts κάνουν delegation με
+`--filter`. Τα μονοπάτια στα task files και στα docs είναι πάντα από τη ρίζα
+(`apps/api/src/...`, όχι `src/...`).
+
 ## Εντολές
 
 ```bash
-pnpm test                 # unit tests (jest, rootDir: src, *.spec.ts)
+pnpm dev                  # api (:3000) + web (:3001) παράλληλα, watch mode
+pnpm build                # -r build: shared → api (nest) → web (nuxt)
+pnpm typecheck            # shared build + tsc --noEmit σε api, vue-tsc σε web
+
+pnpm test                 # unit tests του api (jest, rootDir: src, *.spec.ts)
 pnpm test:watch           # watch mode — προτίμησέ το κατά τον κύκλο TDD
-pnpm test -- path/to/x.spec.ts   # ένα αρχείο
+pnpm test -- path/to/x.spec.ts   # ένα αρχείο (σχετικά με apps/api)
 pnpm test:cov             # coverage
-pnpm test:e2e             # e2e (test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:e2e             # e2e του api (apps/api/test/jest-e2e.json)
+pnpm test:web             # vitest του apps/web (components, stores, utils)
 pnpm test:scripts         # helpers του scripts/ (node:test — εκτός jest rootDir)
-pnpm lint                 # eslint --fix
-pnpm build                # nest build
+
+pnpm lint                 # eslint --fix (apps/api)
+pnpm format               # prettier (apps/api)
+pnpm smoke                # έλεγχος admin API σε ζωντανό instance
 ```
+
+Το `pnpm test` **δεν** καλύπτει το `apps/web` — ένα task που αγγίζει το UI
+τελειώνει με `pnpm test:web` πράσινο, ένα task στο api με `pnpm test`. Task
+που αγγίζει και τα δύο (ή το `packages/shared`): και τα δύο.
+
+Τοπική υποδομή:
+
+```bash
+docker compose --env-file apps/api/.env up -d     # mongo + redis
+```
+
+Το `--env-file` είναι υποχρεωτικό: το `.env` έφυγε στο `apps/api/` με το D21,
+ενώ το `docker compose` ψάχνει `.env` στη ρίζα.
 
 ## Συμβάσεις tests
 
-- Unit tests: δίπλα στο αρχείο, `src/**/<name>.spec.ts`.
-- E2E tests: `test/**/<name>.e2e-spec.ts` με `supertest`.
+- Unit tests του api: δίπλα στο αρχείο, `apps/api/src/**/<name>.spec.ts`.
+- E2E tests: `apps/api/test/**/<name>.e2e-spec.ts` με `supertest`.
+- Tests του web: δίπλα στο αρχείο, `apps/web/app/**/<name>.spec.ts` (vitest +
+  `@vue/test-utils`· `happy-dom`, χωρίς browser).
 - NestJS: `Test.createTestingModule()` από `@nestjs/testing` για DI.
 - Εξωτερικά services (Zoho Mail/Desk, OpenRouter, Mongo, Redis) πάντα mocked
-  στα unit tests — καμία δικτυακή κλήση.
+  στα unit tests — καμία δικτυακή κλήση. Στο web: `$fetch` mocked, καμία κλήση
+  στο api.
 - Ονόματα tests: περιγράφουν τη συμπεριφορά, όχι την υλοποίηση
   (`it('βάζει NEEDS_REVIEW όταν το confidence είναι κάτω από το threshold')`).
 
