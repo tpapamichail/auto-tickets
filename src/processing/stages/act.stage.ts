@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { extractAttachments } from '../../common/mime/extract-attachments';
 import {
   sanitizeSingleLine,
   sanitizeSubject,
@@ -12,6 +13,13 @@ import { ThreadTicketMapRepository } from '../../persistence/repositories/thread
 import { CreateContactInput } from '../../zoho/desk/dto/contact.dto';
 import { ZohoDeskClient } from '../../zoho/desk/zoho-desk.client';
 import { ZohoMailClient } from '../../zoho/mail/zoho-mail.client';
+import {
+  AcceptedAttachment,
+  RejectedAttachment,
+  applyAttachmentPolicy,
+  buildAttachmentNotice,
+  buildUploadFailureNotice,
+} from '../attachment-policy';
 import {
   ClassificationResult,
   Decision,
@@ -33,9 +41,14 @@ export type ActStageSettings = Pick<
 export const CREDENTIALS_TAG = 'contains-credentials';
 
 /**
- * Τα συνημμένα **δεν** μεταφέρονται (non-goal). Το tag υπάρχει ώστε ο agent
- * να ξέρει ότι το πρωτότυπο email είχε αρχεία και να τα ζητήσει αν χρειαστεί —
- * αλλιώς η πληροφορία χάνεται αθόρυβα.
+ * Σήμανση ότι το πρωτότυπο email είχε αρχεία, ώστε να φιλτράρονται τέτοια
+ * tickets με μια ματιά.
+ *
+ * Μπαίνει είτε το δηλώσει το Zoho (`summary.hasAttachment`) είτε το βρούμε
+ * **εμείς** στο RFC822. Η δεύτερη πηγή δεν είναι πλεονασμός: επιβεβαιώθηκε
+ * ζωντανά ότι το Zoho **δεν** μετρά τις inline εικόνες ως συνημμένα (το
+ * `attachmentinfo` επέστρεψε 2 από 3 parts), οπότε ένα email με μόνο inline
+ * εικόνα φτάνει εδώ με `hasAttachment=false`.
  */
 export const ATTACHMENT_TAG = 'has-attachment';
 
@@ -61,6 +74,10 @@ export const ACT_WARNINGS = [
   'MOVE_FAILED',
   'TAG_ASSOCIATE_FAILED',
   'MARK_READ_FAILED',
+  /** Το `getOriginalMessage` του act stage απέτυχε — ticket χωρίς συνημμένα. */
+  'ATTACHMENT_FETCH_FAILED',
+  /** Ένα ή περισσότερα αρχεία δεν ανέβηκαν· τα υπόλοιπα ανέβηκαν κανονικά. */
+  'ATTACHMENT_UPLOAD_FAILED',
 ] as const;
 
 export type ActWarning = (typeof ACT_WARNINGS)[number];
@@ -104,6 +121,22 @@ export interface MoveResult {
   readonly moved: boolean;
   readonly folderId?: string;
   readonly warning?: ActWarning;
+}
+
+/**
+ * Ό,τι ξέρουμε για τα αρχεία του μηνύματος **πριν** γραφτεί οτιδήποτε στο
+ * Desk: τι θα ανέβει, τι δεν θα ανέβει και γιατί, και το έτοιμο κείμενο που
+ * το λέει στον agent. Το `notice` παράγεται εδώ και όχι στο σημείο χρήσης
+ * ώστε description (νέο ticket) και σχόλιο (υπάρχον ticket) να λένε
+ * υποχρεωτικά το ίδιο πράγμα.
+ */
+interface PreparedAttachments {
+  readonly accepted: readonly AcceptedAttachment[];
+  readonly rejected: readonly RejectedAttachment[];
+  /** Η ανάκτηση του πρωτοτύπου απέτυχε — δεν ξέρουμε καν αν υπήρχαν αρχεία. */
+  readonly fetchFailed: boolean;
+  /** Plain text· ο `buildDescription` το ενώνει με το σώμα και κάνει escape. */
+  readonly notice: string;
 }
 
 /**
@@ -237,6 +270,9 @@ export class ActStage {
       'zohoDeskDefaultDepartmentId',
     );
 
+    // **Πριν** τη δημιουργία, γιατί το description πρέπει να πει τι δεν θα
+    // μεταφερθεί — και το description γράφεται μία φορά, εδώ.
+    const attachments = await this.prepareAttachments(ctx);
     const contactId = await this.resolveContactId(ctx.summary);
 
     const ticket = await this.desk.createTicket({
@@ -244,7 +280,7 @@ export class ActStage {
       departmentId,
       contactId,
       subject: sanitizeSubject(classification.suggestedSubject),
-      description: buildDescription(ctx, classification),
+      description: buildDescription(ctx, classification, attachments.notice),
       // D13 — το enum ταιριάζει ήδη με το picklist· καμία μετάφραση.
       priority: classification.priority,
     });
@@ -257,10 +293,15 @@ export class ActStage {
     const tagWarnings = await this.associateTags(
       ctx,
       ticket.id,
-      buildTags(ctx.summary, classification),
+      buildTags(ctx.summary, classification, attachments),
+    );
+    const attachmentWarnings = await this.uploadAttachments(
+      ctx,
+      ticket.id,
+      attachments,
     );
     const threadWarnings = await this.rememberThread(ctx, ticket.id, contactId);
-    const warnings = [...tagWarnings, ...threadWarnings];
+    const warnings = [...tagWarnings, ...attachmentWarnings, ...threadWarnings];
 
     return {
       executed: true,
@@ -342,10 +383,175 @@ export class ActStage {
     ctx: PipelineContext,
     deskTicketId: string,
   ): Promise<ActResult> {
-    await this.desk.addComment(deskTicketId, buildDescription(ctx));
+    const attachments = await this.prepareAttachments(ctx);
+
+    await this.desk.addComment(
+      deskTicketId,
+      buildDescription(ctx, undefined, attachments.notice),
+    );
     this.log(ctx, `προστέθηκε σχόλιο στο deskTicketId=${deskTicketId}`);
 
-    return { executed: true, deskTicketId };
+    const warnings = await this.uploadAttachments(
+      ctx,
+      deskTicketId,
+      attachments,
+    );
+
+    return {
+      executed: true,
+      deskTicketId,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  // ── Συνημμένα ────────────────────────────────────────────────
+
+  /**
+   * Δεύτερη κλήση `getOriginalMessage`, **μέσα** στο act stage και μόνο στα
+   * μονοπάτια που καταλήγουν σε ticket.
+   *
+   * Γιατί όχι επαναχρήση του RFC822 που κατεβάζει ήδη το `fetch-content`: εκεί
+   * κρατιούνται μόνο τα parsed headers και το raw πετιέται — είναι ~1,8 MB για
+   * τυπικό email με εικόνες, και το `PipelineContext` ζει σε όλη τη διάρκεια
+   * του job, με μια κλήση προς LLM στη μέση. Έτσι, όσα μηνύματα καταλήγουν
+   * `SKIP`/`NEEDS_REVIEW` (η πλειοψηφία) δεν πληρώνουν τίποτα. Τίμημα: μία
+   * επιπλέον κλήση ανά ticket.
+   *
+   * Δεν ρωτάμε το `summary.hasAttachment` για να αποφασίσουμε αν αξίζει η
+   * κλήση: επιβεβαιώθηκε ζωντανά ότι το Zoho δεν αναφέρει τις inline εικόνες
+   * ως συνημμένα, οπότε ένα `false` εκεί δεν σημαίνει «κανένα αρχείο».
+   *
+   * **Ποτέ δεν πετάει.** Αποτυχία της κλήσης ή του parsing σημαίνει ticket
+   * χωρίς συνημμένα και ρητή αναφορά μέσα στο ticket — χαμένο συνημμένο είναι
+   * ανεκτό, χαμένο ticket όχι.
+   */
+  private async prepareAttachments(
+    ctx: PipelineContext,
+  ): Promise<PreparedAttachments> {
+    try {
+      const raw = await this.mail.getOriginalMessage(ctx.summary.messageId);
+      const extraction = extractAttachments(raw);
+      const policy = applyAttachmentPolicy(extraction);
+
+      // Μόνο πλήθη, μεγέθη και **κωδικοί** λόγων — ποτέ όνομα αρχείου ή
+      // περιεχόμενο (ARCHITECTURE.md).
+      this.log(
+        ctx,
+        `συνημμένα: parts=${extraction.parts.length} ` +
+          `accepted=${policy.accepted.length} rejected=${policy.rejected.length} ` +
+          `bytes=${totalBytes(policy.accepted)}` +
+          reasonSummary(policy.rejected),
+      );
+
+      return {
+        accepted: policy.accepted,
+        rejected: policy.rejected,
+        fetchFailed: false,
+        notice: buildAttachmentNotice({
+          attaching: policy.accepted.length,
+          rejected: policy.rejected,
+          fetchFailed: false,
+        }),
+      };
+    } catch (error) {
+      this.logger.warn(
+        `[${ctx.zohoMessageId}] Τα συνημμένα δεν ανακτήθηκαν ` +
+          `(${describe(error)}) — το ticket γράφεται χωρίς αρχεία και το ` +
+          'αναφέρει ρητά.',
+      );
+
+      return {
+        accepted: [],
+        rejected: [],
+        fetchFailed: true,
+        notice: buildAttachmentNotice({
+          attaching: 0,
+          rejected: [],
+          fetchFailed: true,
+        }),
+      };
+    }
+  }
+
+  /**
+   * Ανέβασμα **μετά** τη δημιουργία/ενημέρωση του ticket — που σημαίνει ότι
+   * καμία αποτυχία εδώ δεν επιτρέπεται να την ακυρώσει. Ίδιο pattern με τα
+   * {@link associateTags} / {@link rememberThread}: try/catch, log, warning.
+   *
+   * Ένα-ένα και σειριακά, όχι `Promise.all`: το Desk δέχεται ένα αρχείο ανά
+   * κλήση, τα bytes είναι ήδη στη μνήμη, και η σειριακή ροή κρατά τον ρυθμό
+   * ήπιο για τα 429 του `ZohoHttpClient`. Αποτυχία σε **ένα** αρχείο δεν
+   * σταματά τα υπόλοιπα.
+   *
+   * Ό,τι τελικά δεν ανέβηκε γράφεται με **σχόλιο** στο ίδιο το ticket: το
+   * description είχε ήδη γραφτεί λέγοντας ότι το αρχείο επισυνάπτεται, και
+   * χωρίς αυτή τη διόρθωση το ticket θα ισχυριζόταν κάτι ψευδές. Το σχόλιο
+   * είναι το μόνο διαθέσιμο κανάλι — το description δεν ξαναγράφεται.
+   */
+  private async uploadAttachments(
+    ctx: PipelineContext,
+    deskTicketId: string,
+    attachments: PreparedAttachments,
+  ): Promise<ActWarning[]> {
+    if (attachments.fetchFailed) {
+      return ['ATTACHMENT_FETCH_FAILED'];
+    }
+
+    if (attachments.accepted.length === 0) {
+      return [];
+    }
+
+    const failed: string[] = [];
+
+    for (const file of attachments.accepted) {
+      try {
+        await this.desk.uploadAttachment(deskTicketId, file);
+      } catch (error) {
+        failed.push(file.filename);
+        this.logger.error(
+          `[${ctx.zohoMessageId}] Το ανέβασμα συνημμένου απέτυχε ` +
+            `(${describe(error)}, bytes=${file.bytes.length}, ` +
+            `type=${file.contentType}) — το ticket ${deskTicketId} υπάρχει ήδη.`,
+        );
+      }
+    }
+
+    this.log(
+      ctx,
+      `συνημμένα: uploaded=${attachments.accepted.length - failed.length} ` +
+        `failed=${failed.length}`,
+    );
+
+    if (failed.length === 0) {
+      return [];
+    }
+
+    await this.reportUploadFailure(ctx, deskTicketId, failed);
+    return ['ATTACHMENT_UPLOAD_FAILED'];
+  }
+
+  /**
+   * Το σχόλιο-διόρθωση. Τα ονόματα είναι untrusted και το Desk αποδίδει το
+   * `content` ως HTML, άρα περνούν από `textToHtml` όπως και το σώμα.
+   * Αποτυχία **και** αυτού δεν ακυρώνει τίποτα: μένει το warning και το log.
+   */
+  private async reportUploadFailure(
+    ctx: PipelineContext,
+    deskTicketId: string,
+    failed: readonly string[],
+  ): Promise<void> {
+    try {
+      await this.desk.addComment(
+        deskTicketId,
+        textToHtml(buildUploadFailureNotice(failed)),
+      );
+    } catch (error) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Δεν γράφτηκε ούτε το σχόλιο για τα ` +
+          `${failed.length} συνημμένα που δεν ανέβηκαν (${describe(error)}) — ` +
+          'η πληροφορία μένει μόνο στα logs και στα warnings.',
+      );
+    }
   }
 
   // ── Μετακίνηση email (καλείται και για τις τέσσερις αποφάσεις) ──
@@ -471,6 +677,7 @@ export class ActStage {
 function buildTags(
   summary: MailMessageSummary,
   classification: ClassificationResult,
+  attachments: PreparedAttachments,
 ): string[] {
   const tags: string[] = [classification.category];
 
@@ -478,11 +685,36 @@ function buildTags(
     tags.push(CREDENTIALS_TAG);
   }
 
-  if (summary.hasAttachment === true) {
+  // Ό,τι βρήκαμε εμείς μετράει εξίσου με ό,τι δήλωσε το Zoho — δες
+  // {@link ATTACHMENT_TAG} για το γιατί το δεύτερο δεν αρκεί.
+  const foundFiles =
+    attachments.accepted.length > 0 || attachments.rejected.length > 0;
+
+  if (summary.hasAttachment === true || foundFiles) {
     tags.push(ATTACHMENT_TAG);
   }
 
   return tags;
+}
+
+/** Άθροισμα bytes — για τα logs, ποτέ για απόφαση. */
+function totalBytes(files: readonly AcceptedAttachment[]): number {
+  return files.reduce((sum, file) => sum + file.bytes.length, 0);
+}
+
+/** Οι λόγοι απόρριψης ως **κωδικοί**, χωρίς ονόματα αρχείων. */
+function reasonSummary(rejected: readonly RejectedAttachment[]): string {
+  if (rejected.length === 0) {
+    return '';
+  }
+
+  const counts = new Map<string, number>();
+  for (const item of rejected) {
+    counts.set(item.reason, (counts.get(item.reason) ?? 0) + 1);
+  }
+
+  const parts = [...counts].map(([reason, count]) => `${reason}=${count}`);
+  return ` (${parts.join(' ')})`;
 }
 
 /**
@@ -505,11 +737,21 @@ function buildTags(
 function buildDescription(
   ctx: PipelineContext,
   classification?: ClassificationResult,
+  attachmentNotice = '',
+): string {
+  return textToHtml(
+    withNotice(bodyOrFallback(ctx, classification), attachmentNotice),
+  );
+}
+
+function bodyOrFallback(
+  ctx: PipelineContext,
+  classification?: ClassificationResult,
 ): string {
   const body = ctx.bodyText;
 
   if (typeof body === 'string' && body.trim() !== '') {
-    return textToHtml(body);
+    return body;
   }
 
   const summary =
@@ -517,7 +759,25 @@ function buildDescription(
       ? ''
       : sanitizeSummary(classification.summary).trim();
 
-  return textToHtml(summary !== '' ? summary : DESCRIPTION_FALLBACK);
+  return summary !== '' ? summary : DESCRIPTION_FALLBACK;
+}
+
+/**
+ * Η ενότητα των συνημμένων μπαίνει στο **τέλος** του κειμένου, πριν το ενιαίο
+ * `textToHtml`: τα ονόματα αρχείων είναι untrusted όσο και το σώμα, και ένα
+ * `<script>` σε filename δεν επιτρέπεται να περάσει ως markup στο Desk.
+ *
+ * Κενό notice δεν αφήνει ίχνος — ένα email χωρίς αρχεία δεν αποκτά ενότητα
+ * «Συνημμένα: κανένα».
+ */
+/**
+ * **Τρία** newlines, όχι δύο: το Desk αποδίδει κάθε `<br />` με αισθητό κενό,
+ * οπότε ένα διπλό newline δεν ξεχωρίζει από τα κενά ανάμεσα στις γραμμές του
+ * πελάτη — η ενότητα διαβάζεται σαν να τη σύνταξε ο ίδιος. Επιβεβαιωμένο σε
+ * ζωντανό ticket.
+ */
+function withNotice(text: string, notice: string): string {
+  return notice === '' ? text : `${text}\n\n\n${notice}`;
 }
 
 /**
