@@ -1,6 +1,6 @@
 # T46 — Dashboard λειτουργίας
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T42, T43
     blocks: T48
