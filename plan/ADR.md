@@ -40,7 +40,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-sales', mode='get')
 Θεμελιώδης κανόνας του domain: τίποτα δεν πάει στα σκουπίδια σιωπηλά. Κάθε
 αμφιβολία, σφάλμα ή timeout καταλήγει σε NEEDS_REVIEW, ποτέ σε σιωπηλή απόρριψη.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D19, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D20, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
