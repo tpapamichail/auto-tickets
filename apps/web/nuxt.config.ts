@@ -1,5 +1,54 @@
 import { fileURLToPath } from 'node:url';
 
+/**
+ * Ο Nuxt 4.5 γράφει στο παραγόμενο tsconfig ένα Volar plugin
+ * (`vue-router/volar/sfc-route-blocks`) που το vue-router **δεν εξάγει** σε καμία
+ * έκδοση 4.5/4.6 — το `exports` του έχει μόνο `./vetur/*`, και το αρχείο δεν
+ * υπάρχει καν στο πακέτο. Κάθε `pnpm typecheck` έβγαζε γι' αυτό ένα
+ * `ERR_PACKAGE_PATH_NOT_EXPORTED` με stack trace: θόρυβος που δεν ρίχνει το exit
+ * code, αλλά πνίγει τα πραγματικά σφάλματα τύπων.
+ *
+ * Το plugin τυποποιεί `<route>` custom blocks μέσα σε SFC — δεν χρησιμοποιούμε
+ * κανένα, οπότε το αφαιρούμε **ονομαστικά** από το tsconfig που παράγεται.
+ *
+ * Το πότε είναι όλη η δυσκολία. Το plugin το προσθέτει το built-in pages module
+ * σε δικό του `prepare:types`, και τόσο τα `hooks:` του config όσο και ένα
+ * σκέτο `nuxt.hook()` μέσα σε inline module τρέχουν **πριν** από αυτό — τα είδαμε
+ * να βλέπουν `vueCompilerOptions: undefined`. Η εγγραφή γίνεται γι' αυτό μέσα σε
+ * `modules:done`, ώστε ο listener μας να μπει τελευταίος στη σειρά.
+ *
+ * Όταν διορθωθεί ανάντη (ή προστεθεί το export), το filter δεν βρίσκει τίποτα
+ * και ο κώδικας παύει μόνος του να κάνει οτιδήποτε.
+ */
+type TsConfigWithVue = {
+  vueCompilerOptions?: { plugins?: string[] };
+};
+
+const dropMissingVolarPlugin = (
+  _options: unknown,
+  nuxt: {
+    hook: {
+      (name: 'modules:done', fn: () => void): void;
+      (
+        name: 'prepare:types',
+        fn: (context: { tsConfig: TsConfigWithVue }) => void,
+      ): void;
+    };
+  },
+): void => {
+  nuxt.hook('modules:done', () => {
+    nuxt.hook('prepare:types', ({ tsConfig }) => {
+      const plugins = tsConfig.vueCompilerOptions?.plugins;
+
+      if (plugins !== undefined) {
+        tsConfig.vueCompilerOptions!.plugins = plugins.filter(
+          (plugin) => plugin !== 'vue-router/volar/sfc-route-blocks',
+        );
+      }
+    });
+  });
+};
+
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
@@ -25,7 +74,8 @@ export default defineNuxtConfig({
    */
   ssr: false,
 
-  modules: ['@nuxt/ui', '@pinia/nuxt'],
+  /** Το `dropMissingVolarPlugin` **τελευταίο** — δες το σχόλιο στην κορυφή. */
+  modules: ['@nuxt/ui', '@pinia/nuxt', dropMissingVolarPlugin],
 
   css: ['~/assets/css/main.css'],
 

@@ -14,16 +14,24 @@
 ```bash
 cd /path/to/auto-sales
 
-export BASE_URL=http://localhost:3000
-export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' .env | cut -d= -f2-)"
-export REDIS_PW="$(grep '^REDIS_PASSWORD=' .env | cut -d= -f2-)"
+export BASE_URL=http://localhost:3000        # το api
+export UI_URL=http://localhost:3001          # το UI του χειριστή
+export ENV_FILE=apps/api/.env                # D21: το .env ζει στο apps/api
+
+export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' "$ENV_FILE" | cut -d= -f2-)"
+export REDIS_PW="$(grep '^REDIS_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
+
+# docker compose — χωρίς --env-file δεν βρίσκει το REDIS_PASSWORD και σταματά.
+# Για σκέτο up/down/ps/logs υπάρχουν έτοιμα: pnpm infra:up | infra:down |
+# infra:ps | infra:logs. Η `dc` χρειάζεται για ό,τι θέλει service και args.
+dc() { docker compose --env-file "$ENV_FILE" "$@"; }
 
 # mongosh μέσα στο container (δεν χρειάζεται τοπική εγκατάσταση)
-m() { docker compose exec -T mongo mongosh --quiet \
+m() { dc exec -T mongo mongosh --quiet \
         "mongodb://localhost:27017/zoho-triage" --eval "$1"; }
 
 # redis-cli μέσα στο container
-r() { docker compose exec -T redis redis-cli -a "$REDIS_PW" --no-auth-warning "$@"; }
+r() { dc exec -T redis redis-cli -a "$REDIS_PW" --no-auth-warning "$@"; }
 
 # μία μετρική από το scrape
 metric() { curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/metrics" | grep -E "^$1"; }
@@ -36,11 +44,88 @@ metric() { curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/metrics" |
 
 ```bash
 m 'db.getCollectionNames()'
-# → [ 'processed_messages', 'oauth_tokens', 'classification_audit', 'thread_ticket_map' ]
+# → processed_messages, oauth_tokens, classification_audit, thread_ticket_map,
+#   app_settings, settings_history
 
-r PING          # → PONG
-metric triage_  # → 16 γραμμές
+r PING                     # → PONG
+metric triage_ | wc -l     # → 17 ή περισσότερες γραμμές
+
+curl -s -o /dev/null -w '%{http_code}\n' "$UI_URL"                    # → 200
+curl -s -o /dev/null -w '%{http_code}\n' "$UI_URL/api/admin/stats"    # → 200
 ```
+
+Η τελευταία γραμμή ελέγχει τον proxy του UI (D22) — `401` σημαίνει λάθος ή
+απόν `NUXT_ADMIN_BEARER_TOKEN` στο `apps/web/.env`, `502` ότι το api δεν
+απαντά.
+
+---
+
+## 0. Φρέσκια εγκατάσταση — από το μηδέν στο πρώτο μήνυμα
+
+Το σύστημα **δεν** ρυθμίζεται με curl στο admin API, ούτε γεμίζοντας το `.env`
+με folder IDs. Σηκώνεται αρύθμιστο (`UNCONFIGURED`, D18) και ρυθμίζεται από το
+UI. Στο `.env` μένουν μόνο τα bootstrap: υποδομή, secrets, region (D17).
+
+### Βήματα
+
+```bash
+# 1. Εξαρτήσεις και τα δύο αρχεία env
+pnpm install
+cp apps/api/.env.example apps/api/.env    # συμπλήρωσε: MONGO_URI, REDIS_PASSWORD,
+                                          # TOKEN_ENCRYPTION_KEY, ADMIN_BEARER_TOKEN,
+                                          # ZOHO_CLIENT_*, ZOHO_*_REFRESH_TOKEN,
+                                          # OPENROUTER_API_KEY
+cp apps/web/.env.example apps/web/.env    # NUXT_ADMIN_BEARER_TOKEN = το ίδιο token
+
+# 2. Υποδομή
+pnpm infra:up && pnpm infra:ps            # και τα δύο "healthy"
+
+# 3. Οι φάκελοι εργασίας στο Zoho Mail (idempotent, D15/D16)
+pnpm zoho:discover --create-folders
+
+# 4. api + web
+pnpm dev
+```
+
+Λεπτομέρειες ανά βήμα (Zoho OAuth, κλειδιά, scopes): [`../README.md`](../README.md).
+
+### Η ρύθμιση
+
+Άνοιξε το **`$UI_URL/settings`**. Στην κορυφή υπάρχει προειδοποιητικό banner
+που απαριθμεί τι λείπει — τα ίδια `problems` που δίνει το `/health/ready`. Όταν
+όλα είναι εντάξει το banner **εξαφανίζεται**· δεν υπάρχει μόνιμο «όλα καλά».
+
+Κάθε πεδίο με discovery είναι λίστα, όχι ελεύθερο κείμενο: λογαριασμός Mail,
+οι τέσσερις φάκελοι, Desk org, τμήμα, μοντέλο OpenRouter. Η λίστα γεμίζει
+**ζωντανά** από το Zoho/OpenRouter — δεν αντιγράφεις IDs στο χέρι, και δεν
+μπορείς να διαλέξεις κάτι που δεν υπάρχει.
+
+Πάτα **Αποθήκευση**. Το api επικυρώνει πριν γράψει (D19):
+
+| Απάντηση | Τι σημαίνει |
+|---|---|
+| `200` | Γράφτηκε. Η απάντηση λέει και αν το σύστημα είναι πλέον `ready`. |
+| `400` | Λάθος τύπος ή εύρος σε κάποιο πεδίο — το UI το δείχνει πάνω στο πεδίο. |
+| `422` | Η τιμή δείχνει σε πράγμα που δεν υπάρχει (folder, org, department, μοντέλο). |
+| `409` | Κάποιος άλλος πρόλαβε να αλλάξει τις ρυθμίσεις. Ξαναφόρτωσε και ξαναδοκίμασε. |
+
+### Επιβεβαίωση
+
+```bash
+curl -s "$BASE_URL/health/ready" | jq '.status'    # → "ok"
+metric triage_settings_ready                       # → 1
+```
+
+**Χωρίς restart.** Το gate αίρεται μόνο του μέσα σε 30'' (TTL cache, D17): ο
+poller ξαναρχίζει να σαρώνει και ο worker παύει να αναβάλλει τα jobs.
+
+Το πρώτο μήνυμα εμφανίζεται στο **`$UI_URL/triage`** μέσα σε έναν κύκλο
+polling (default 90''). Αν δεν εμφανιστεί, σενάριο 12.
+
+> **Πρώτη φορά: μείνε σε shadow mode.** Το `SHADOW_MODE` είναι `true` by
+> default και ελέγχεται από το ίδιο UI. Η pipeline τρέχει ολόκληρη, το
+> dashboard γεμίζει, αλλά **τίποτα** δεν γράφεται σε Zoho Desk/Mail. Το
+> κλείσιμο του shadow mode είναι σενάριο 8, όχι βήμα εγκατάστασης.
 
 ---
 
@@ -77,21 +162,21 @@ curl -s "$BASE_URL/health/ready" | jq '.error'
 **`mongodb` down** — ο έλεγχος είναι `ping` με όριο 1500 ms:
 
 ```bash
-docker compose ps mongo
+dc ps mongo
 m 'db.adminCommand({ping:1})'          # → { ok: 1 }
-docker compose logs --tail=50 mongo
-docker compose restart mongo
+dc logs --tail=50 mongo
+dc restart mongo
 ```
 
 **`redis` down** — ο έλεγχος κάνει `PING` πάνω στο **ίδιο** connection του
 BullMQ (ένα ξεχωριστό connection θα μπορούσε να λέει ψέματα), με όριο 1500 ms:
 
 ```bash
-docker compose ps redis
+dc ps redis
 r PING                                  # → PONG
 r CONFIG GET maxmemory-policy           # → πρέπει να είναι noeviction
-docker compose logs --tail=50 redis
-docker compose restart redis
+dc logs --tail=50 redis
+dc restart redis
 ```
 
 > Το `maxmemory-policy` **πρέπει** να είναι `noeviction`. Με eviction, το
@@ -126,8 +211,8 @@ metric triage_settings_problems         # ανά code
 
 | `code` | Τι σημαίνει | Ενέργεια |
 |---|---|---|
-| `MISSING_SETTING` | Η ρύθμιση δεν έχει τιμή ούτε στη βάση ούτε στο `.env`. | Όρισέ την (API ρυθμίσεων ή `.env` + restart). |
-| `FOLDER_NOT_FOUND` | Το folder id δεν υπάρχει στον λογαριασμό, ή το Zoho δεν απάντησε. | `pnpm zoho:discover --folder <όνομα>` (D15). |
+| `MISSING_SETTING` | Η ρύθμιση δεν έχει τιμή ούτε στη βάση ούτε στο `apps/api/.env`. | Όρισέ την από το `$UI_URL/settings` — σενάριο 0. |
+| `FOLDER_NOT_FOUND` | Το folder id δεν υπάρχει στον λογαριασμό, ή το Zoho δεν απάντησε. | Διάλεξε φάκελο από τη λίστα στο `$UI_URL/settings`· αν λείπει ο φάκελος, `pnpm zoho:discover --create-folders` (D15). |
 | `MODEL_UNSUPPORTED` | Το μοντέλο δεν δηλώνει `structured_outputs`, ή το OpenRouter δεν απάντησε. | Σενάριο 9 (αλλαγή μοντέλου). |
 
 Όσο κρατά: ο poller **δεν σαρώνει** (μία γραμμή `warn` ανά μετάβαση, όχι ανά
@@ -215,7 +300,7 @@ shadow report.
 επεξεργασία:
 
 ```bash
-POLLER_ENABLED=false   # στο .env, μετά restart
+POLLER_ENABLED=false   # στο apps/api/.env, μετά restart
 ```
 
 Ο worker συνεχίζει να αδειάζει την ουρά, ο reaper δουλεύει, τα endpoints
@@ -263,11 +348,11 @@ Restart του process το μηδενίζει επίσης.
 ```bash
 # 1. Ζει το OpenRouter και ισχύει το key;
 curl -s -o /dev/null -w '%{http_code}\n' \
-  -H "Authorization: Bearer $(grep '^OPENROUTER_API_KEY=' .env | cut -d= -f2-)" \
+  -H "Authorization: Bearer $(grep '^OPENROUTER_API_KEY=' "$ENV_FILE" | cut -d= -f2-)" \
   https://openrouter.ai/api/v1/models          # → 200
 
 # 2. Υπάρχει ακόμη το μοντέλο;
-MODEL="$(grep '^OPENROUTER_MODEL=' .env | cut -d= -f2-)"
+MODEL="$(grep '^OPENROUTER_MODEL=' "$ENV_FILE" | cut -d= -f2-)"
 curl -s https://openrouter.ai/api/v1/models \
   | jq --arg m "$MODEL" '.data[] | select(.id==$m) | {id, supported_parameters}'
 
@@ -338,7 +423,7 @@ m 'db.classification_audit.find({ parsedResult: null, rawResponse: { $ne: "" } }
 ### Διασταύρωση με το OpenRouter
 
 ```bash
-MODEL="$(grep '^OPENROUTER_MODEL=' .env | cut -d= -f2-)"
+MODEL="$(grep '^OPENROUTER_MODEL=' "$ENV_FILE" | cut -d= -f2-)"
 curl -s https://openrouter.ai/api/v1/models \
   | jq --arg m "$MODEL" '.data[] | select(.id==$m) | .supported_parameters'
 ```
@@ -408,7 +493,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE_URL/admin/shadow-report" 
 pnpm zoho:discover
 ```
 
-- Σφάλμα `invalid_code` → στο `.env` έχει μπει **authorization code** αντί για
+- Σφάλμα `invalid_code` → στο `apps/api/.env` έχει μπει **authorization code** αντί για
   refresh token. Ίδια μορφή (`1000.xxx.yyy`), αλλά το code είναι μιας χρήσης
   και λήγει σε λεπτά. Πήγαινε στο «Έκδοση νέου» παρακάτω.
 - Σφάλμα `invalid_client` → λάθος `ZOHO_CLIENT_ID` / `ZOHO_CLIENT_SECRET`.
@@ -432,7 +517,7 @@ m 'db.oauth_tokens.find({}, { service: 1, expiresAt: 1, updatedAt: 1 }).toArray(
 m 'db.oauth_tokens.deleteMany({})'
 ```
 
-Τα **refresh** tokens ζουν στο `.env`, όχι στη Mongo — δεν χάνεται τίποτα.
+Τα **refresh** tokens ζουν στο `apps/api/.env`, όχι στη Mongo — δεν χάνεται τίποτα.
 
 ### Έκδοση νέου refresh token
 
@@ -679,7 +764,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
   "$BASE_URL/admin/shadow-report?from=<ISO>&to=<ISO>" > /tmp/shadow-baseline.json
 
-# 2. SHADOW_MODE=false στο .env
+# 2. SHADOW_MODE=false στο apps/api/.env
 
 # 3. Restart
 
@@ -703,7 +788,7 @@ watch -n 30 "curl -s -H 'Authorization: Bearer $ADMIN_TOKEN' $BASE_URL/metrics |
 persistent κατάσταση. Το rollback είναι μία μεταβλητή:
 
 ```bash
-# 1. SHADOW_MODE=true στο .env
+# 1. SHADOW_MODE=true στο apps/api/.env
 # 2. Restart
 # 3. Επιβεβαίωση
 m 'db.processed_messages.find({}, { shadowMode: 1, status: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(3).toArray()'
@@ -785,7 +870,7 @@ jobs (δεν τα αποτυγχάνει): **τίποτα δεν πάει στα
 ### Η αλλαγή
 
 ```bash
-# 1. Άλλαξε το OPENROUTER_MODEL στο .env
+# 1. Άλλαξε το OPENROUTER_MODEL στο apps/api/.env
 # 2. Restart
 # 3. Ψάξε στα logs του boot τη γραμμή επιβεβαίωσης:
 #    «Το μοντέλο "…" επιβεβαιώθηκε ότι υποστηρίζει structured outputs.»
@@ -851,8 +936,8 @@ hosting | domains | email | ssl | website | billing | technical | other
 
 | Αρχείο | Τι αλλάζεις |
 |---|---|
-| `src/classification/llm/classification.schema.ts` | Το `CLASSIFICATION_CATEGORIES` (το enum) **και** το `CATEGORY_DESCRIPTIONS` (η περιγραφή που εξηγεί στο μοντέλο τι σημαίνει το slug) |
-| `src/classification/llm/prompt.ts` | Ανέβασε το `PROMPT_VERSION` (`'v1'` → `'v2'`) |
+| `apps/api/src/classification/llm/classification.schema.ts` | Το `CLASSIFICATION_CATEGORIES` (το enum) **και** το `CATEGORY_DESCRIPTIONS` (η περιγραφή που εξηγεί στο μοντέλο τι σημαίνει το slug) |
+| `apps/api/src/classification/llm/prompt.ts` | Ανέβασε το `PROMPT_VERSION` (`'v1'` → `'v2'`) |
 
 Τα υπόλοιπα ακολουθούν αυτόματα: το JSON Schema του `response_format`
 παράγεται **από** το zod object (μία πηγή αλήθειας), και η λίστα κατηγοριών
@@ -871,7 +956,7 @@ m 'db.classification_audit.aggregate([{ $group: { _id: "$promptVersion", n: { $s
 
 ```bash
 # 1. RED — τα υπάρχοντα tests κλειδώνουν τη λίστα· άλλαξέ τα πρώτα και δες τα κόκκινα
-pnpm test -- src/classification/llm/prompt.spec.ts
+pnpm test -- src/classification/llm/prompt.spec.ts   # μονοπάτι σχετικό με apps/api
 pnpm test -- src/classification/llm/classification.schema.spec.ts
 
 # 2. GREEN — άλλαξε τα δύο αρχεία
@@ -889,7 +974,9 @@ pnpm test && pnpm test:e2e && pnpm lint && pnpm build
 ### Department
 
 **Δεν αγγίζεις κώδικα** (D20). Τα τμήματα είναι ρύθμιση: η λίστα
-`zohoDeskDepartments`, μία γραμμή ανά τμήμα.
+`zohoDeskDepartments`, μία γραμμή ανά τμήμα — και ο τόπος της είναι το
+**`$UI_URL/settings` → «Αντιστοίχιση τμημάτων»**, όπου το Zoho department κάθε
+γραμμής επιλέγεται από λίστα αντί να γραφτεί στο χέρι.
 
 | Πεδίο | Τι είναι |
 |---|---|
@@ -962,7 +1049,7 @@ unit/e2e δεν μπορούν: ότι τα σχήματα απάντησης τ
 
 - Σε κάθε αλλαγή token, org ή λογαριασμού.
 - **Οπωσδήποτε** στη μετάβαση demo → production (D14), αφού τρέξει το
-  `pnpm zoho:discover --env-file .env.production` και πριν αλλάξεις το `.env`
+  `pnpm zoho:discover --env-file apps/api/.env.production` και πριν αλλάξεις το `apps/api/.env`
   του instance.
 - Μετά από κάθε `PUT /admin/settings` σε production, ως ανεξάρτητη
   επιβεβαίωση πέρα από το `ready: true` της απάντησης.
@@ -977,7 +1064,7 @@ pnpm smoke -- --json             # μηχανικά αναγνώσιμη έξο�
 ```
 
 Το bearer token διαβάζεται από `ADMIN_BEARER_TOKEN` (μεταβλητή περιβάλλοντος
-ή `.env` του cwd).
+ή `apps/api/.env`).
 
 **Μη-καταστροφικό**: μιλά μόνο μέσω του HTTP API — καμία σύνδεση σε
 Mongo/Redis, κανένα σβήσιμο. Το `--write` αγγίζει **μόνο** το `pollPageSize`
@@ -1012,6 +1099,74 @@ Mongo/Redis, κανένα σβήσιμο. Το `--write` αγγίζει **μόν
 
 ---
 
+## 12. «Ήρθε email και δεν έγινε ticket»
+
+Το πιο συχνό ερώτημα, και το μόνο που ξεκινά από **ένα** μήνυμα αντί από
+μετρική. Η απάντηση είναι στο `$UI_URL/triage` — όχι στα logs, όχι στη Mongo.
+
+### Βήμα 1: βρες το μήνυμα
+
+Άνοιξε το **`$UI_URL/triage`** και γράψε στην αναζήτηση τη διεύθυνση του
+αποστολέα ή λέξη από το θέμα. Τα φίλτρα status / «ποιος έκρινε» / ημερομηνιών
+στενεύουν τη λίστα. Ισοδύναμα, με curl:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$BASE_URL/admin/messages?q=<αποστολέας ή θέμα>&pageSize=20" | jq '.items'
+```
+
+### Βήμα 2: δεν εμφανίζεται καθόλου
+
+Τότε το μήνυμα **δεν έφτασε ποτέ στην pipeline** — το πρόβλημα είναι ανάντη
+της ταξινόμησης:
+
+```bash
+curl -s "$BASE_URL/health/ready" | jq '.status'   # UNCONFIGURED → σενάριο 0/1
+metric triage_settings_ready                      # 1 = ρυθμισμένο
+r GET poller:watermark                            # πόσο πίσω είναι ο poller;
+metric 'triage_poll_cycle_ms_count'               # τρέχει καθόλου κύκλος;
+```
+
+| Εύρημα | Αιτία | Ενέργεια |
+|---|---|---|
+| `triage_settings_ready 0` | `UNCONFIGURED` — ο poller είναι σε παύση | Σενάριο 0 (ρύθμιση), σενάριο 1 (διάγνωση) |
+| `triage_poll_cycle_ms_count` δεν ανεβαίνει | `POLLER_ENABLED=false`, ή δεν κρατά κανείς το lock | Έλεγξε τη ρύθμιση «Ενεργός poller» στο `$UI_URL/settings` και το `r GET poller:lock` |
+| Ο κύκλος τρέχει, το μήνυμα λείπει | Το email **δεν ήταν στον φάκελο που σαρώνεται**, ή είναι παλαιότερο από το watermark της πρώτης εκκίνησης | Δες σε ποιον φάκελο κάθεται στο Zoho Mail· ο poller σαρώνει **μόνο** τον `ZOHO_MAIL_INBOX_FOLDER_ID` |
+| Είναι μόλις λίγων λεπτών | Δεν πρόλαβε ο κύκλος (default 90'') | Περίμενε έναν κύκλο |
+
+### Βήμα 3: εμφανίζεται — τι λέει η έκβασή του
+
+Άνοιξε τη λεπτομέρειά του (`$UI_URL/triage/<zohoMessageId>`). Δείχνει την
+απόφαση, τον **λόγο** της, τον φάκελο στον οποίο μετακινήθηκε, και ολόκληρο το
+audit της κλήσης στο LLM.
+
+| Έκβαση | Τι σημαίνει | Ενέργεια |
+|---|---|---|
+| **Ticket** (`TICKETED`/`APPENDED`) με `deskTicketId` | Έγινε — απλώς κάπου αλλού από όπου το έψαχνες. Αν το `APPENDED`, μπήκε ως σχόλιο σε **υπάρχον** ticket του ίδιου thread (κανόνας 3) | Άνοιξε το ticket με το id του |
+| Ticket **με `shadowMode: true`** | Η απόφαση ήταν σωστή, αλλά **τίποτα δεν γράφτηκε** στο Desk: το σύστημα είναι σε shadow mode | Σενάριο 8 (κλείσιμο shadow mode) |
+| **Απορρίφθηκε** με λόγο `AUTO_SUBMITTED`, `DROP_SENDER` ή `BLOCKED_DOMAIN` | Το έκοψε ο rule engine, deterministic — όχι το μοντέλο | `DROP_SENDER`/`BLOCKED_DOMAIN`: βγάλε τον αποστολέα/domain από τις λίστες στο `$UI_URL/settings`. `AUTO_SUBMITTED`: ο αποστολέας στέλνει με header αυτόματης απάντησης — σωστή απόρριψη |
+| **Απορρίφθηκε** με λόγο `NOT_SUPPORT_REQUEST` | Το έκρινε το **μοντέλο** θόρυβο, με confidence πάνω από το `LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD` | Διάβασε το `reasoning` στη λεπτομέρεια. Αν είναι λάθος, **ανέβασε** το κατώφλι (πιο δύσκολη η απόρριψη) — μην κατεβάσεις το άλλο |
+| **Χρειάζεται κρίση** (`NEEDS_REVIEW`) | Το μήνυμα είναι στον φάκελο `/Review` και περιμένει άνθρωπο. Ο λόγος ξεχωρίζει το «δίστασε» από το «δεν δούλεψε»: `LOW_CONFIDENCE`, `LOW_DEPARTMENT_CONFIDENCE` → δίστασε· `LLM_UNAVAILABLE`, `LLM_ERROR`, `LLM_INVALID_OUTPUT` → δεν δούλεψε· `CONTENT_UNAVAILABLE`, `CONTENT_EMPTY` → δεν υπήρχε τι να ταξινομηθεί | «Δίστασε» → σενάριο 4 (κατώφλια, περιγραφές τμημάτων). «Δεν δούλεψε» → σενάρια 3 και 4. `CONTENT_*` → το `/content` ή το `/originalmessage` δεν έδωσαν κείμενο: σενάριο 5 |
+| **`CLAIMED`** | Κόλλησε πριν την επεξεργασία | Σενάριο 7 |
+| **`FAILED`** | Εξάντλησε τις ανακτήσεις· το `lastError` φαίνεται στη λεπτομέρεια | Σενάρια 5, 6 ή 2, ανάλογα με το σφάλμα |
+
+### Βήμα 4: το ticket έγινε, αλλά το email έμεινε στα εισερχόμενα
+
+Διαφορετικό πρόβλημα, και **σκόπιμα** αθόρυβο: το `finalize` γράφει πρώτα στη
+Mongo και μετά μετακινεί· αποτυχία της μετακίνησης βγάζει `warn` και **δεν**
+αλλάζει το status (η Mongo είναι η πηγή αλήθειας, όχι ο φάκελος).
+
+```bash
+# Στα logs του api, για το συγκεκριμένο μήνυμα
+grep '<zohoMessageId>' <logs> | grep -i 'μετακίν'
+```
+
+Συνήθης αιτία: λάθος ή ανύπαρκτο folder id (σενάριο 1, `FOLDER_NOT_FOUND`) ή
+401/403 στο Mail (σενάριο 5). Η αντιστοίχιση status ↔ φάκελος είναι στο
+σενάριο 8.
+
+---
+
 ## Τι **δεν** κάνει το service
 
 Ρητά non-goals. Δεν είναι «δεν προλάβαμε» — είναι σχεδιαστικές αποφάσεις, και
@@ -1019,11 +1174,13 @@ Mongo/Redis, κανένα σβήσιμο. Το `--write` αγγίζει **μόν
 
 | Non-goal | Τι σημαίνει στην πράξη |
 |---|---|
-| **Web UI** | Δεν υπάρχει dashboard. Η μόνη διεπαφή είναι τα `/health`, `/metrics` και `/admin/shadow-report` (JSON). Η ανθρώπινη δουλειά γίνεται στο **Zoho Desk** και στον φάκελο **Review** του Zoho Mail — εκεί που ήδη δουλεύουν οι agents. |
-| **Multi-tenancy** | Ένας λογαριασμός Mail, ένα Desk organization, ένα σύνολο credentials ανά instance. Κανένα `tenantId` πουθενά στα schemas. Δεύτερος πελάτης = δεύτερο deployment με δικό του `.env`. |
+| **Ενέργειες από το UI** | Το web υπάρχει (D22) αλλά είναι **read-only** (D23): δείχνει και ρυθμίζει, δεν επεμβαίνει σε μηνύματα. Κανένα replay, approve ή re-classify — κάθε τέτοια πράξη θέλει δικές της αποφάσεις για idempotency και συνέπεια με τους φακέλους (D16). Η ανθρώπινη δουλειά πάνω σε μήνυμα γίνεται στο **Zoho Desk** και στον φάκελο **Review** του Zoho Mail, εκεί που ήδη δουλεύουν οι agents. |
+| **Authentication στο web** | Καμία οθόνη login, κανένας χρήστης, κανένας ρόλος (D22). Το `ADMIN_BEARER_TOKEN` το βάζει ο Nitro proxy — άρα όποιος φτάνει στη θύρα 3001 έχει πλήρη πρόσβαση στο admin API. Το UI δένει σε `localhost` και **δεν** εκτίθεται στο δίκτυο χωρίς πρώτα απόφαση για authentication. |
+| **Ζωντανές κλήσεις Zoho ανά προβολή** | Το UI διαβάζει **μόνο** τη Mongo (D23). Τα rate limits του Zoho ανήκουν στην pipeline, όχι σε ένα refresh του browser. Εξαίρεση: το discovery μέσα στη φόρμα ρυθμίσεων, όπου ο άνθρωπος ζητά ρητά φρέσκια λίστα. Το σώμα του email δεν φαίνεται πουθενά — δεν αποθηκεύεται καν. |
+| **Multi-tenancy** | Ένας λογαριασμός Mail, ένα Desk organization, ένα σύνολο credentials ανά instance. Κανένα `tenantId` πουθενά στα schemas. Δεύτερος πελάτης = δεύτερο deployment με δικό του `apps/api/.env`. |
 | **Απαντήσεις σε πελάτες** | Το service **δεν στέλνει ποτέ email**. Δημιουργεί ticket, προσθέτει σχόλιο, μετακινεί μηνύματα σε φακέλους. Η επικοινωνία με τον πελάτη είναι πάντα ανθρώπινη. Τα Mail scopes είναι `READ` + `UPDATE` (μετακίνηση), ποτέ `SEND`. |
 | **Επεξεργασία attachments** | Τα συνημμένα **δεν** κατεβαίνουν, δεν αναλύονται και δεν ανεβαίνουν στο Desk. Το ticket παίρνει tag `has-attachment` ώστε ο agent να ξέρει ότι υπάρχουν και να τα ζητήσει — αλλιώς η πληροφορία θα χανόταν σιωπηλά. |
-| **Docker / K8s deployment** | Το `docker-compose.yml` σηκώνει **μόνο** Mongo και Redis για τοπική ανάπτυξη. Δεν υπάρχει `Dockerfile`, δεν υπάρχουν manifests. Το service τρέχει ως `node dist/main` με `.env`. |
+| **Docker / K8s deployment** | Το `docker-compose.yml` σηκώνει **μόνο** Mongo και Redis για τοπική ανάπτυξη. Δεν υπάρχει `Dockerfile`, δεν υπάρχουν manifests. Το service τρέχει ως `node apps/api/dist/main` με το `apps/api/.env`. |
 | **CI** | Κανένα pipeline, κανένα workflow. Τα `pnpm test`, `pnpm test:e2e`, `pnpm lint`, `pnpm build` τρέχουν τοπικά και είναι η προϋπόθεση για κάθε merge. |
 | **Επιπλέον caching** | Καμία cache πέρα από τα access tokens (in-memory ανά service, με προληπτικό refresh στα 55'). Καμία cache απαντήσεων LLM, καμία cache επαφών Desk. Το prompt caching του OpenRouter είναι πίσω από flag (`OPENROUTER_ENABLE_PROMPT_CACHE`) και **default off**. |
 

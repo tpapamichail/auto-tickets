@@ -8,6 +8,11 @@
 απορρίπτει ως θόρυβο. Καμία ενέργεια δεν είναι σιωπηλή: κάθε μήνυμα καταλήγει
 με ρητό status στη Mongo.
 
+Ο χειριστής το βλέπει και το ρυθμίζει από ένα **τοπικό UI** (Nuxt SPA, D22):
+dashboard λειτουργίας, εξερεύνηση triage με την αιτιολόγηση κάθε απόφασης,
+φόρμα ρυθμίσεων και ιστορικό αλλαγών — χωρίς πρόσβαση στο filesystem και χωρίς
+restart.
+
 ## Η ασυμμετρία κόστους — γιατί «σε αμφιβολία, `NEEDS_REVIEW`»
 
 Τα δύο λάθη που μπορεί να κάνει το σύστημα **δεν κοστίζουν το ίδιο**:
@@ -76,6 +81,31 @@ flowchart TD
 **Skipped**, ό,τι έγινε ticket (`CREATE_TICKET`/`APPEND_TO_TICKET`) → φάκελος
 **Ticketed**. Κάθε μήνυμα καταλήγει σε φάκελο — το inbox αδειάζει (D16).
 
+## Δομή του repo
+
+pnpm monorepo (D21) — δύο apps και ένα κοινό package:
+
+```
+auto-sales/
+  package.json          # root scripts — delegation με --filter
+  pnpm-workspace.yaml
+  docker-compose.yml    # mongo + redis για τοπική ανάπτυξη
+  scripts/              # zero-dep εργαλεία (zoho-discover, smoke)
+  apps/
+    api/                # NestJS — pipeline, admin API.  Εδώ ζει το .env
+    web/                # Nuxt 4 SPA — το UI του χειριστή.  Δικό του .env
+  packages/
+    shared/             # οι τύποι του wire contract, και για τα δύο apps
+```
+
+**Όλες οι εντολές τρέχουν από τη ρίζα.** Δύο συνέπειες που εκπλήσσουν:
+
+- Το `.env` του backend είναι στο **`apps/api/.env`**, όχι στη ρίζα. Το
+  `docker compose` όμως ψάχνει `.env` στη ρίζα — γι' αυτό η υποδομή σηκώνεται
+  με `pnpm infra:up`, που περνά το `--env-file apps/api/.env`.
+- Το `pnpm test` τρέχει **μόνο** τα tests του api. Τα tests του UI είναι
+  `pnpm test:web`.
+
 ## Προαπαιτούμενα
 
 | Εργαλείο | Έκδοση | Σχόλιο |
@@ -98,25 +128,50 @@ default `6380` και στο env schema.
 
 ## Setup βήμα-βήμα
 
-### 1. Εξαρτήσεις και αρχείο env
+### 1. Εξαρτήσεις και αρχεία env
+
+**Δύο** αρχεία env — ένα ανά app (D21):
 
 ```bash
 pnpm install
-cp apps/api/.env.example apps/api/.env
+cp apps/api/.env.example apps/api/.env    # όλες οι bootstrap μεταβλητές
+cp apps/web/.env.example apps/web/.env    # δύο κλειδιά, μόνο για τον proxy
 ```
+
+Το `apps/web/.env` έχει μόνο αυτά τα δύο:
+
+| Μεταβλητή | Τιμή |
+|---|---|
+| `NUXT_API_BASE_URL` | Πού ακούει το api — `http://localhost:3000` |
+| `NUXT_ADMIN_BEARER_TOKEN` | **Το ίδιο** με το `ADMIN_BEARER_TOKEN` του api |
+
+Και τα δύο μένουν **server-side**: ο browser δεν τα βλέπει ποτέ (D22). Αν το
+`NUXT_ADMIN_BEARER_TOKEN` λείπει, το UI σηκώνεται αλλά κάθε κλήση προς το admin
+API γυρίζει `401`.
 
 ### 2. Τοπικά Mongo και Redis
 
 Το `docker-compose.yml` απαιτεί το `REDIS_PASSWORD` να είναι **συμπληρωμένο**
-στο `.env` (αλλιώς αρνείται να ξεκινήσει):
+(αλλιώς αρνείται να ξεκινήσει), και το διαβάζει από το `apps/api/.env`:
 
 ```bash
-# βάλε τιμή στο REDIS_PASSWORD του .env, π.χ.
+# βάλε τιμή στο REDIS_PASSWORD του apps/api/.env, π.χ.
 openssl rand -hex 16
 
-docker compose up -d
-docker compose ps        # και τα δύο πρέπει να είναι "healthy"
+pnpm infra:up
+pnpm infra:ps        # και τα δύο πρέπει να είναι "healthy"
 ```
+
+Τα υπόλοιπα: `pnpm infra:down`, `pnpm infra:logs`.
+
+> **Γιατί `pnpm infra:up` και όχι σκέτο `docker compose up -d`:** το compose
+> ψάχνει `.env` **στη ρίζα** για να αναλύσει το `${REDIS_PASSWORD}` του
+> `docker-compose.yml`, δεν το βρίσκει (έφυγε στο `apps/api/` με το D21) και
+> σταματά με `required variable REDIS_PASSWORD is missing a value`. Τα
+> `infra:*` scripts περνούν `--env-file apps/api/.env`. Το `env_file:` μέσα
+> στα services δεν θα βοηθούσε: γεμίζει το περιβάλλον του container, όχι το
+> interpolation του αρχείου — και θα έσπρωχνε όλα τα secrets σε ένα container
+> Redis.
 
 ### 3. Κλειδί κρυπτογράφησης
 
@@ -136,7 +191,7 @@ openssl rand -hex 24     # → ADMIN_BEARER_TOKEN (ελάχιστο 16 χαρα�
 να πέσει το άλλο (D2).
 
 1. Στο [Zoho API Console](https://api-console.zoho.com/) → **Self Client** →
-   πάρε `Client ID` και `Client Secret` → γράψ' τα στο `.env`
+   πάρε `Client ID` και `Client Secret` → γράψ' τα στο `apps/api/.env`
    (`ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`).
 
 2. **Generate Code #1 — Mail.** Scope:
@@ -157,7 +212,8 @@ openssl rand -hex 24     # → ADMIN_BEARER_TOKEN (ελάχιστο 16 χαρα�
 4. **Παγίδα:** το *Generate Code* δίνει **authorization code**, όχι refresh
    token. Έχουν την ίδια μορφή (`1000.xxx.yyy`), αλλά το code είναι **μιας
    χρήσης** και λήγει σε λίγα λεπτά. Αν μπει αυτούσιο στο `.env`, κάθε refresh
-   αποτυγχάνει με `invalid_code`. Ανταλλαγή, αμέσως μετά το Generate:
+   αποτυγχάνει με `invalid_code`. Ανταλλαγή, αμέσως μετά το Generate (το script
+   τρέχει από τη ρίζα και διαβάζει το `apps/api/.env`):
 
    ```bash
    pnpm zoho:discover --exchange-code <code> --service MAIL
@@ -179,7 +235,7 @@ pnpm zoho:discover
 `ZOHO_DESK_DEFAULT_DEPARTMENT_ID`, και γράφει snapshot στο `.zoho-discovery/`.
 Δεν τυπώνει και δεν αποθηκεύει ποτέ tokens.
 
-Αν το `.env` έχει ήδη `ZOHO_DESK_ORG_ID`, το Desk ρωτά **μόνο** αυτό το org.
+Αν το `apps/api/.env` έχει ήδη `ZOHO_DESK_ORG_ID`, το Desk ρωτά **μόνο** αυτό το org.
 Χωρίς αυτό (ή με `--all-orgs`) σαρώνει όλα τα orgs του λογαριασμού, οπότε είναι
 αναμενόμενο να δεις `403 OAUTH_ORG_MISMATCH` σε όσα δεν καλύπτει το token.
 
@@ -233,7 +289,25 @@ nvidia/nemotron-nano-9b-v2:free
 openai/gpt-oss-20b:free
 ```
 
-### 8. Build και τρέξιμο
+### 8. Τρέξιμο — api και web
+
+Μία εντολή σηκώνει και τα δύο σε watch mode:
+
+```bash
+pnpm dev
+```
+
+| Τι | Θύρα | Τι σερβίρει |
+|---|---|---|
+| `apps/api` | **3000** | pipeline, `/health`, `/metrics`, `/admin/**` |
+| `apps/web` | **3001** | το UI του χειριστή, και ο proxy του `/api/**` |
+
+> ⚠️ **Το web δεν έχει authentication** (D22). Όποιος φτάνει στη θύρα 3001
+> έχει πλήρη πρόσβαση στο admin API — ο proxy βάζει το bearer token μόνος του.
+> Ο dev server δένει **επίτηδες** σε `localhost`. Έκθεση στο δίκτυο απαιτεί
+> πρώτα απόφαση για authentication· μέχρι τότε, μόνο τοπικά.
+
+Για production build και τρέξιμο του backend μόνο:
 
 ```bash
 pnpm build
@@ -243,24 +317,55 @@ pnpm start:prod                       # ή: node apps/api/dist/main
 Για **τοπικό** τρέξιμο χωρίς να χτυπηθεί το πραγματικό Zoho Mail:
 
 ```bash
-POLLER_ENABLED=false node apps/api/dist/main
+POLLER_ENABLED=false pnpm dev         # ή: POLLER_ENABLED=false node apps/api/dist/main
 ```
 
 Χωρίς αυτό, και μόνο το boot ξεκινά κύκλο polling προς το πραγματικό API.
 Ο worker, ο claim reaper και όλα τα endpoints δουλεύουν κανονικά.
 
-### 9. Επαλήθευση
+### 9. Ρύθμιση από το UI
+
+Οι **λειτουργικές** ρυθμίσεις (λογαριασμός, φάκελοι, org, τμήμα, μοντέλο,
+κατώφλια, shadow mode) δεν χρειάζεται να μπουν στο `.env`: το σύστημα σηκώνεται
+`UNCONFIGURED` (D18) και ρυθμίζεται από το UI.
+
+1. Άνοιξε το **<http://localhost:3001/settings>**.
+2. Η φόρμα παράγεται από το schema του api — κάθε ρύθμιση με την περιγραφή της.
+   Όπου υπάρχει discovery (λογαριασμοί, φάκελοι, orgs, τμήματα, μοντέλα), το
+   πεδίο είναι λίστα που γεμίζει **ζωντανά** από το Zoho/OpenRouter, όχι
+   ελεύθερο κείμενο· δεν αντιγράφεις IDs στο χέρι.
+3. Πάτα **Αποθήκευση**. Το api επικυρώνει πριν γράψει (D19): ρύθμιση που δείχνει
+   σε ανύπαρκτο φάκελο, org ή department απορρίπτεται με `422` και με το όνομα
+   του πεδίου που φταίει.
+4. Το προειδοποιητικό banner στην κορυφή **εξαφανίζεται** μόλις το
+   `/health/ready` περάσει σε `200` — στο «όλα καλά» το UI δεν δείχνει τίποτα,
+   επίτηδες. Δεν χρειάζεται restart: το gate αίρεται μόνο του μέσα σε 30''.
+
+Το ιστορικό των αλλαγών (ποιος, πότε, τι άλλαξε) είναι στο
+**<http://localhost:3001/history>**.
+
+### 10. Επαλήθευση
 
 ```bash
 export ADMIN_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' apps/api/.env | cut -d= -f2-)"
 
 curl -s http://localhost:3000/health          # 200 + mongodb/redis up
-curl -s http://localhost:3000/health/ready    # + triage_worker up
+curl -s http://localhost:3000/health/ready    # + triage_worker και settings up
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:3000/metrics
+
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3001/          # 200 — το UI
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3001/api/admin/stats  # 200 — ο proxy
 ```
 
-Το `/metrics` επιστρέφει **7 μετρικές** (16 γραμμές `triage_*` μαζί με τα
-buckets/labels των histograms):
+Η τελευταία γραμμή είναι ο πραγματικός έλεγχος του proxy: `200` σημαίνει ότι το
+token μπήκε από τον Nitro. `401` σημαίνει ότι λείπει ή είναι λάθος το
+`NUXT_ADMIN_BEARER_TOKEN` του `apps/web/.env`· `502` ότι το api δεν σηκώθηκε.
+
+Για ολοκληρωμένο έλεγχο ζωντανού instance — ότι η **τρέχουσα** ρύθμιση δείχνει
+σε πράγματα που υπάρχουν πραγματικά: `pnpm smoke` (σενάριο 11 του runbook).
+
+Το `/metrics` επιστρέφει **9 μετρικές** (≥17 γραμμές `triage_*` — ο αριθμός
+μεγαλώνει με τα buckets των histograms και τα labels που έχουν εμφανιστεί):
 
 ```
 triage_messages_total          counter  labels: decision, decision_path, shadow_mode
@@ -270,13 +375,15 @@ triage_queue_depth             gauge
 triage_failures_total          counter  labels: stage
 triage_circuit_breaker_open    gauge    (1 = ανοιχτό)
 triage_poll_cycle_ms           histogram
+triage_settings_ready          gauge    (0 = UNCONFIGURED, 1 = ρυθμισμένο)
+triage_settings_problems       gauge    labels: code (MISSING_SETTING, …)
 ```
 
 ## Τι λείπει πριν το **πρώτο πραγματικό** τρέξιμο
 
-Ο κώδικας είναι ολοκληρωμένος (773 unit tests, 38 e2e, όλα πράσινα). Τα
-παρακάτω είναι **λειτουργικά** κενά που πρέπει να κλείσουν πριν βγει από το
-shadow mode:
+Ο κώδικας είναι ολοκληρωμένος (1313 unit tests του api, 113 e2e, 277 tests του
+web, 62 των scripts — όλα πράσινα). Τα παρακάτω είναι **λειτουργικά** κενά που
+πρέπει να κλείσουν πριν βγει από το shadow mode:
 
 1. **Χτίζουμε στο demo Desk org `919565358`** (`pointergr1774953979901`). Το
    production org `660405058` (`Pointer`) **δεν είναι προσβάσιμο** με το τρέχον
@@ -290,20 +397,24 @@ shadow mode:
    είναι τα **default** του Zoho Desk, όχι το σχήμα της Pointer — άρα το D4 δεν
    επιβεβαιώνεται ούτε καταρρίπτεται μέχρι να παρθεί snapshot από το
    `660405058`.
-3. **Το `updatemessage` δεν έχει επιβεβαιωθεί από πραγματική κλήση.** Είναι το
-   μόνο endpoint που απομένει: υλοποιημένο από την τεκμηρίωση, καλυμμένο μόνο
-   με mocked tests, και το μοναδικό που **γράφει** (μετακίνηση email). Πρώτο
-   τρέξιμο εκτός shadow mode **πάντα** με έλεγχο ότι τα email όντως
-   μετακινούνται σε `Review`/`Ticketed`/`Skipped`.
-4. **Οι φάκελοι `Ticketed` και `Skipped` δεν υπάρχουν ακόμα στον λογαριασμό.**
-   Το D16 αλλάζει την αντιστοίχιση απόφασης→φάκελος (και μετονομάζει τον
-   προορισμό των tickets σε `Ticketed`, δες D16), αλλά και οι δύο φάκελοι
-   πρέπει να δημιουργηθούν πρώτα: `pnpm zoho:discover --create-folders`
-   (idempotent — δεν πειράζει τον ήδη υπάρχοντα `Review`, ούτε τον παλιό
-   `Processed`, που δεν τον διαχειρίζεται πια το script) και μετά συμπλήρωσε
-   τα `ZOHO_MAIL_TICKETED_FOLDER_ID` και `ZOHO_MAIL_SKIPPED_FOLDER_ID`.
+3. **Η μετακίνηση του email δεν καταγράφεται πουθενά μόνιμα.** Το `finalize`
+   γράφει πρώτα στη Mongo και μετά μετακινεί· αποτυχία της μετακίνησης βγάζει
+   `warn` στα logs και **δεν** αλλάζει το status (σκόπιμα — η Mongo είναι η
+   πηγή αλήθειας). Άρα ένα `TICKETED` στη Mongo δεν αποδεικνύει από μόνο του
+   ότι το email έφυγε από τα εισερχόμενα. Στο πρώτο τρέξιμο εκτός shadow mode,
+   κοίτα τους φακέλους `Review`/`Ticketed`/`Skipped` στο Zoho Mail με το μάτι.
 
 Κενά που **έκλεισαν** — αν συναντήσεις παλιότερη περιγραφή τους αλλού:
+
+- **Οι τρεις φάκελοι εργασίας υπάρχουν** (2026-07-29): `Review`, `Ticketed` και
+  `Skipped` δημιουργήθηκαν με `pnpm zoho:discover --create-folders` (D15, D16)
+  και τα IDs τους είναι στο `apps/api/.env`. Το readiness τα επικυρώνει σε κάθε
+  έλεγχο — `settings: up` σημαίνει ότι και τα τέσσερα folder IDs υπάρχουν όντως
+  στον λογαριασμό.
+- **Το σύστημα έχει τρέξει εκτός shadow mode**: υπάρχουν μηνύματα με
+  `shadowMode: false` και πραγματικό `deskTicketId`, δηλαδή η αλυσίδα
+  poll → classify → act → finalize έχει δουλέψει άκρη σε άκρη με πραγματικά
+  δεδομένα.
 
 - **Τα σχήματα του Mail API επιβεβαιώθηκαν ζωντανά** (2026-07-28) και έβγαλαν
   **τέσσερα** σφάλματα, όλα διορθωμένα. Κοινή ρίζα: τα fixtures ήταν γραμμένα
@@ -322,15 +433,12 @@ shadow mode:
     διάβαζε το JSON σαν headers (`{"status"` ως όνομα header), δεν έβρισκε ποτέ
     `Auto-Submitted` ή `Message-ID`, και ο **κανόνας #1 σιωπηλά δεν έπιανε
     τίποτα** — κάθε auto-reply περνούσε στο LLM.
-- Ο φάκελος `Review` (`/Review`) **υπάρχει** πλέον στον λογαριασμό και το ID
-  του είναι στο `.env`. Δημιουργήθηκε με `pnpm zoho:discover --create-folders`
-  (D15) — το app δεν δημιουργεί ποτέ φακέλους. Ο τότε δεύτερος φάκελος,
-  `Processed`, δημιουργήθηκε μαζί του, αλλά το D16 αντικατέστησε τον
-  προορισμό των tickets με τον `Ticketed` — νέο όνομα, ίδια θέση στην pipeline
-  (δες D16 για το γιατί). Ο παλιός `Processed` μένει στον λογαριασμό, ανέπαφος
-  και αδιαχείριστος πια από το script. Οι δύο φάκελοι εργασίας που απομένουν
-  να δημιουργηθούν, `Ticketed` και `Skipped` (D16), δεν έχουν δημιουργηθεί
-  ακόμα — δες το κενό #4 παραπάνω.
+- Ο πρώτος φάκελος που δημιουργήθηκε ήταν ο `Review` (`/Review`), με
+  `pnpm zoho:discover --create-folders` (D15) — το app δεν δημιουργεί ποτέ
+  φακέλους. Μαζί του είχε δημιουργηθεί και ένας `Processed`, αλλά το D16
+  αντικατέστησε τον προορισμό των tickets με τον `Ticketed` — νέο όνομα, ίδια
+  θέση στην pipeline (δες D16 για το γιατί). Ο παλιός `Processed` μένει στον
+  λογαριασμό, ανέπαφος και αδιαχείριστος πια από το script.
 - Ο **έλεγχος των folder IDs υπάρχει**: το `ZohoMailClient` καλεί
   `listFolders()` και επικυρώνει και τα **τέσσερα** `ZOHO_MAIL_*_FOLDER_ID`
   (D15, D16). Από το D18 ο έλεγχος **δεν τρέχει στο boot** αλλά στο readiness
@@ -343,6 +451,31 @@ shadow mode:
     προωθείται σκόπιμα (μπορεί να περιέχει URL ή σώμα απάντησης).
   - Απενεργοποιείται με `ZOHO_VERIFY_FOLDERS_ON_BOOT=false`.
 
+## Το UI του χειριστή
+
+Τέσσερις σελίδες στο `http://localhost:3001` (D22, D23):
+
+| Σελίδα | Τι δείχνει |
+|---|---|
+| `/` **Dashboard** | Τι αποφάσισε το σύστημα τις τελευταίες ώρες (24h / 7 μέρες): κατανομή status, ποιος έκρινε (κανόνας, thread, LLM, fallback), και ο πίνακας του shadow report — τι *θα* γινόταν ticket. |
+| `/triage` **Triage** | Κάθε μήνυμα που πέρασε από την pipeline, με φίλτρα (status, ποιος έκρινε, αναζήτηση σε θέμα/αποστολέα, εύρος ημερομηνιών) και σελιδοποίηση **server-side**. |
+| `/triage/:id` **Λεπτομέρεια** | Η απάντηση στο «γιατί αυτό το email κατέληξε εκεί;»: η απόφαση με το confidence και την αιτιολόγησή της, το ticket, και το πλήρες audit της κλήσης στο LLM (μοντέλο, tokens, latency, prompt version, ό,τι είδε το μοντέλο μετά το redact). |
+| `/settings` **Ρυθμίσεις** | Η φόρμα που παράγεται από το schema του api· κάθε αλλαγή πιάνει χωρίς restart. |
+| `/history` **Ιστορικό** | Ποιος άλλαξε τι και πότε, με diff ανά αλλαγή. |
+
+Τρία όρια που είναι **σχεδίαση**, όχι έλλειψη:
+
+- **Read-only** (D23). Καμία ενέργεια πάνω σε μήνυμα — ούτε replay, ούτε
+  approve, ούτε re-classify. Η ανθρώπινη δουλειά γίνεται στο Zoho Desk και στον
+  φάκελο `Review`, εκεί που ήδη δουλεύουν οι agents.
+- **Καμία κλήση προς Zoho ανά προβολή** (D23). Το UI διαβάζει μόνο τη Mongo. Η
+  μόνη εξαίρεση είναι το discovery μέσα στη φόρμα ρυθμίσεων, όπου ο άνθρωπος
+  ζητά ρητά φρέσκια λίστα.
+- **Χωρίς σώμα email** (D23). Δεν αποθηκεύεται πουθενά· το κοντινότερο που
+  δίνει η λεπτομέρεια είναι το κείμενο που είδε το μοντέλο, ήδη redacted. Για
+  το πλήρες email, το UI σου δίνει το `zohoMessageId` — το ανοίγεις στο Zoho
+  Mail.
+
 ## Shadow mode
 
 Το `SHADOW_MODE=true` (**default**) είναι ο τρόπος να μετρήσεις τι *θα* έκανε
@@ -353,6 +486,9 @@ shadow mode:
 `processed_messages` παίρνει status με `shadowMode: true`.
 
 ### Διάβασμα του report
+
+Ο εύκολος τρόπος είναι το **dashboard** (`http://localhost:3001/`) — τα ίδια
+δεδομένα, με επιλογή περιόδου. Με curl:
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -410,7 +546,9 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 Πηγή αλήθειας: [`apps/api/.env.example`](apps/api/.env.example) (ονόματα) και
 [`apps/api/src/config/env.schema.ts`](apps/api/src/config/env.schema.ts) (defaults, validation).
-**52 μεταβλητές, όλες παρακάτω.** Το app κάνει crash στο boot αν λείπει
+**54 μεταβλητές του api, όλες παρακάτω** — συν τις δύο του `apps/web/.env`
+(`NUXT_API_BASE_URL`, `NUXT_ADMIN_BEARER_TOKEN`, βήμα 1 του setup).
+Το app κάνει crash στο boot αν λείπει
 οποιαδήποτε υποχρεωτική **bootstrap** μεταβλητή (υποδομή, secrets, region) —
 και το μήνυμα απαριθμεί **όλα** τα λάθη μαζί, όχι μόνο το πρώτο. Οι
 **λειτουργικές** ρυθμίσεις (D17) δεν ρίχνουν πια το boot: αν λείπουν, η
@@ -541,45 +679,92 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 ```bash
 pnpm install
-pnpm build                          # nest build
-pnpm start:dev                      # watch mode
-pnpm start:prod                     # node dist/main
+pnpm dev                            # api (:3000) + web (:3001), watch mode
+pnpm build                          # shared (tsc) → api (nest) → web (nuxt)
+pnpm typecheck                      # tsc --noEmit στο api, vue-tsc στο web
+pnpm start:dev                      # μόνο το api, watch mode
+pnpm start:prod                     # μόνο το api: node apps/api/dist/main
 
-pnpm test                           # 773 unit tests (jest, rootDir: src, *.spec.ts)
+pnpm test                           # 1313 unit tests του api (jest, apps/api/src/**/*.spec.ts)
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
-pnpm test -- path/to/x.spec.ts      # ένα αρχείο
+pnpm test -- path/to/x.spec.ts      # ένα αρχείο (μονοπάτι σχετικό με apps/api)
 pnpm test:cov                       # coverage
-pnpm test:e2e                       # 38 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
-pnpm test:scripts                   # 12 tests για τα helpers του scripts/ (node:test)
+pnpm test:e2e                       # 113 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:web                       # 277 tests του UI (vitest, apps/web/app/**/*.spec.ts)
+pnpm test:scripts                   # 62 tests για τα helpers του scripts/ (node:test)
 
-pnpm lint                           # eslint --fix
-pnpm format                         # prettier
+pnpm lint                           # eslint --fix (apps/api)
+pnpm format                         # prettier (apps/api)
 
 pnpm zoho:discover                  # IDs + snapshot στο .zoho-discovery/
 pnpm zoho:discover --exchange-code <code> --service MAIL|DESK
 pnpm zoho:discover --create-folders
+pnpm smoke                          # έλεγχος admin API σε ζωντανό instance
+
+pnpm infra:up                       # mongo + redis (docker compose)
+pnpm infra:ps                       # κατάσταση — πρέπει να λένε "healthy"
+pnpm infra:logs                     # τα τελευταία 50 log lines και των δύο
+pnpm infra:down                     # σταμάτημα
 ```
 
+Το `pnpm test` **δεν** καλύπτει το `apps/web`, και το `pnpm test:web` δεν
+καλύπτει το api. Πριν από ένα merge τρέχουν και τα δύο.
+
 ## Endpoints
+
+Όλα στο api (`:3000`). Το UI δεν τα καλεί απευθείας: περνά από το `/api/**` του
+Nuxt, που προσθέτει το bearer token (D22) — π.χ. `/api/admin/messages`.
+
+### Υγεία και μετρικές
 
 | Endpoint | Auth | Τι επιστρέφει |
 |---|---|---|
 | `GET /health` | — | **Liveness**: Mongo + Redis. 503 με `error.<component>` σε αποτυχία. |
-| `GET /health/ready` | — | **Readiness**: τα παραπάνω **και** ζωντανός BullMQ worker (`triage_worker`). |
+| `GET /health/ready` | — | **Readiness**: τα παραπάνω, ζωντανός BullMQ worker (`triage_worker`) **και** ρυθμισμένο σύστημα (`settings`). |
 | `GET /metrics` | bearer (αν `METRICS_REQUIRE_AUTH=true`) | Prometheus text format. |
-| `GET /admin/shadow-report?from=&to=` | bearer | Η αναφορά shadow mode (JSON). |
+
+### Read-model του UI (D23)
+
+| Endpoint | Auth | Τι επιστρέφει |
+|---|---|---|
+| `GET /admin/messages` | bearer | Λίστα μηνυμάτων. Φίλτρα: `status`, `decisionPath`, `q` (θέμα/αποστολέας), `from`, `to`, `page`, `pageSize`. Σελιδοποίηση server-side· άκυρη παράμετρος → `422` με το όνομά της. |
+| `GET /admin/messages/:zohoMessageId` | bearer | Η λεπτομέρεια ενός μηνύματος μαζί με το `classification_audit` του. `404` αν δεν υπάρχει. |
+| `GET /admin/stats?hours=N` | bearer | Aggregates ανά status και decision path για τις τελευταίες `N` ώρες. |
+| `GET /admin/shadow-report?from=&to=` | bearer | Η αναφορά shadow mode (JSON). Χωρίς παραμέτρους: τελευταίο 24ωρο. |
+
+### Ρυθμίσεις και discovery
+
+| Endpoint | Auth | Τι επιστρέφει |
+|---|---|---|
+| `GET /admin/settings` | bearer | Οι τρέχουσες λειτουργικές ρυθμίσεις και η κατάσταση readiness. |
+| `GET /admin/settings/schema` | bearer | Το schema από το οποίο **παράγεται** η φόρμα του UI. |
+| `GET /admin/settings/history?limit=N` | bearer | Το ιστορικό αλλαγών, με το τι άλλαξε σε κάθε εγγραφή. |
+| `PUT /admin/settings` | bearer | Αποθήκευση. `400` σε λάθος τύπο ή εύρος, `409` σε ταυτόχρονη αλλαγή (`expectedVersion`), και `422` όταν η τιμή δείχνει σε ανύπαρκτο φάκελο/org/department/μοντέλο (D19). |
+| `GET /admin/discovery/mail/accounts` | bearer | Ζωντανά από το Zoho: λογαριασμοί… |
+| `GET /admin/discovery/mail/folders` | bearer | …φάκελοι… |
+| `GET /admin/discovery/desk/organizations` | bearer | …organizations του Desk… |
+| `GET /admin/discovery/desk/departments?orgId=` | bearer | …τμήματα ενός org… |
+| `GET /admin/discovery/llm/models` | bearer | …και μοντέλα OpenRouter με το `supportsStructuredOutputs` τους. |
 
 ## Δομή του κώδικα
 
 Αναλυτικό δέντρο αρχείων και service interfaces: [`plan/ARCHITECTURE.md`](plan/ARCHITECTURE.md).
-Οι κλειδωμένες αποφάσεις (D1–D16) και το γιατί τους: [`plan/DECISIONS.md`](plan/DECISIONS.md).
+Οι κλειδωμένες αποφάσεις (D1–D23) και το γιατί τους: [`plan/DECISIONS.md`](plan/DECISIONS.md).
+Μία σελίδα σύνοψης όλων: [`plan/ADR.md`](plan/ADR.md).
 
-Οι τέσσερις αρχές που δεν παραβιάζονται πουθενά:
+Οι πέντε αρχές που δεν παραβιάζονται πουθενά (τα μονοπάτια είναι μέσα στο
+`apps/api/src/`):
 
 - `processing/` **ορχηστρώνει** — δεν ξέρει λεπτομέρειες Zoho.
 - `zoho/*` clients είναι **χαζοί HTTP wrappers** — καμία business logic.
 - `classification/` είναι **pure** — normalized input → decision, κανένα I/O.
 - Η πηγή αλήθειας είναι το **Mongo**, όχι ο φάκελος email.
+- Το `apps/web` δεν ξέρει καμία ρύθμιση με το όνομά της: η φόρμα παράγεται από
+  το `GET /admin/settings/schema`. Νέα ρύθμιση στο api εμφανίζεται στο UI μόνη
+  της.
+
+Το συμβόλαιο ανάμεσα στα δύο apps ζει στο `packages/shared` (D21) — statuses,
+decision paths, categories, DTOs. Αλλαγή εκεί σπάει **compile**, όχι runtime.
 
 Επιπλέον: κάθε log line φέρει `zohoMessageId` ως correlation id, και **ποτέ
 περιεχόμενο email στα logs** — μόνο IDs, decisions και μετρικές.

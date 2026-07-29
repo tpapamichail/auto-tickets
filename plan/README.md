@@ -15,6 +15,10 @@
 Ενημέρωσε το `Status:` στην κορυφή κάθε task file: `todo` → `in-progress` →
 `done`. Ο πίνακας παρακάτω είναι ο κατάλογος· τα αρχεία είναι η αλήθεια.
 
+**Όλα τα T01–T48 είναι `done`** (Φάση 10 κλειστή, 2026-07-29). Το σύστημα είναι
+ολοκληρωμένο άκρη σε άκρη: pipeline, admin API και UI χειριστή. Επόμενη δουλειά
+= νέα απόφαση στο `DECISIONS.md` και νέα task files.
+
 ## Γράφημα εξαρτήσεων
 
 ```mermaid
@@ -214,11 +218,12 @@ test commands (`--filter`).
 | Blocker | Επηρεάζει | Κατάσταση |
 |---|---|---|
 | Λίστα κατηγοριών για το `category` enum | T19 | **Λύθηκε** 2026-07-27 (D4) |
-| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_TICKETED_FOLDER_ID`, `ZOHO_MAIL_SKIPPED_FOLDER_ID` | smoke test | Θέλει scope `ZohoMail.folders.CREATE` και `--create-folders` (D15, D16) |
+| `ZOHO_MAIL_REVIEW_FOLDER_ID`, `ZOHO_MAIL_TICKETED_FOLDER_ID`, `ZOHO_MAIL_SKIPPED_FOLDER_ID` | smoke test | **Λύθηκε** 2026-07-29: οι τρεις φάκελοι δημιουργήθηκαν με `--create-folders` και τα IDs επαληθεύονται από το readiness (`settings: up`) |
 | `OPENROUTER_MODEL` slug | T18 boot check | **Λύθηκε** 2026-07-28: `google/gemma-4-26b-a4b-it:free` (το αρχικό δεν είχε `structured_outputs`) |
 
-Μόνο το πρώτο μπλοκάρει συγγραφή κώδικα (T19). Τα υπόλοιπα αφορούν το
-χειροκίνητο smoke test.
+Κανένα ανοιχτό blocker. Ό,τι απομένει πριν το production είναι λειτουργικό, όχι
+τεχνικό: η μετάβαση από το demo Desk org στο production (D14) — δες
+«Τι λείπει πριν το πρώτο πραγματικό τρέξιμο» στο `README.md` της ρίζας.
 
 ## Discovery script
 
@@ -233,9 +238,11 @@ pnpm zoho:discover --create-folders         # φτιάχνει Review/Ticketed/S
 pnpm zoho:discover --folder support         # ψάχνει στους 227 φακέλους
 pnpm zoho:discover --org 660405058          # συγκεκριμένο Desk org
 pnpm zoho:discover --all-orgs               # σάρωση όλων των orgs
-pnpm zoho:discover --env-file .env.production
+pnpm zoho:discover --env-file apps/api/.env.production
 node scripts/zoho-discover.mjs --diff demo.json production.json
 ```
+
+Το script τρέχει από τη ρίζα και διαβάζει `apps/api/.env` (D21).
 
 Το Desk περιορίζεται μόνο του στο `ZOHO_DESK_ORG_ID` του env — το token
 καλύπτει συνήθως ένα org, οπότε η σάρωση όλων παράγει `OAUTH_ORG_MISMATCH`
@@ -248,7 +255,9 @@ node scripts/zoho-discover.mjs --diff demo.json production.json
 
 1. Διάβασε `plan/DECISIONS.md` και `plan/ARCHITECTURE.md` πριν γράψεις κώδικα.
 2. Μην αγγίξεις αρχεία εκτός της λίστας `files` του task σου.
-3. Το task τελειώνει με **πράσινα tests**, όχι με «γράφτηκε ο κώδικας».
+3. Το task τελειώνει με **πράσινα tests**, όχι με «γράφτηκε ο κώδικας». Ποια
+   tests: `pnpm test` για το `apps/api`, `pnpm test:web` για το `apps/web`, και
+   τα δύο όταν το task αγγίζει και τα δύο ή το `packages/shared`.
 4. Μην υλοποιήσεις τίποτα από τα non-goals (ενότητα 9 του meta-prompt):
    multi-tenancy, απαντήσεις σε πελάτες, attachments, Docker/K8s, CI,
    επιπλέον caching.

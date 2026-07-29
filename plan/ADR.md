@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D20), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D23), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -40,25 +40,35 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-sales', mode='get')
 Θεμελιώδης κανόνας του domain: τίποτα δεν πάει στα σκουπίδια σιωπηλά. Κάθε
 αμφιβολία, σφάλμα ή timeout καταλήγει σε NEEDS_REVIEW, ποτέ σε σιωπηλή απόρριψη.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D20, κλειδωμένες αποφάσεις),
+Ο χειριστής βλέπει το σύστημα μέσα από ένα τοπικό UI (Nuxt SPA): ρυθμίζει το
+pipeline, βλέπει τι αποφασίστηκε, και εξηγεί γιατί ένα email κατέληξε εκεί που
+κατέληξε — χωρίς πρόσβαση στο filesystem και χωρίς restart.
+
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D23, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
 
+- Δομή: pnpm monorepo (D21) — apps/api, apps/web, packages/shared. Εντολές από
+  τη ρίζα με delegation --filter. Το .env ζει στο apps/api, όχι στη ρίζα.
 - Runtime: Node 22.17.1, pnpm 10.16.0, TypeScript 5.7 με strict: true (D11)
-- Framework: NestJS 11 (common, core, config, mongoose, schedule, terminus)
+- Framework (api): NestJS 11 (common, core, config, mongoose, schedule, terminus)
+- Framework (web): Nuxt 4 με ssr: false, Nuxt UI v4, Pinia (D22)
 - Persistence: MongoDB μέσω Mongoose 9 — πηγή αλήθειας, όχι ο φάκελος email
 - Queue: BullMQ 5 πάνω σε Redis (ioredis)· τοπικά στο localhost:6380 (D12)
 - LLM: OpenRouter μέσω του openai SDK με custom baseURL (D10)
 - Validation: zod 4 — env schema, settings schema, LLM output schema
 - Observability: nestjs-pino / pino, prom-client (/metrics), terminus
-- Tests: jest + ts-jest (unit, src/**/*.spec.ts), supertest (e2e,
-  test/**/*.e2e-spec.ts), nock για HTTP mocking, mongodb-memory-server,
-  node --test για τα helpers του scripts/
+- Tests api: jest + ts-jest (unit, apps/api/src/**/*.spec.ts), supertest (e2e,
+  apps/api/test/**/*.e2e-spec.ts), nock για HTTP mocking, mongodb-memory-server
+- Tests web: vitest + @vue/test-utils σε happy-dom, με stubbed $fetch — καμία
+  κλήση προς το api. Ξεχωριστή εντολή: pnpm test:web
+- Tests scripts: node --test για τα helpers του scripts/
 
 ## ARCHITECTURE
 
-Modular NestJS monolith, ~154 αρχεία TS. Layers όπως προκύπτουν από το γράφημα:
+Δύο apps και ένα shared package (D21). Το apps/api είναι modular NestJS
+monolith, 99 αρχεία TS χωρίς τα specs. Layers όπως προκύπτουν από το γράφημα:
 
 - entry: ingestion/ (poller, watermark store, claim reaper), processing/
   (BullMQ worker + pipeline)
@@ -73,7 +83,7 @@ Modular NestJS monolith, ~154 αρχεία TS. Layers όπως προκύπτο�
 - zoho/* clients είναι χαζοί HTTP wrappers — καμία business logic.
 - classification/ είναι pure — normalized input σε decision, κανένα I/O προς Zoho.
 
-Pipeline (7 stages, src/processing/stages/):
+Pipeline (7 stages, apps/api/src/processing/stages/):
 fetchContent, normalize, redact, ruleEngine, [llmClassifier], decide, act, finalize
 
 - act.stage.ts είναι το μοναδικό σημείο ελέγχου του shadowMode. Κανένα
@@ -94,13 +104,36 @@ CLAIM_REAPER_STALE_MINUTES (D9).
 QUEUE_CONCURRENCY) μένουν στο .env και διαβάζονται μόνο από τον AppConfigService.
 Κριτήριο διαχωρισμού: αν η τιμή χρειάζεται για να σηκωθεί η εφαρμογή, όχι αν
 είναι ευαίσθητη. Το settings.schema.ts είναι η μοναδική πηγή αλήθειας: από αυτό
-παράγονται validation, defaults, mapping προς ονόματα env, και metadata φόρμας.
+παράγονται validation, defaults, mapping προς ονόματα env, metadata φόρμας — και,
+μέσω του GET /admin/settings/schema, ολόκληρη η φόρμα του UI.
 
 Zoho auth (D2): ένας Self Client, δύο ανεξάρτητα refresh tokens (MAIL, DESK), το
 καθένα από δικό του Generate Code. Ο ZohoAuthService κρατά ανά service cache,
 mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tokens μένουν σε env (δεν
 λήγουν, δεν κάνουν rotation)· στη Mongo πάνε μόνο τα access tokens,
-κρυπτογραφημένα με AES-256-GCM (common/crypto/token-cipher.ts).
+κρυπτογραφημένα με AES-256-GCM (apps/api/src/common/crypto/token-cipher.ts).
+
+UI (apps/web, D22): Nuxt 4 SPA στη θύρα 3001, τέσσερις περιοχές — dashboard (/),
+triage (λίστα /triage και λεπτομέρεια /triage/:id), ρυθμίσεις (/settings) και
+ιστορικό ρυθμίσεων (/history).
+Κατάσταση σε Pinia stores με polling· καμία δική του βάση, κανένα δικό του
+authentication. Ο browser μιλά μόνο στο /api/** του ίδιου origin: ένας catch-all
+Nitro route (server/api/[...path].ts) προωθεί το αίτημα στο api και εγχέει το
+Authorization: Bearer από server-side runtimeConfig. Το ADMIN_BEARER_TOKEN δεν
+φτάνει ποτέ στον browser και ο BearerGuard του api μένει ως έχει.
+
+Read-model του UI (D23): GET /admin/messages (φίλτρα status, decisionPath, q,
+from, to, σελιδοποίηση server-side), GET /admin/messages/:zohoMessageId (με το
+classification_audit του μηνύματος) και GET /admin/stats?hours=N, πάνω στα
+processed_messages και classification_audit. Καμία κλήση προς Zoho ανά προβολή —
+μόνο τα discovery endpoints, on-demand μέσα από τη φόρμα ρυθμίσεων. Η v1 είναι
+read-only: καμία ενέργεια πάνω σε μήνυμα.
+
+packages/shared: οι τύποι του wire contract και τα enums (statuses, decision
+paths, categories, DepartmentMapping, DTOs των admin endpoints), workspace
+dependency και των δύο apps. Αλλαγή συμβολαίου σπάει compile, όχι runtime. Το
+apps/web κάνει alias στην πηγή (packages/shared/src) επειδή το dist είναι
+CommonJS για χάρη του Nest.
 
 ## PATTERNS
 
@@ -117,7 +150,7 @@ mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tok
 - Thread key από RFC 5322 headers, όχι από το Zoho (D5) — κανένα endpoint του Mail
   δεν επιστρέφει threadId. Το κλειδί παράγεται στο fetch-content stage: το πρώτο
   References, μετά In-Reply-To, μετά Message-ID, μετά το messageId ως fallback
-  (src/processing/thread-key.ts).
+  (apps/api/src/processing/thread-key.ts).
 - Ένα immutable settings snapshot ανά job (D17) — η TriagePipeline παίρνει ένα
   snapshot στην αρχή και το περνά στο PipelineContext. Τα stages ποτέ δεν διαβάζουν
   από τον SettingsService απευθείας, αλλιώς ένα μήνυμα θα μπορούσε να περάσει το
@@ -145,6 +178,10 @@ mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tok
 - Ποτέ settingsSchema.partial() (D19) — το .partial() του zod v4 εφαρμόζει τα
   .default() και στα απόντα κλειδιά, σβήνοντας σιωπηλά ό,τι έδινε το .env. Η
   επικύρωση γίνεται ανά κλειδί, μόνο για όσα στάλθηκαν.
+- Η φόρμα ρυθμίσεων παράγεται από το schema, δεν γράφεται στο χέρι — ολόκληρη
+  χτίζεται από το GET /admin/settings/schema. Καμία ρύθμιση δεν αναφέρεται με το
+  όνομά της στο apps/web· ό,τι μπαίνει στο SETTINGS_DEFINITION του api
+  εμφανίζεται στο UI μόνο του.
 - Ποτέ περιεχόμενο email στα logs — μόνο IDs, decisions, μετρικές. Κάθε log line
   φέρει zohoMessageId ως correlation id. Το redactor.ts καθαρίζει passwords, IBAN,
   κάρτες, ΑΦΜ πριν φύγει οτιδήποτε προς το LLM.
@@ -188,6 +225,18 @@ mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tok
   headers. Το fallback στο messageId κρατά κάθε μήνυμα χωρίς headers σε δικό του
   νήμα — το χειρότερο είναι νέο ticket αντί για append, ποτέ συγχώνευση άσχετων
   συζητήσεων.
+- Το web δεν έχει authentication (D22). Αν εκτεθεί εκτός localhost, όλα είναι
+  ανοιχτά σε όποιον βλέπει τη θύρα — μαζί με το admin API πίσω από τον proxy.
+  Ρητός περιορισμός: dev server και τεκμηρίωση δένουν σε localhost.
+- Το UI είναι read-only (D23). Ο χειριστής βλέπει την απόφαση αλλά δεν μπορεί να
+  την αλλάξει από εκεί: replay, approve και re-classify θέλουν δικές τους
+  αποφάσεις για idempotency και συνέπεια με τους φακέλους (D16).
+- Το UI δεν δείχνει το σώμα του email (D23). Δεν αποθηκεύεται πουθενά· το
+  κοντινότερο είναι το redactedInput του audit. Για το πλήρες κείμενο ο
+  χειριστής ανοίγει το Zoho Mail με το zohoMessageId που του δίνει το UI.
+- Το monorepo κόστισε μία μετακίνηση που άγγιξε κάθε path (D21) — tsconfig,
+  jest, nest-cli, docs, εντολές. Έγινε με git mv σε αποκλειστικό task, χωρίς
+  καμία αλλαγή συμπεριφοράς.
 - Χτίζουμε στο demo Desk org (D14). Το production org 660405058 (Pointer)
   επιστρέφει 403 με το τρέχον token· η υλοποίηση γίνεται στο 919565358. Η μετάβαση
   θέλει νέο refresh token και diff των δύο discovery snapshots.
