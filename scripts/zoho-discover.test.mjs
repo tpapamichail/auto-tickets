@@ -10,7 +10,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  resolveOrgTargets, describeAuthError, toLabelList, describeLabelsScopeError,
+  resolveOrgTargets, describeAuthError, toLabelList, describeLabelsScopeError, resolveEnvFile,
 } from './zoho-discover.mjs';
 
 const ORGS = [
@@ -110,6 +110,30 @@ describe('toLabelList (D24, σχήμα χωρίς ζωντανό snapshot)', () 
     assert.deepEqual(toLabelList({ data: [] }), []);
     assert.deepEqual(toLabelList({}), []);
     assert.deepEqual(toLabelList(null), []);
+  });
+});
+
+describe('resolveEnvFile (T55 — ρητό --env-file υπερισχύει πάντα του default)', () => {
+  const DEFAULT = '/repo/apps/api/.env';
+
+  test('χωρίς --env-file χρησιμοποιεί το default', () => {
+    const { envFile } = resolveEnvFile([], DEFAULT);
+    assert.equal(envFile, DEFAULT);
+  });
+
+  test('ρητό --env-file υπερισχύει του default', () => {
+    const { envFile } = resolveEnvFile(['--env-file', '.env.production'], DEFAULT);
+    assert.equal(envFile, '.env.production');
+  });
+
+  test('label μένει "default" με το (απόλυτο) default path — καμία σιωπηλή παλινδρόμηση', () => {
+    const { label } = resolveEnvFile([], DEFAULT);
+    assert.equal(label, 'default');
+  });
+
+  test('label βγαίνει από το filename του ρητού --env-file', () => {
+    const { label } = resolveEnvFile(['--env-file', '.env.production'], DEFAULT);
+    assert.equal(label, 'production');
   });
 });
 

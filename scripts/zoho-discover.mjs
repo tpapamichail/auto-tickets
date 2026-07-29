@@ -2,10 +2,13 @@
 /**
  * Zoho discovery — μαζεύει όλα τα IDs που χρειάζεται το .env.
  *
- *   node scripts/zoho-discover.mjs                    # discovery + snapshot
- *   node scripts/zoho-discover.mjs --env-file .env.production
+ *   node scripts/zoho-discover.mjs                    # discovery + snapshot, apps/api/.env
+ *   node scripts/zoho-discover.mjs --env-file .env.production   # άλλο env file
  *   node scripts/zoho-discover.mjs --all-orgs         # σάρωση όλων των Desk orgs
  *   node scripts/zoho-discover.mjs --diff a.json b.json
+ *
+ * Default env file: apps/api/.env, με άγκυρα τη θέση του script (D21, T55) —
+ * όχι το cwd. Δουλεύει από όποιον κατάλογο κι αν τρέξει, χωρίς --env-file.
  *
  * Το Desk περιορίζεται από μόνο του στο ZOHO_DESK_ORG_ID του env — δες
  * resolveOrgTargets(). Χωρίς αυτό (ή με --all-orgs) σαρώνει όλα τα orgs,
@@ -21,7 +24,7 @@ import { basename } from 'node:path';
 
 import {
   C, say, head, ok, warn, fail,
-  loadEnv, need, getAccessToken, post, get, tryGet, describeAuthError,
+  loadEnv, need, getAccessToken, post, get, tryGet, describeAuthError, defaultEnvPath,
 } from './zoho-common.mjs';
 
 const OUT_DIR = '.zoho-discovery';
@@ -205,6 +208,28 @@ async function discoverMail(env) {
   }
 
   return { account, accounts: list, folders, labels };
+}
+
+/**
+ * Ποιο env file θα χρησιμοποιηθεί, και το label του για το snapshot (T55).
+ *
+ * Ρητό `--env-file` υπερισχύει πάντα του default — σχετικό path παραμένει
+ * ως προς το cwd (το `loadEnv` το επιλύει), ο χρήστης που γράφει
+ * `--env-file .env.production` εννοεί «εδώ που στέκομαι».
+ *
+ * Το label βγαίνει από το filename, όχι το πλήρες path (π.χ. `apps/api/.env`
+ * δίνει το ίδιο label με `.env`) — αλλιώς το snapshot filename κουβαλάει
+ * slashes και σκάει το writeFileSync (T40: το .env μετακόμισε σε apps/api/).
+ *
+ * @param {string[]} args `process.argv.slice(2)`
+ * @param {string} defaultEnvFile απόλυτο path — βλ. `defaultEnvPath()`
+ * @returns {{ envFile: string, label: string }}
+ */
+export function resolveEnvFile(args, defaultEnvFile) {
+  const fileIdx = args.indexOf('--env-file');
+  const envFile = fileIdx !== -1 ? args[fileIdx + 1] : defaultEnvFile;
+  const label = basename(envFile).replace(/^\.env\.?/, '') || 'default';
+  return { envFile, label };
 }
 
 /**
@@ -490,12 +515,7 @@ async function main() {
     return;
   }
 
-  const fileIdx = args.indexOf('--env-file');
-  const envFile = fileIdx !== -1 ? args[fileIdx + 1] : '.env';
-  // Το label βγαίνει από το filename, όχι το πλήρες path (π.χ. `apps/api/.env`
-  // δίνει το ίδιο label με `.env`) — αλλιώς το snapshot filename κουβαλάει
-  // slashes και σκάει το writeFileSync (T40: το .env μετακόμισε σε apps/api/).
-  const label = basename(envFile).replace(/^\.env\.?/, '') || 'default';
+  const { envFile, label } = resolveEnvFile(args, defaultEnvPath(import.meta.url));
 
   const folderIdx = args.indexOf('--folder');
   if (folderIdx !== -1) folderFilter = args[folderIdx + 1] ?? null;

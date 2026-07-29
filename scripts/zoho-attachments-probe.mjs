@@ -39,7 +39,7 @@ import { pathToFileURL } from 'node:url';
 
 import {
   C, say, head, ok, warn, fail,
-  loadEnv, need, getAccessToken, get, tryGet, describeAuthError,
+  defaultEnvPath, loadEnv, need, getAccessToken, get, tryGet, describeAuthError,
   writeJsonSnapshot,
 } from './zoho-common.mjs';
 
@@ -437,9 +437,15 @@ async function probeDeskUpload(env, ticketId) {
 
 // ── main ────────────────────────────────────────────────────────────
 
-function parseArgs(argv) {
+/**
+ * Άγκυρα η θέση του script, όχι το cwd (T55/D21): το `.env` ζει στο
+ * `apps/api/`, ενώ το cwd είναι ό,τι έτυχε. Ρητό `--env-file` υπερισχύει και
+ * παραμένει σχετικό ως προς το cwd — όποιος το γράφει εννοεί «εδώ που στέκομαι».
+ */
+export function parseArgs(argv) {
   const fileIdx = argv.indexOf('--env-file');
-  const envFile = fileIdx !== -1 ? argv[fileIdx + 1] : '.env';
+  const envFile =
+    fileIdx !== -1 ? argv[fileIdx + 1] : defaultEnvPath(import.meta.url);
 
   const msgIdx = argv.indexOf('--message-id');
   const messageId = msgIdx !== -1 ? argv[msgIdx + 1] : null;

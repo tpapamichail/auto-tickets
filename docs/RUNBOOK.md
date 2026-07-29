@@ -1112,14 +1112,11 @@ pnpm smoke -- --json             # μηχανικά αναγνώσιμη έξο�
 ```
 
 Το bearer token διαβάζεται από `ADMIN_BEARER_TOKEN` (μεταβλητή περιβάλλοντος,
-ή `.env` — **στη ρίζα**, γιατί το `scripts/smoke-admin-api.mjs` διαβάζει από
-`process.cwd()` και το `pnpm smoke` τρέχει από τη ρίζα, όχι από το
-`apps/api/.env` όπου ζει στην πράξη το token, D21). Γνωστό κενό τεκμηρίωσης
-που άφησε το T36 πριν το monorepo — μέχρι να διορθωθεί το script, το
-απλούστερο είναι να εξάγεις τη μεταβλητή πριν τρέξεις:
+αλλιώς από `apps/api/.env`, D21). Το script βρίσκει μόνο του το `.env` με
+άγκυρα τη δική του θέση μέσα στο repo — όχι το cwd (T55) — οπότε δουλεύει
+σκέτο, χωρίς export, από όποιον κατάλογο κι αν τρέξεις:
 
 ```bash
-export ADMIN_BEARER_TOKEN="$(grep '^ADMIN_BEARER_TOKEN=' apps/api/.env | cut -d= -f2-)"
 pnpm smoke
 ```
 

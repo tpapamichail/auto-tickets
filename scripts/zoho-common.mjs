@@ -11,7 +11,8 @@
  */
 
 import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // ── output helpers ───────────────────────────────────────────
 export const C = process.stdout.isTTY
@@ -25,10 +26,22 @@ export const warn = (s) => say(`${C.y}!${C.r} ${s}`);
 export const fail = (s) => say(`${C.red}✗${C.r} ${s}`);
 
 // ── env ──────────────────────────────────────────────────────
+/**
+ * Το `.env` του api, με άγκυρα τη θέση του script (D21) — ποτέ το cwd.
+ * Η σχέση `scripts/` → `apps/api/.env` είναι σταθερή μέσα στο repo· το cwd
+ * είναι ό,τι έτυχε (T55).
+ *
+ * @param {string} scriptUrl `import.meta.url` του script που καλεί
+ * @returns {string} απόλυτο path
+ */
+export function defaultEnvPath(scriptUrl) {
+  return resolve(dirname(fileURLToPath(scriptUrl)), '..', 'apps', 'api', '.env');
+}
+
 export function loadEnv(file) {
   const path = resolve(process.cwd(), file);
   if (!existsSync(path)) {
-    fail(`Δεν βρέθηκε το ${file}. Αντίγραψε το .env.example και συμπλήρωσέ το.`);
+    fail(`Δεν βρέθηκε το .env στο ${path}. Αντίγραψε το apps/api/.env.example και συμπλήρωσέ το.`);
     process.exit(1);
   }
   const env = {};

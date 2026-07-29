@@ -28,8 +28,9 @@
  */
 
 import { readFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { defaultEnvPath } from './zoho-common.mjs';
 
 const DEFAULT_URL = 'http://localhost:3000';
 
@@ -83,7 +84,8 @@ export function parseEnvFile(text) {
 }
 
 /**
- * Το bearer token: πρώτα `process.env`, μετά το `.env` του cwd.
+ * Το bearer token: πρώτα `process.env`, μετά το `apps/api/.env` (D21, T55 —
+ * άγκυρα η θέση του script, όχι το cwd· βλ. `defaultEnvPath()`).
  * Προτεραιότητα στο process env — επιτρέπει override χωρίς να αγγίξεις αρχείο.
  *
  * @param {{ processEnv: Record<string, string | undefined>, envFileVars: Record<string, string> }} args
@@ -548,12 +550,12 @@ async function runWriteCycle({ url, token, reporter, current, json }) {
 async function main() {
   const { url, write, json } = parseArgs(process.argv.slice(2));
 
-  const envPath = resolve(process.cwd(), '.env');
+  const envPath = defaultEnvPath(import.meta.url);
   const envFileVars = existsSync(envPath) ? parseEnvFile(readFileSync(envPath, 'utf8')) : {};
   const token = resolveToken({ processEnv: process.env, envFileVars });
 
   if (!token) {
-    fail('Λείπει το ADMIN_BEARER_TOKEN (μεταβλητή περιβάλλοντος ή .env). Δεν μπορώ να τρέξω.');
+    fail(`Λείπει το ADMIN_BEARER_TOKEN (μεταβλητή περιβάλλοντος ή ${envPath}). Δεν μπορώ να τρέξω.`);
     process.exit(2);
   }
 

@@ -13,6 +13,7 @@ import {
   summarizeAttachments,
   pickMostRecentWithAttachment,
   buildMetadataEndpointCandidates,
+  parseArgs,
 } from './zoho-attachments-probe.mjs';
 
 const CRLF = '\r\n';
@@ -259,5 +260,28 @@ describe('buildMetadataEndpointCandidates', () => {
     }
     // Τουλάχιστον μία παραλλαγή δοκιμάζει το ακριβές attachmentinfo endpoint.
     assert.ok(candidates.some((c) => c.url.includes('attachmentinfo')));
+  });
+});
+
+describe('parseArgs — το .env του api, όχι της ρίζας (T55/D21)', () => {
+  test('χωρίς --env-file πέφτει στο apps/api/.env, ανεξάρτητα από το cwd', () => {
+    const { envFile } = parseArgs([]);
+    assert.ok(
+      envFile.endsWith('/apps/api/.env'),
+      `περίμενα path προς apps/api/.env, πήρα: ${envFile}`,
+    );
+    assert.ok(envFile.startsWith('/'), 'περίμενα απόλυτο path');
+  });
+
+  test('ρητό --env-file υπερισχύει του default', () => {
+    const { envFile } = parseArgs(['--env-file', '.env.production']);
+    assert.equal(envFile, '.env.production');
+  });
+
+  test('τα υπόλοιπα ορίσματα δεν επηρεάζονται', () => {
+    const args = parseArgs(['--message-id', '42', '--folder', 'Inbox']);
+    assert.equal(args.messageId, '42');
+    assert.equal(args.folder, 'Inbox');
+    assert.equal(args.uploadTo, null);
   });
 });
