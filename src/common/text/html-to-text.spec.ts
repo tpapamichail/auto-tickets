@@ -51,4 +51,73 @@ describe('htmlToText', () => {
       'Το ΑΦΜ μου είναι π.χ. 123456789. Ευχαριστώ πολύ!',
     );
   });
+
+  describe('<img>', () => {
+    it('αφήνει ίχνος με το alt όταν υπάρχει χρήσιμο alt', () => {
+      expect(htmlToText('<img src="cid:123" alt="screenshot σφάλματος">')).toBe(
+        '[εικόνα: screenshot σφάλματος]',
+      );
+    });
+
+    it('αφήνει σκέτο [εικόνα] όταν δεν υπάρχει alt', () => {
+      expect(htmlToText('<img src="cid:123">')).toBe('[εικόνα]');
+    });
+
+    it('αφήνει σκέτο [εικόνα] όταν το alt είναι κενό ή μόνο κενά', () => {
+      expect(htmlToText('<img src="x" alt="">')).toBe('[εικόνα]');
+      expect(htmlToText('<img src="x" alt="   ">')).toBe('[εικόνα]');
+    });
+
+    it('αφήνει σκέτο [εικόνα] όταν το alt είναι γενόσημο filename', () => {
+      expect(htmlToText('<img src="x" alt="image001.png">')).toBe('[εικόνα]');
+      expect(htmlToText('<img src="x" alt="image.png">')).toBe('[εικόνα]');
+    });
+
+    it('δουλεύει και για self-closing και για μη self-closing μορφή', () => {
+      expect(htmlToText('<img src="x" alt="foo" />')).toBe('[εικόνα: foo]');
+      expect(htmlToText('<img src="x" alt="foo">')).toBe('[εικόνα: foo]');
+    });
+
+    it('χειρίζεται πολλαπλά <img> στο ίδιο κείμενο', () => {
+      expect(htmlToText('<img alt="πρώτη">κείμενο<img alt="δεύτερη">')).toBe(
+        '[εικόνα: πρώτη]κείμενο[εικόνα: δεύτερη]',
+      );
+    });
+
+    it('δεν χαλάει τις αλλαγές γραμμής γύρω από ένα <img> μέσα σε παράγραφο', () => {
+      expect(htmlToText('<p>δείτε <img src="x" alt="οθόνη"> εδώ</p>')).toBe(
+        'δείτε [εικόνα: οθόνη] εδώ',
+      );
+    });
+
+    it('κάνει decode τα HTML entities μέσα στο alt', () => {
+      expect(htmlToText('<img src="x" alt="Tom &amp; Jerry">')).toBe(
+        '[εικόνα: Tom & Jerry]',
+      );
+    });
+
+    it('κόβει υπερβολικά μεγάλο alt σε λογικό μήκος', () => {
+      const longAlt = 'a'.repeat(200);
+      const result = htmlToText(`<img src="x" alt="${longAlt}">`);
+      expect(result.startsWith('[εικόνα: ')).toBe(true);
+      expect(result.endsWith(']')).toBe(true);
+      expect(result.length).toBeLessThan(120);
+    });
+
+    it('αφαιρεί newlines και control chars μέσα στο alt', () => {
+      expect(htmlToText('<img src="x" alt="γραμμή1\nγραμμή2\tμετά">')).toBe(
+        '[εικόνα: γραμμή1 γραμμή2 μετά]',
+      );
+    });
+
+    it('δεν αφήνει το alt να σπάσει τη μορφή του placeholder με ]', () => {
+      const result = htmlToText(
+        '<img src="x" alt="κακόβουλο] [εικόνα: fake]">',
+      );
+      // Το ] έχει αφαιρεθεί από το alt, άρα υπάρχει ακριβώς ένα ζευγάρι [εικόνα: ... ].
+      expect(result.match(/\[εικόνα/g)?.length).toBe(1);
+      expect(result.endsWith(']')).toBe(true);
+      expect(result).not.toContain(']]');
+    });
+  });
 });

@@ -13,12 +13,20 @@ import {
   UpsertThreadTicketMapInput,
 } from '../../persistence/repositories/thread-ticket-map.repository';
 import {
+  AttachmentUpload,
+  DeskAttachment,
+} from '../../zoho/desk/dto/attachment.dto';
+import {
   CreateContactInput,
   DeskContact,
 } from '../../zoho/desk/dto/contact.dto';
 import { CreateTicketInput, DeskTicket } from '../../zoho/desk/dto/ticket.dto';
 import { ZohoDeskClient } from '../../zoho/desk/zoho-desk.client';
 import { ZohoMailClient } from '../../zoho/mail/zoho-mail.client';
+import {
+  ATTACHMENT_MAX_FILE_BYTES,
+  ATTACHMENT_MAX_COUNT,
+} from '../attachment-policy';
 import {
   Decision,
   MailMessageSummary,
@@ -102,6 +110,55 @@ const TICKET: DeskTicket = {
   contactId: CONTACT.id,
 };
 
+const UPLOADED: DeskAttachment = {
+  id: 'att-1',
+  name: 'αρχείο',
+  isPublic: false,
+};
+
+/** Ένα MIME part όπως θα ερχόταν στο raw RFC822 του `getOriginalMessage`. */
+interface FileFixture {
+  readonly filename: string;
+  readonly contentType: string;
+  readonly disposition?: 'inline' | 'attachment';
+  readonly bytes?: Uint8Array;
+}
+
+const MIME_BOUNDARY = 'act-stage-boundary';
+
+/**
+ * Χτίζει raw RFC822 μήνυμα με σώμα κειμένου και τα δοσμένα αρχεία — η ίδια
+ * μορφή που κατεβάζει το `getOriginalMessage`. Τα tests μιλούν για αρχεία,
+ * όχι για MIME.
+ */
+function rfc822With(files: readonly FileFixture[]): string {
+  const sections = [
+    ['Content-Type: text/plain; charset=utf-8', '', 'κείμενο του πελάτη'].join(
+      '\r\n',
+    ),
+    ...files.map((file) =>
+      [
+        `Content-Type: ${file.contentType}`,
+        `Content-Disposition: ${file.disposition ?? 'attachment'}; filename="${file.filename}"`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        Buffer.from(file.bytes ?? Buffer.from('περιεχόμενο')).toString(
+          'base64',
+        ),
+      ].join('\r\n'),
+    ),
+  ];
+
+  return [
+    'From: pelatis@example.com',
+    `Content-Type: multipart/mixed; boundary="${MIME_BOUNDARY}"`,
+    '',
+    ...sections.map((section) => `--${MIME_BOUNDARY}\r\n${section}`),
+    `--${MIME_BOUNDARY}--`,
+    '',
+  ].join('\r\n');
+}
+
 type SettingsOverrides = Record<string, unknown>;
 
 /**
@@ -129,6 +186,10 @@ interface DeskMocks {
   createTicket: jest.Mock<Promise<DeskTicket>, [CreateTicketInput]>;
   associateTags: jest.Mock<Promise<void>, [string, readonly string[]]>;
   addComment: jest.Mock<Promise<void>, [string, string]>;
+  uploadAttachment: jest.Mock<
+    Promise<DeskAttachment>,
+    [string, AttachmentUpload]
+  >;
 }
 
 interface Harness {
@@ -151,6 +212,7 @@ interface Harness {
   mail: {
     moveToFolder: jest.Mock<Promise<void>, [string, string]>;
     markAsRead: jest.Mock<Promise<void>, [string]>;
+    getOriginalMessage: jest.Mock<Promise<string>, [string]>;
   };
   threadTicketMap: {
     upsert: jest.Mock<Promise<void>, [UpsertThreadTicketMapInput]>;
@@ -178,12 +240,22 @@ async function createHarness(
     addComment: jest.fn<Promise<void>, [string, string]>(() =>
       Promise.resolve(),
     ),
+    uploadAttachment: jest.fn<
+      Promise<DeskAttachment>,
+      [string, AttachmentUpload]
+    >(() => Promise.resolve(UPLOADED)),
   };
   const mail = {
     moveToFolder: jest.fn<Promise<void>, [string, string]>(() =>
       Promise.resolve(),
     ),
     markAsRead: jest.fn<Promise<void>, [string]>(() => Promise.resolve()),
+    // Το προεπιλεγμένο μήνυμα δεν έχει κανένα part με συνημμένο: τα tests που
+    // δεν μιλούν για αρχεία δεν πρέπει να αλλάζουν συμπεριφορά επειδή
+    // προστέθηκε η δεύτερη κλήση.
+    getOriginalMessage: jest.fn<Promise<string>, [string]>(() =>
+      Promise.resolve(''),
+    ),
   };
   const threadTicketMap = {
     upsert: jest.fn<Promise<void>, [UpsertThreadTicketMapInput]>(() =>
@@ -218,8 +290,10 @@ async function createHarness(
       desk.createTicket,
       desk.associateTags,
       desk.addComment,
+      desk.uploadAttachment,
       mail.moveToFolder,
       mail.markAsRead,
+      mail.getOriginalMessage,
       threadTicketMap.upsert,
     ],
   };
@@ -948,5 +1022,340 @@ describe('ActStage — moveForDecision, mark as read μετά τη μετακί�
       folderId: REVIEW_FOLDER_ID,
       warning: 'MARK_READ_FAILED',
     });
+  });
+});
+
+/**
+ * Τα συνημμένα κατεβαίνουν με **δεύτερη** κλήση `getOriginalMessage`, μέσα στο
+ * act stage και μόνο στα μονοπάτια που καταλήγουν σε ticket. Ό,τι δεν ανέβει
+ * γράφεται στο ίδιο το ticket: ο κανόνας «ποτέ σιωπηλή απόρριψη» δεν κάνει
+ * εξαίρεση για αρχεία.
+ */
+describe('ActStage — συνημμένα, τι ανεβαίνει', () => {
+  const LOGO: FileFixture = {
+    filename: 'logo.png',
+    contentType: 'image/png',
+    disposition: 'inline',
+    bytes: Buffer.from([1, 2, 3, 4]),
+  };
+  const INVOICE: FileFixture = {
+    filename: 'τιμολόγιο.pdf',
+    contentType: 'application/pdf',
+    bytes: Buffer.from([9, 9, 9]),
+  };
+
+  it('ανεβάζει και την inline εικόνα και το κανονικό συνημμένο στο νέο ticket', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([LOGO, INVOICE]),
+    );
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(harness.mail.getOriginalMessage).toHaveBeenCalledWith('msg-1');
+    expect(harness.desk.uploadAttachment).toHaveBeenCalledTimes(2);
+    expect(harness.desk.uploadAttachment.mock.calls[0]).toEqual([
+      TICKET.id,
+      {
+        filename: 'logo.png',
+        contentType: 'image/png',
+        bytes: new Uint8Array([1, 2, 3, 4]),
+      },
+    ]);
+    expect(harness.desk.uploadAttachment.mock.calls[1][1].filename).toBe(
+      'τιμολόγιο.pdf',
+    );
+  });
+
+  it('ανεβάζει μόνο αφού υπάρχει το ticket', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With([INVOICE]));
+    const order: string[] = [];
+    harness.desk.createTicket.mockImplementation(() => {
+      order.push('createTicket');
+      return Promise.resolve(TICKET);
+    });
+    harness.desk.uploadAttachment.mockImplementation(() => {
+      order.push('uploadAttachment');
+      return Promise.resolve(UPLOADED);
+    });
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(order).toEqual(['createTicket', 'uploadAttachment']);
+  });
+
+  it('ανεβάζει τα αρχεία και στο υπάρχον ticket του νήματος', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With([INVOICE]));
+
+    await harness.execute(context(), {
+      kind: 'APPEND_TO_TICKET',
+      deskTicketId: 'ticket-42',
+    });
+
+    expect(harness.desk.uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(harness.desk.uploadAttachment.mock.calls[0][0]).toBe('ticket-42');
+  });
+
+  /**
+   * Τα μηνύματα που καταλήγουν `SKIP`/`NEEDS_REVIEW` δεν πληρώνουν την
+   * επιπλέον κλήση — αυτός ήταν όλος ο λόγος που η ανάκτηση μπήκε εδώ και όχι
+   * στο `fetch-content`.
+   */
+  it.each([
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+    ['SKIP', { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }],
+  ] as const)(
+    'δεν ξανακατεβάζει το πρωτότυπο μήνυμα για %s',
+    async (_kind, decision) => {
+      const harness = await createHarness();
+
+      await harness.execute(context(), decision);
+
+      expect(harness.mail.getOriginalMessage).not.toHaveBeenCalled();
+      expect(harness.desk.uploadAttachment).not.toHaveBeenCalled();
+    },
+  );
+
+  /**
+   * Το Zoho **δεν** αναφέρει τις inline εικόνες ως συνημμένα (επιβεβαιωμένο
+   * ζωντανά: το `attachmentinfo` επέστρεψε 2 από 3 parts). Το tag πρέπει να
+   * λέει την αλήθεια για ό,τι πραγματικά βρέθηκε στο μήνυμα.
+   */
+  it('σημειώνει has-attachment όταν το Zoho δεν το ανέφερε αλλά υπάρχει inline εικόνα', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With([LOGO]));
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.associateTags).toHaveBeenCalledWith(TICKET.id, [
+      'hosting',
+      'has-attachment',
+    ]);
+  });
+
+  it('δεν αγγίζει ούτε το description ούτε το upload όταν το μήνυμα δεν έχει κανένα αρχείο', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With([]));
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.uploadAttachment).not.toHaveBeenCalled();
+    expect(ticketPayload(harness.desk).description).toBe(RAW_BODY);
+    expect(ticketPayload(harness.desk).description).not.toContain('Συνημμένα');
+    expect(result.warnings).toBeUndefined();
+  });
+});
+
+describe('ActStage — συνημμένα, ό,τι δεν μεταφέρεται γράφεται στο ticket', () => {
+  it('δεν ανεβάζει αρχείο πάνω από το όριο, αλλά το ονομάζει στο description', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([
+        {
+          filename: 'μεγάλο.pdf',
+          contentType: 'application/pdf',
+          bytes: Buffer.allocUnsafe(ATTACHMENT_MAX_FILE_BYTES + 1),
+        },
+      ]),
+    );
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.uploadAttachment).not.toHaveBeenCalled();
+    const description = String(ticketPayload(harness.desk).description);
+    expect(description).toContain(RAW_BODY);
+    expect(description).toContain('Δεν μεταφέρθηκαν: μεγάλο.pdf');
+    expect(description).toContain('πάνω από το όριο των 10 MB');
+  });
+
+  it('δεν ανεβάζει τύπο εκτός λίστας, αλλά τον ονομάζει στο description', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([
+        { filename: 'contract.zip', contentType: 'application/zip' },
+        { filename: 'ok.pdf', contentType: 'application/pdf' },
+      ]),
+    );
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.uploadAttachment).toHaveBeenCalledTimes(1);
+    const description = String(ticketPayload(harness.desk).description);
+    expect(description).toContain('1 αρχείο επισυνάπτεται στο ticket');
+    expect(description).toContain(
+      'Δεν μεταφέρθηκαν: contract.zip (τύπος αρχείου εκτός λίστας',
+    );
+  });
+
+  it('κόβει στο όριο πλήθους και αναφέρει όσα δεν χώρεσαν', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With(
+        Array.from({ length: ATTACHMENT_MAX_COUNT + 1 }, (_, i) => ({
+          filename: `αρχείο-${i}.pdf`,
+          contentType: 'application/pdf',
+        })),
+      ),
+    );
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.uploadAttachment).toHaveBeenCalledTimes(
+      ATTACHMENT_MAX_COUNT,
+    );
+    expect(String(ticketPayload(harness.desk).description)).toContain(
+      `Δεν μεταφέρθηκαν: αρχείο-${ATTACHMENT_MAX_COUNT}.pdf (πάνω από το όριο των ${ATTACHMENT_MAX_COUNT} αρχείων`,
+    );
+  });
+
+  /**
+   * Το όνομα αρχείου είναι untrusted όσο και το σώμα του email, και ταξιδεύει
+   * σε πεδίο που το Desk αποδίδει ως HTML.
+   *
+   * Το δείγμα δεν έχει `/` επίτηδες: ο `sanitizeAttachmentFilename` κόβει στη
+   * διαδρομή, οπότε ένα `</script>` θα είχε ήδη εξαφανιστεί ως path segment
+   * και το test δεν θα απεδείκνυε τίποτα για το escaping. Την άλλη άκρη —
+   * ότι όντως κόβεται η διαδρομή — την κλειδώνει το επόμενο test.
+   */
+  it('δεν αφήνει filename με HTML metacharacters να περάσει ως markup', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([
+        {
+          filename: '<img src=x onerror=alert(1)>.zip',
+          contentType: 'application/zip',
+        },
+      ]),
+    );
+
+    await harness.execute(context(), createTicketDecision());
+
+    const description = String(ticketPayload(harness.desk).description);
+    expect(description).not.toContain('<img');
+    expect(description).toContain('&lt;img src=x onerror=alert(1)&gt;.zip');
+  });
+
+  it('κρατά μόνο το τελευταίο τμήμα ενός filename με διαδρομή', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([
+        { filename: '../../etc/passwd.zip', contentType: 'application/zip' },
+      ]),
+    );
+
+    await harness.execute(context(), createTicketDecision());
+
+    const description = String(ticketPayload(harness.desk).description);
+    expect(description).toContain('Δεν μεταφέρθηκαν: passwd.zip');
+    expect(description).not.toContain('etc');
+  });
+
+  it('γράφει την ίδια ενότητα και στο σχόλιο του APPEND_TO_TICKET', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([
+        { filename: 'contract.zip', contentType: 'application/zip' },
+      ]),
+    );
+
+    await harness.execute(context(), {
+      kind: 'APPEND_TO_TICKET',
+      deskTicketId: 'ticket-42',
+    });
+
+    const [, content] = harness.desk.addComment.mock.calls[0];
+    expect(content).toContain(RAW_BODY);
+    expect(content).toContain('Δεν μεταφέρθηκαν: contract.zip');
+  });
+});
+
+describe('ActStage — συνημμένα, αστοχίες που δεν ακυρώνουν το ticket', () => {
+  const TWO_FILES: readonly FileFixture[] = [
+    { filename: 'πρώτο.pdf', contentType: 'application/pdf' },
+    { filename: 'δεύτερο.pdf', contentType: 'application/pdf' },
+  ];
+
+  it('ανεβάζει τα υπόλοιπα όταν αποτύχει ένα αρχείο, με warning', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With(TWO_FILES));
+    harness.desk.uploadAttachment.mockRejectedValueOnce(new Error('zoho κάτω'));
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(result.executed).toBe(true);
+    expect(result.deskTicketId).toBe(TICKET.id);
+    expect(harness.desk.uploadAttachment).toHaveBeenCalledTimes(2);
+    expect(result.warnings).toEqual(['ATTACHMENT_UPLOAD_FAILED']);
+  });
+
+  /**
+   * Το description γράφτηκε πριν τα uploads και λέει ότι το αρχείο
+   * επισυνάπτεται. Αν τελικά δεν ανέβηκε, κάποιος πρέπει να το πει — αλλιώς
+   * το ticket ισχυρίζεται κάτι ψευδές και το αρχείο χάνεται σιωπηλά.
+   */
+  it('γράφει σχόλιο στο ticket με τα αρχεία που τελικά δεν ανέβηκαν', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With(TWO_FILES));
+    harness.desk.uploadAttachment.mockRejectedValueOnce(new Error('zoho κάτω'));
+
+    await harness.execute(context(), createTicketDecision());
+
+    const [ticketId, content] =
+      harness.desk.addComment.mock.calls[
+        harness.desk.addComment.mock.calls.length - 1
+      ];
+    expect(ticketId).toBe(TICKET.id);
+    expect(content).toContain('πρώτο.pdf');
+    expect(content).toContain('δεν ανέβηκε');
+  });
+
+  it('κάνει escape και στα ονόματα του σχολίου αποτυχίας', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(
+      rfc822With([
+        { filename: '<img src=x>.pdf', contentType: 'application/pdf' },
+      ]),
+    );
+    harness.desk.uploadAttachment.mockRejectedValue(new Error('zoho κάτω'));
+
+    await harness.execute(context(), createTicketDecision());
+
+    const [, content] = harness.desk.addComment.mock.calls[0];
+    expect(content).not.toContain('<img');
+    expect(content).toContain('&lt;img src=x&gt;.pdf');
+  });
+
+  it('δεν ρίχνει το ticket όταν αποτύχει και το σχόλιο της αποτυχίας', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockResolvedValue(rfc822With(TWO_FILES));
+    harness.desk.uploadAttachment.mockRejectedValue(new Error('zoho κάτω'));
+    harness.desk.addComment.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(result.executed).toBe(true);
+    expect(result.warnings).toEqual(['ATTACHMENT_UPLOAD_FAILED']);
+  });
+
+  /**
+   * Χαμένο συνημμένο είναι ανεκτό· χαμένο ticket όχι. Η αποτυχία της δεύτερης
+   * κλήσης δεν ακυρώνει τίποτα — αλλά ούτε σωπαίνει: το ticket λέει ρητά ότι
+   * το πρωτότυπο δεν ανακτήθηκε.
+   */
+  it('δημιουργεί το ticket με warning όταν αποτύχει η ανάκτηση του πρωτοτύπου', async () => {
+    const harness = await createHarness();
+    harness.mail.getOriginalMessage.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(result.executed).toBe(true);
+    expect(result.deskTicketId).toBe(TICKET.id);
+    expect(result.warnings).toEqual(['ATTACHMENT_FETCH_FAILED']);
+    expect(harness.desk.uploadAttachment).not.toHaveBeenCalled();
+    expect(String(ticketPayload(harness.desk).description)).toContain(
+      'δεν ανακτήθηκε',
+    );
   });
 });
