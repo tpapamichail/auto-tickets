@@ -45,6 +45,7 @@ export interface SimpleControl {
     | 'text'
     | 'boolean'
     | 'string-list'
+    | 'department-mapping-list'
     | 'account-select'
     | 'folder-select'
     | 'department-select'
@@ -102,6 +103,86 @@ const stringList = (defaultValue: readonly string[]) =>
     )
     .transform(normalizeStringList)
     .default(normalizeStringList(defaultValue));
+
+/**
+ * Ένα τμήμα της εταιρείας, αντιστοιχισμένο σε department του Zoho Desk (T37).
+ *
+ * Η λίστα είναι **δεδομένα, όχι κώδικας**: τα τμήματα αλλάζουν χωρίς deploy.
+ * Πάνω της χτίζεται το enum που βλέπει το μοντέλο (T38) και η δρομολόγηση του
+ * ticket (T39) — γι' αυτό το `key` είναι σταθερό slug και όχι το Zoho ID: το
+ * ID αλλάζει ανά οργανισμό, το slug γράφεται στο audit και μένει διαβάσιμο.
+ */
+export interface DepartmentMapping {
+  /** Σταθερό slug — αυτό βλέπει το LLM, ποτέ το Zoho ID. */
+  readonly key: string;
+  /** Ανθρώπινο όνομα για το UI. */
+  readonly label: string;
+  /** Πότε επιλέγεται αυτό το τμήμα — πάει αυτούσιο στο prompt. */
+  readonly description: string;
+  /** Το ID του department στο Zoho Desk. */
+  readonly zohoDepartmentId: string;
+}
+
+/** Πεζά και σταθερά: είναι τιμή enum που ταξιδεύει προς το μοντέλο. */
+const DEPARTMENT_KEY_PATTERN = /^[a-z][a-z0-9_-]*$/;
+
+const DEPARTMENT_KEY_MESSAGE =
+  'το key πρέπει να ξεκινά με πεζό λατινικό γράμμα και να περιέχει μόνο ' +
+  'πεζά, ψηφία, - ή _';
+
+const DEPARTMENT_DESCRIPTION_MESSAGE =
+  'η περιγραφή του τμήματος είναι υποχρεωτική';
+
+const departmentMapping = () =>
+  z.object(
+    {
+      key: z
+        .string(DEPARTMENT_KEY_MESSAGE)
+        .max(32, 'το key δεν μπορεί να ξεπερνά τους 32 χαρακτήρες')
+        .regex(DEPARTMENT_KEY_PATTERN, DEPARTMENT_KEY_MESSAGE),
+      label: z
+        .string('το όνομα του τμήματος είναι υποχρεωτικό')
+        .min(1, 'το όνομα του τμήματος είναι υποχρεωτικό')
+        .max(
+          60,
+          'το όνομα του τμήματος δεν μπορεί να ξεπερνά τους 60 χαρακτήρες',
+        ),
+      // Υποχρεωτική: χωρίς περιγραφή το LLM δεν έχει βάση να επιλέξει — ένα
+      // `key` σαν `dept2` δεν λέει τίποτα σε κανέναν, ούτε στον άνθρωπο.
+      description: z
+        .string(DEPARTMENT_DESCRIPTION_MESSAGE)
+        .min(1, DEPARTMENT_DESCRIPTION_MESSAGE)
+        .max(
+          200,
+          'η περιγραφή του τμήματος δεν μπορεί να ξεπερνά τους 200 χαρακτήρες',
+        ),
+      zohoDepartmentId: z
+        .string('το id του τμήματος στο Zoho Desk είναι υποχρεωτικό')
+        .min(1, 'το id του τμήματος στο Zoho Desk είναι υποχρεωτικό'),
+    },
+    'πρέπει να είναι τμήμα με key, όνομα, περιγραφή και Zoho department',
+  );
+
+/**
+ * Η λίστα των τμημάτων. Δύο κανόνες την ορίζουν:
+ *
+ * - Τα `key` είναι **μοναδικά**: δύο ίδια θα έκαναν το enum του T38
+ *   διφορούμενο, και καμία επιλογή του μοντέλου δεν θα ήταν αναγώγιμη σε ένα
+ *   τμήμα.
+ * - Δύο `key` που δείχνουν στο **ίδιο** Zoho department **επιτρέπονται**:
+ *   σπάνιο, αλλά όχι λάθος (δύο σημασιολογικές κατηγορίες, ένα ticket queue).
+ */
+const departmentMappingList = () =>
+  z
+    .array(departmentMapping(), 'πρέπει να είναι λίστα από τμήματα')
+    .max(20, 'δεν μπορούν να οριστούν πάνω από 20 τμήματα')
+    .refine(
+      (departments) =>
+        new Set(departments.map((department) => department.key)).size ===
+        departments.length,
+      'τα key των τμημάτων πρέπει να είναι μοναδικά',
+    )
+    .default([]);
 
 interface NumberSettingOptions {
   default: number;
@@ -260,6 +341,25 @@ export const SETTINGS_DEFINITION = {
     required: true,
     restartRequired: false,
   },
+  /**
+   * `required: false` και default `[]` — αυτό είναι το κλειδί της μετάβασης
+   * του D3. Κενή λίστα σημαίνει «όπως πριν»: το μοντέλο δεν βλέπει καθόλου
+   * πεδίο τμήματος και το ticket παίρνει το `zohoDeskDefaultDepartmentId`. Το
+   * feature είναι opt-in· κανένα υπάρχον περιβάλλον δεν αλλάζει συμπεριφορά
+   * χωρίς ρητή ενέργεια, και κανένα δεν γίνεται UNCONFIGURED στο πρώτο boot.
+   */
+  zohoDeskDepartments: {
+    schema: departmentMappingList(),
+    env: 'ZOHO_DESK_DEPARTMENTS',
+    group: 'zohoDesk',
+    control: { type: 'department-mapping-list' },
+    label: 'Αντιστοίχιση τμημάτων',
+    help:
+      'Τα τμήματα της εταιρείας και το Zoho department καθενός. Κενή λίστα ' +
+      'σημαίνει ότι κάθε ticket πάει στο προεπιλεγμένο τμήμα.',
+    required: false,
+    restartRequired: false,
+  },
 
   // ── OpenRouter ───────────────────────────────────────────────
   openRouterModel: {
@@ -329,6 +429,21 @@ export const SETTINGS_DEFINITION = {
     group: 'classification',
     label: 'Κατώφλι εμπιστοσύνης για NOT_SUPPORT',
     help: 'Υψηλότερο κατώφλι: η απόρριψη κοστίζει περισσότερο από τον έλεγχο.',
+    required: false,
+    restartRequired: false,
+  },
+  /**
+   * Χαμηλότερο από το 0.75 του support: η λάθος διαλογή τμήματος είναι
+   * ενοχλητική αλλά διορθώνεται με ένα κλικ — το χαμένο ticket όχι.
+   */
+  llmDepartmentConfidenceThreshold: {
+    ...confidenceThreshold(0.7),
+    env: 'LLM_DEPARTMENT_CONFIDENCE_THRESHOLD',
+    group: 'classification',
+    label: 'Κατώφλι εμπιστοσύνης για την επιλογή τμήματος',
+    help:
+      'Κάτω από αυτό δεν δημιουργείται ticket: το μήνυμα πηγαίνει σε ' +
+      'NEEDS_REVIEW για ανθρώπινη κρίση.',
     required: false,
     restartRequired: false,
   },
@@ -596,6 +711,15 @@ function coerceEnvValue(control: SettingControl, raw: string): unknown {
     // θέση όπου επιβιώνει αυτή η γραφή (το API στέλνει array).
     case 'string-list':
       return raw.split(',');
+    // Λίστα αντικειμένων: μόνο το JSON την περιγράφει. Άκυρο JSON δεν πετά —
+    // επιστρέφεται αυτούσιο και το zod το απορρίπτει με το δικό του μήνυμα,
+    // ώστε ο `SettingsService` να βγάλει warn αντί να πέσει το boot (D18).
+    case 'department-mapping-list':
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return raw;
+      }
     default:
       return raw;
   }

@@ -488,6 +488,119 @@ describe('SettingsController', () => {
       expect(update).not.toHaveBeenCalled();
     });
 
+    /**
+     * T37: η λίστα τμημάτων επικυρώνεται **γραμμή προς γραμμή**, με την ίδια
+     * μία κλήση `listDepartments`. Το μήνυμα λέει ποιο `key` φταίει: ένα
+     * σκέτο «department not in org» πάνω σε λίστα 8 γραμμών δεν βοηθά κανέναν.
+     */
+    it('έγκυρη λίστα τμημάτων περνά με μία μόνο κλήση listDepartments', async () => {
+      await put({
+        values: {
+          zohoDeskDepartments: [
+            {
+              key: 'sales',
+              label: 'Πωλήσεις',
+              description: 'Τιμές και νέες παραγγελίες.',
+              zohoDepartmentId: 'DEP-2',
+            },
+            {
+              key: 'tech',
+              label: 'Τεχνικό',
+              description: 'Βλάβες και downtime.',
+              zohoDepartmentId: 'DEP-1',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(listDepartments).toHaveBeenCalledTimes(1);
+      expect(listDepartments).toHaveBeenCalledWith('ORG-1');
+    });
+
+    it('τμήμα της λίστας σε ανύπαρκτο department → 422 με το key στο μήνυμα', async () => {
+      const response = await put({
+        values: {
+          zohoDeskDepartments: [
+            {
+              key: 'tech',
+              label: 'Τεχνικό',
+              description: 'Βλάβες και downtime.',
+              zohoDepartmentId: 'DEP-404',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(body.problems).toHaveLength(1);
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'DEPARTMENT_NOT_IN_ORG',
+        setting: 'zohoDeskDepartments',
+      });
+      expect(body.problems?.[0].detail).toContain('tech');
+      expect(body.problems?.[0].detail).toContain('DEP-404');
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('δύο άκυρα τμήματα αναφέρονται και τα δύο, με μία κλήση', async () => {
+      const response = await put({
+        values: {
+          zohoDeskDepartments: [
+            {
+              key: 'sales',
+              label: 'Πωλήσεις',
+              description: 'Τιμές και νέες παραγγελίες.',
+              zohoDepartmentId: 'DEP-2',
+            },
+            {
+              key: 'tech',
+              label: 'Τεχνικό',
+              description: 'Βλάβες και downtime.',
+              zohoDepartmentId: 'DEP-404',
+            },
+            {
+              key: 'billing',
+              label: 'Λογιστήριο',
+              description: 'Τιμολόγια και πληρωμές.',
+              zohoDepartmentId: 'DEP-405',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      const details = (body.problems ?? []).map((problem) => problem.detail);
+      expect(details).toHaveLength(2);
+      expect(details.join(' ')).toContain('tech');
+      expect(details.join(' ')).toContain('billing');
+      expect(details.join(' ')).not.toContain('sales');
+      expect(listDepartments).toHaveBeenCalledTimes(1);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('αποτυχία του Desk δεν μπλοκάρει την αποθήκευση της λίστας (D19)', async () => {
+      listDepartments.mockRejectedValue(new Error('timeout'));
+
+      await put({
+        values: {
+          zohoDeskDepartments: [
+            {
+              key: 'tech',
+              label: 'Τεχνικό',
+              description: 'Βλάβες και downtime.',
+              zohoDepartmentId: 'DEP-404',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(update).toHaveBeenCalled();
+    });
+
     it('ρύθμιση άσχετη με Zoho/LLM δεν προκαλεί καμία δικτυακή κλήση', async () => {
       await put({ values: { shadowMode: false }, expectedVersion: 3 }).expect(
         200,

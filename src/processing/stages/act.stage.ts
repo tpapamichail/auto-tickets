@@ -32,6 +32,7 @@ export type ActStageSettings = Pick<
   SettingsSnapshot,
   | 'shadowMode'
   | 'zohoDeskDefaultDepartmentId'
+  | 'zohoDeskDepartments'
   | 'zohoMailReviewFolderId'
   | 'zohoMailTicketedFolderId'
   | 'zohoMailSkippedFolderId'
@@ -62,6 +63,37 @@ export const DESCRIPTION_FALLBACK =
 
 /** Όριο μήκους για ονόματα επαφής· ό,τι έρχεται από header είναι untrusted. */
 const CONTACT_NAME_MAX_LENGTH = 80;
+
+/**
+ * Το ticket δεν έχει πού να πάει: η λίστα `zohoDeskDepartments` (T37) είναι
+ * μη κενή, αλλά το `classification.department` που επέστρεψε το μοντέλο (T38)
+ * λείπει ή δεν αντιστοιχεί σε καμία γραμμή της.
+ *
+ * Στην πράξη αδύνατο (D20): το enum που βλέπει το μοντέλο χτίζεται από την
+ * **ίδια** λίστα, μέσα από το ίδιο immutable snapshot του job (D17), και το
+ * `safeParse` του classifier απορρίπτει κάθε τιμή εκτός enum πριν φτάσει
+ * ποτέ εδώ. Αυτό το σφάλμα είναι δίχτυ ασφαλείας για την περίπτωση που
+ * κάποιος μελλοντικά σπάσει αυτή τη σύζευξη (π.χ. δύο διαφορετικά snapshots
+ * settings ανάμεσα στο `llm` και στο `act` stage) — γι' αυτό το μήνυμα λέει
+ * ρητά ότι **schema και ρύθμιση αποκλίνουν**, όχι απλώς «άγνωστο τμήμα»:
+ * είναι bug, όχι δεδομένα χρήστη.
+ *
+ * Ποτέ σιωπηλό fallback στο προεπιλεγμένο τμήμα εδώ: ένα ticket στο λάθος
+ * τμήμα που κανείς δεν ξέρει ότι είναι λάθος είναι χειρότερο από ένα ticket
+ * που πάει σε review. Το pipeline μετατρέπει την αστοχία του stage σε
+ * `NEEDS_REVIEW` (υπάρχον μηχανισμό, βλ. e2e), άρα το μήνυμα καταλήγει πάντα
+ * σε ανθρώπινο μάτι.
+ */
+export class DepartmentMismatchError extends Error {
+  constructor(readonly department: string | undefined) {
+    super(
+      `Το τμήμα "${department ?? '(κενό)'}" που επέστρεψε το μοντέλο δεν ` +
+        'αντιστοιχεί σε καμία γραμμή του zohoDeskDepartments — schema και ' +
+        'ρύθμιση αποκλίνουν.',
+    );
+    this.name = 'DepartmentMismatchError';
+  }
+}
 
 /**
  * Μη μοιραίες αστοχίες. Καταγράφονται ως **κωδικοί** (ποτέ περιεχόμενο
@@ -265,10 +297,9 @@ export class ActStage {
   ): Promise<ActResult> {
     // Πριν από κάθε I/O: χωρίς department το ticket δεν έχει πού να πάει, και
     // κενό id θα το απέρριπτε το Desk αφού είχε ήδη δημιουργηθεί η επαφή.
-    const departmentId = requireSetting(
-      settings,
-      'zohoDeskDefaultDepartmentId',
-    );
+    // D20: όταν υπάρχουν ρυθμισμένα τμήματα (T37), εδώ γίνεται μόνο η
+    // αναζήτηση στη λίστα με το key που επέλεξε το LLM (T38) — καμία κρίση.
+    const departmentId = this.resolveDepartmentId(settings, classification);
 
     // **Πριν** τη δημιουργία, γιατί το description πρέπει να πει τι δεν θα
     // μεταφερθεί — και το description γράφεται μία φορά, εδώ.
@@ -276,7 +307,8 @@ export class ActStage {
     const contactId = await this.resolveContactId(ctx.summary);
 
     const ticket = await this.desk.createTicket({
-      // D3 — ένα department, από τις ρυθμίσεις· δεν το αποφασίζει το LLM.
+      // D20 — το `departmentId` προέκυψε πιο πάνω από lookup στη λίστα
+      // ρυθμίσεων (ή, με κενή λίστα, από το προεπιλεγμένο τμήμα — D3).
       departmentId,
       contactId,
       subject: sanitizeSubject(classification.suggestedSubject),
@@ -333,6 +365,38 @@ export class ActStage {
       );
       return ['TAG_ASSOCIATE_FAILED'];
     }
+  }
+
+  /**
+   * D20 — μεταφράζει την επιλογή τμήματος του LLM (T38) σε Zoho department
+   * id μέσω της λίστας ρυθμίσεων (T37). Καθαρή αναζήτηση, καμία κρίση.
+   *
+   * - **Κενή ή απούσα λίστα** → ό,τι ίσχυε πριν (D3): το προεπιλεγμένο
+   *   τμήμα από τις ρυθμίσεις.
+   * - **Μη κενή λίστα** → βρίσκει τη γραμμή με `key === classification.department`.
+   *   Καμία αντιστοίχιση (λείπει το `department` ή δεν υπάρχει τέτοιο `key`)
+   *   → {@link DepartmentMismatchError}, ποτέ σιωπηλό fallback στο
+   *   προεπιλεγμένο (δες σχόλιο του σφάλματος).
+   */
+  private resolveDepartmentId(
+    settings: ActStageSettings,
+    classification: ClassificationResult,
+  ): string {
+    const departments = settings.zohoDeskDepartments;
+
+    if (!Array.isArray(departments) || departments.length === 0) {
+      return requireSetting(settings, 'zohoDeskDefaultDepartmentId');
+    }
+
+    const match = departments.find(
+      (department) => department.key === classification.department,
+    );
+
+    if (match === undefined) {
+      throw new DepartmentMismatchError(classification.department);
+    }
+
+    return match.zohoDepartmentId;
   }
 
   /** Βρες ή δημιούργησε — η απόφαση ανήκει εδώ, όχι στον client (T10). */

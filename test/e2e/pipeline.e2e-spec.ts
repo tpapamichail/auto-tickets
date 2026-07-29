@@ -7,6 +7,7 @@ import { Connection } from 'mongoose';
 import { Classification } from '../../src/classification/llm/classification.schema';
 import { LlmClassifierService } from '../../src/classification/llm/classifier.service';
 import { RuleEngineService } from '../../src/classification/rules/rule-engine.service';
+import type { DepartmentMapping } from '../../src/config/settings.schema';
 import { SettingsService } from '../../src/config/settings.service';
 import type { SettingsSnapshot } from '../../src/config/settings.types';
 import { MetricsService } from '../../src/metrics/metrics.service';
@@ -86,6 +87,7 @@ interface SettingsStub {
   blockedDomains: string[];
   dropSenders: string[];
   zohoDeskDefaultDepartmentId: string;
+  zohoDeskDepartments: DepartmentMapping[];
   zohoMailReviewFolderId: string;
   zohoMailTicketedFolderId: string;
   zohoMailSkippedFolderId: string;
@@ -124,6 +126,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
       blockedDomains: [...FIXTURE_CONFIG.blockedDomains],
       dropSenders: [...FIXTURE_CONFIG.dropSenders],
       zohoDeskDefaultDepartmentId: 'dept-1',
+      zohoDeskDepartments: [],
       zohoMailReviewFolderId: REVIEW_FOLDER_ID,
       zohoMailTicketedFolderId: TICKETED_FOLDER_ID,
       zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
@@ -241,6 +244,7 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
     settings.shadowMode = true;
     settings.blockedDomains = [...FIXTURE_CONFIG.blockedDomains];
     settings.dropSenders = [...FIXTURE_CONFIG.dropSenders];
+    settings.zohoDeskDepartments = [];
     settings.zohoMailReviewFolderId = REVIEW_FOLDER_ID;
     settings.zohoMailTicketedFolderId = TICKETED_FOLDER_ID;
     settings.zohoMailSkippedFolderId = SKIPPED_FOLDER_ID;
@@ -468,6 +472,77 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
 
       // Τη στιγμή της μετακίνησης το τελικό status υπάρχει ήδη στη Mongo.
       expect(statusWhenMoved).toBe('SKIPPED');
+    });
+  });
+
+  /**
+   * D20 (T39) — όταν ο διαχειριστής έχει ρυθμίσει λίστα τμημάτων (T37) και το
+   * LLM επιστρέφει `department` (T38), το `act` stage δρομολογεί το ticket
+   * στο αντίστοιχο Zoho department· κάτω από το κατώφλι βεβαιότητας το
+   * μήνυμα καταλήγει σε ανθρώπινο έλεγχο, όπως ήδη κάνει το `LOW_CONFIDENCE`.
+   */
+  describe('δρομολόγηση τμήματος (D20)', () => {
+    const supportRequest = emailFixtures.find((fixture) =>
+      fixture.file.startsWith('12-'),
+    )!;
+
+    const DEPARTMENTS: DepartmentMapping[] = [
+      {
+        key: 'sales',
+        label: 'Πωλήσεις',
+        description: 'Ερωτήσεις πριν την αγορά',
+        zohoDepartmentId: 'dept-sales',
+      },
+      {
+        key: 'technical',
+        label: 'Τεχνικό',
+        description: 'Τεχνικά προβλήματα',
+        zohoDepartmentId: 'dept-technical',
+      },
+    ];
+
+    beforeEach(() => {
+      settings.shadowMode = false;
+      settings.zohoDeskDepartments = DEPARTMENTS;
+    });
+
+    it('δημιουργεί το ticket στο Zoho department που επέλεξε το μοντέλο, όταν το departmentConfidence είναι υψηλό', async () => {
+      classify.mockImplementationOnce((ctx: PipelineContext) => {
+        seenByLlm.push(ctx.redactedText);
+        return Promise.resolve<Decision>({
+          kind: 'CREATE_TICKET',
+          classification: {
+            ...CLASSIFICATION,
+            department: 'technical',
+            departmentConfidence: 0.95,
+          },
+        });
+      });
+
+      const stored = await runFixture(supportRequest, 'dept-1');
+
+      expect(stored.status).toBe('TICKETED');
+      expect(createTicket).toHaveBeenCalledTimes(1);
+      expect(createTicket.mock.calls[0][0]).toMatchObject({
+        departmentId: 'dept-technical',
+      });
+    });
+
+    it('καταλήγει σε NEEDS_REVIEW στον φάκελο Review, χωρίς κανένα ticket, όταν το departmentConfidence είναι χαμηλό', async () => {
+      classify.mockImplementationOnce((ctx: PipelineContext) => {
+        seenByLlm.push(ctx.redactedText);
+        return Promise.resolve<Decision>({
+          kind: 'NEEDS_REVIEW',
+          reason: 'LOW_DEPARTMENT_CONFIDENCE',
+          detail: 'departmentConfidence=0.30 department=technical',
+        });
+      });
+
+      const stored = await runFixture(supportRequest, 'dept-2');
+
+      expect(stored.status).toBe('NEEDS_REVIEW');
+      expect(createTicket).not.toHaveBeenCalled();
+      expect(moveToFolder).toHaveBeenCalledWith('dept-2', REVIEW_FOLDER_ID);
     });
   });
 

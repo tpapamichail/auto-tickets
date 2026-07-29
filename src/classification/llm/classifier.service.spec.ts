@@ -13,6 +13,7 @@ import {
   Decision,
   PipelineContext,
 } from '../../processing/pipeline.types';
+import type { DepartmentMapping } from '../../config/settings.schema';
 import { Classification } from './classification.schema';
 import { LlmClassifierService } from './classifier.service';
 import { CompletionResult, OpenRouterClient } from './openrouter.client';
@@ -20,9 +21,13 @@ import { PROMPT_VERSION } from './prompt';
 
 const SUPPORT_THRESHOLD = 0.75;
 const NOT_SUPPORT_THRESHOLD = 0.85;
+const DEPARTMENT_THRESHOLD = 0.7;
 const BREAKER_FAILURES = 5;
 const COOLDOWN_MS = 600_000;
 const MODEL = 'vendor/model-x';
+
+/** Η διαμόρφωση «καμία ρύθμιση τμημάτων» — ό,τι ίσχυε πριν το T38. */
+const NO_DEPARTMENTS: DepartmentMapping[] = [];
 
 /** Κείμενο που **δεν** επιτρέπεται ποτέ να φύγει προς το LLM. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -84,8 +89,12 @@ function settingsStub(overrides: ConfigOverrides = {}): LlmClassifierSettings {
   const base = {
     llmSupportConfidenceThreshold: SUPPORT_THRESHOLD,
     llmNotSupportConfidenceThreshold: NOT_SUPPORT_THRESHOLD,
+    llmDepartmentConfidenceThreshold: DEPARTMENT_THRESHOLD,
     llmCircuitBreakerFailures: BREAKER_FAILURES,
     llmCircuitBreakerCooldownMs: COOLDOWN_MS,
+    // Προεπιλογή στα tests: καμία ρύθμιση τμημάτων, δηλαδή η συμπεριφορά που
+    // ίσχυε πριν το T38. Τα σενάρια τμημάτων την περνούν ρητά.
+    zohoDeskDepartments: NO_DEPARTMENTS,
   };
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
@@ -240,6 +249,189 @@ describe('LlmClassifierService — κατώφλια', () => {
     const decision = await service.classify(context());
 
     expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+});
+
+describe('LlmClassifierService — επιλογή τμήματος (D20)', () => {
+  /** Δύο τμήματα, όπως θα τα όριζε ο διαχειριστής (T37). */
+  const DEPARTMENTS: DepartmentMapping[] = [
+    {
+      key: 'sales',
+      label: 'Πωλήσεις',
+      description: 'νέες παραγγελίες και προσφορές',
+      zohoDepartmentId: '1320663000001412044',
+    },
+    {
+      key: 'technical',
+      label: 'Τεχνικό',
+      description: 'βλάβες και ρυθμίσεις server',
+      zohoDepartmentId: '1320663000000006907',
+    },
+  ];
+
+  /** Ταξινόμηση της διαμόρφωσης «με τμήματα» — το schema τα απαιτεί και τα δύο. */
+  function routedJson(overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      ...VALID_CLASSIFICATION,
+      department: 'technical',
+      departmentConfidence: 0.9,
+      ...overrides,
+    });
+  }
+
+  function routedHarness(config: ConfigOverrides = {}): Promise<Harness> {
+    return createHarness({ zohoDeskDepartments: DEPARTMENTS, ...config });
+  }
+
+  it('βγάζει CREATE_TICKET όταν το departmentConfidence είναι πάνω από το κατώφλι', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(
+      completion(routedJson({ departmentConfidence: DEPARTMENT_THRESHOLD })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  it('βγάζει NEEDS_REVIEW / LOW_DEPARTMENT_CONFIDENCE όταν το departmentConfidence είναι χαμηλό', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(
+      completion(routedJson({ departmentConfidence: 0.69 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_DEPARTMENT_CONFIDENCE',
+    });
+  });
+
+  it('γράφει στο detail τη βεβαιότητα και το key, ποτέ περιεχόμενο email', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(
+      completion(
+        routedJson({ departmentConfidence: 0.4, department: 'sales' }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+    const detail = (decision as { detail?: string }).detail ?? '';
+
+    expect(detail).toContain('0.4');
+    expect(detail).toContain('sales');
+    expect(detail).not.toContain('hunter2');
+    expect(detail).not.toContain('cPanel');
+  });
+
+  it('διαβάζει το κατώφλι τμήματος από τις ρυθμίσεις και όχι από σταθερά', async () => {
+    const { service, complete } = await routedHarness({
+      llmDepartmentConfidenceThreshold: 0.2,
+    });
+    complete.mockResolvedValue(
+      completion(routedJson({ departmentConfidence: 0.3 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  it('βγάζει NEEDS_REVIEW όταν το κατώφλι τμήματος λείπει — ποτέ σιωπηλή διέλευση', async () => {
+    const { service, complete } = await routedHarness({
+      llmDepartmentConfidenceThreshold: undefined,
+    });
+    complete.mockResolvedValue(
+      completion(routedJson({ departmentConfidence: 1 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'NEEDS_REVIEW' });
+  });
+
+  it('βγάζει NEEDS_REVIEW όταν το κατώφλι τμήματος είναι άκυρο', async () => {
+    const { service, complete } = await routedHarness({
+      llmDepartmentConfidenceThreshold: Number.NaN,
+    });
+    complete.mockResolvedValue(
+      completion(routedJson({ departmentConfidence: 1 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'NEEDS_REVIEW' });
+  });
+
+  it('δεν παρεμβαίνει σε μονοπάτι που δεν φτιάχνει ticket — μένει SKIP', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(
+      completion(
+        routedJson({
+          isSupportRequest: false,
+          confidence: NOT_SUPPORT_THRESHOLD,
+          departmentConfidence: 0.1,
+        }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+    });
+  });
+
+  it('χαμηλό confidence προηγείται του ελέγχου τμήματος', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(
+      completion(routedJson({ confidence: 0.1, departmentConfidence: 0.1 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+  });
+
+  it('με κενή λίστα τμημάτων ο έλεγχος δεν τρέχει καθόλου', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  it('στέλνει στο μοντέλο τα key των τμημάτων και ποτέ τα Zoho IDs', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(completion(routedJson()));
+
+    await service.classify(context());
+
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+    for (const department of DEPARTMENTS) {
+      expect(payload).toContain(department.key);
+      expect(payload).not.toContain(department.zohoDepartmentId);
+    }
+  });
+
+  it('department εκτός enum πιάνεται από το schema ως LLM_INVALID_OUTPUT', async () => {
+    const { service, complete } = await routedHarness();
+    complete.mockResolvedValue(
+      completion(routedJson({ department: 'λογιστήριο' })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
   });
 });
 
@@ -546,6 +738,20 @@ describe('LlmClassifierService — audit', () => {
       promptVersion: PROMPT_VERSION,
       settingsVersion: SETTINGS_VERSION,
     });
+  });
+
+  /**
+   * Η D20 άλλαξε τον τρόπο παραγωγής του prompt, οπότε το audit πρέπει να
+   * ξεχωρίζει τα «πριν» από τα «μετά» — αλλιώς η επαναχρησιμοποίηση του
+   * `llm` stage θα δεχόταν ταξινόμηση που βγήκε με άλλο συμβόλαιο.
+   */
+  it('γράφει promptVersion v2 στο audit', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v2' });
   });
 
   it('γράφει το settingsVersion του snapshot που ταξίδεψε με το context (D17, T30)', async () => {

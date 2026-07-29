@@ -475,7 +475,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | Μεταβλητή | Τι κάνει | Default | Υποχρ. |
 |---|---|---|:--:|
 | `ZOHO_DESK_ORG_ID` | Το organization· μπαίνει ως header σε **κάθε** κλήση Desk. Σήμερα το demo org (D14). | — | **ναι** |
-| `ZOHO_DESK_DEFAULT_DEPARTMENT_ID` | Το department κάθε νέου ticket. Δεν το επιλέγει το LLM (D3): με ένα μόνο department, ένα enum μιας τιμής είναι θόρυβος. | — | **ναι** |
+| `ZOHO_DESK_DEFAULT_DEPARTMENT_ID` | Το department του ticket όταν **δεν** έχει οριστεί λίστα τμημάτων. Με κενή `ZOHO_DESK_DEPARTMENTS` παίρνει κάθε ticket (D3/D20). | — | **ναι** |
+| `ZOHO_DESK_DEPARTMENTS` | JSON λίστα από `{key, label, description, zohoDepartmentId}`. Μη κενή σημαίνει ότι το τμήμα το επιλέγει το LLM (D20). Ρυθμίζεται κανονικά από το admin API — το env υπάρχει για ομοιομορφία (D17). | `[]` | — |
 
 ### Κρυπτογράφηση
 
@@ -503,6 +504,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 |---|---|---|:--:|
 | `LLM_SUPPORT_CONFIDENCE_THRESHOLD` | Ελάχιστο confidence για να γίνει ticket ένα `isSupportRequest: true`. Κάτω από αυτό → `NEEDS_REVIEW`. Εύρος `0..1`. | `0.75` | — |
 | `LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD` | Ελάχιστο confidence για να απορριφθεί ένα `isSupportRequest: false`. **Ψηλότερο επίτηδες**: η απόρριψη είναι το ακριβό λάθος. | `0.85` | — |
+| `LLM_DEPARTMENT_CONFIDENCE_THRESHOLD` | Ελάχιστο `departmentConfidence` για να δημιουργηθεί ticket όταν υπάρχει λίστα τμημάτων (D20). Κάτω από αυτό → `NEEDS_REVIEW`, **κανένα ticket**. Χαμηλότερο από το support: η λάθος διαλογή διορθώνεται με ένα κλικ. | `0.7` | — |
 | `LLM_CIRCUIT_BREAKER_FAILURES` | Συνεχόμενες αποτυχίες πριν ανοίξει το κύκλωμα. | `5` | — |
 | `LLM_CIRCUIT_BREAKER_COOLDOWN_MS` | Πόσο μένει ανοιχτό πριν επιτραπεί **μία** δοκιμαστική κλήση (10 λεπτά). | `600000` | — |
 

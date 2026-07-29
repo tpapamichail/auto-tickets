@@ -414,6 +414,129 @@ describe('ActStage — υποχρεωτική ρύθμιση που λείπει
   });
 });
 
+/**
+ * D20 — το `act` stage δεν αποφασίζει ποτέ το τμήμα, μόνο μεταφράζει το `key`
+ * που επέλεξε το LLM (T38) σε Zoho department id μέσω της λίστας του T37.
+ */
+describe('ActStage — CREATE_TICKET, δρομολόγηση τμήματος (D20)', () => {
+  const DEPARTMENTS = [
+    {
+      key: 'sales',
+      label: 'Πωλήσεις',
+      description: 'Ερωτήσεις πριν την αγορά',
+      zohoDepartmentId: 'zoho-dept-sales',
+    },
+    {
+      key: 'technical',
+      label: 'Τεχνικό',
+      description: 'Τεχνικά προβλήματα',
+      zohoDepartmentId: 'zoho-dept-technical',
+    },
+  ];
+
+  it('κενή λίστα → το payload φέρει το προεπιλεγμένο τμήμα, όπως πριν το D20', async () => {
+    const harness = await createHarness({ zohoDeskDepartments: [] });
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(ticketPayload(harness.desk).departmentId).toBe(DEPARTMENT_ID);
+  });
+
+  it('λίστα δύο τμημάτων → το payload φέρει το Zoho id της γραμμής sales, όχι το προεπιλεγμένο', async () => {
+    const harness = await createHarness({ zohoDeskDepartments: DEPARTMENTS });
+
+    await harness.execute(
+      context(),
+      createTicketDecision({ department: 'sales', departmentConfidence: 0.9 }),
+    );
+
+    expect(ticketPayload(harness.desk).departmentId).toBe('zoho-dept-sales');
+    expect(ticketPayload(harness.desk).departmentId).not.toBe(DEPARTMENT_ID);
+  });
+
+  /** Δεύτερο τμήμα, ρητά, ώστε να μην περνά από τύχη λόγω σειράς της λίστας. */
+  it('λίστα δύο τμημάτων → το payload φέρει το Zoho id της γραμμής technical', async () => {
+    const harness = await createHarness({ zohoDeskDepartments: DEPARTMENTS });
+
+    await harness.execute(
+      context(),
+      createTicketDecision({
+        department: 'technical',
+        departmentConfidence: 0.9,
+      }),
+    );
+
+    expect(ticketPayload(harness.desk).departmentId).toBe(
+      'zoho-dept-technical',
+    );
+  });
+
+  it('department εκτός λίστας → σφάλμα, καμία κλήση createTicket ούτε createContact', async () => {
+    const harness = await createHarness({ zohoDeskDepartments: DEPARTMENTS });
+
+    await expect(
+      harness.execute(
+        context(),
+        createTicketDecision({
+          department: 'billing',
+          departmentConfidence: 0.9,
+        }),
+      ),
+    ).rejects.toThrow(/αποκλίνουν/);
+
+    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+    expect(harness.desk.createContact).not.toHaveBeenCalled();
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+  });
+
+  it('department απόν ενώ η λίστα δεν είναι κενή → σφάλμα, ποτέ σιωπηλό fallback στο προεπιλεγμένο', async () => {
+    const harness = await createHarness({ zohoDeskDepartments: DEPARTMENTS });
+
+    await expect(
+      harness.execute(
+        context(),
+        createTicketDecision({ department: undefined }),
+      ),
+    ).rejects.toThrow(/αποκλίνουν/);
+
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+  });
+
+  it('shadow mode: καμία κλήση προς το Desk ανεξάρτητα από τη λίστα τμημάτων', async () => {
+    const harness = await createHarness({
+      shadowMode: true,
+      zohoDeskDepartments: DEPARTMENTS,
+    });
+
+    const result = await harness.execute(
+      context(),
+      createTicketDecision({ department: 'sales', departmentConfidence: 0.9 }),
+    );
+
+    expect(result.executed).toBe(false);
+    for (const mock of harness.allMocks) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+    ['SKIP', { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }],
+  ] as const)(
+    '%s δεν αγγίζει το Desk ακόμη και με ρυθμισμένα τμήματα',
+    async (_kind, decision) => {
+      const harness = await createHarness({
+        zohoDeskDepartments: DEPARTMENTS,
+      });
+
+      const result = await harness.execute(context(), decision);
+
+      expect(harness.desk.createTicket).not.toHaveBeenCalled();
+      expect(result).toEqual<ActResult>({ executed: true });
+    },
+  );
+});
+
 describe('ActStage — CREATE_TICKET, επαφή', () => {
   it('δεν δημιουργεί επαφή όταν το email αντιστοιχεί σε υπάρχουσα', async () => {
     const harness = await createHarness();

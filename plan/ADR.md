@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D19), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D20), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -40,7 +40,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-sales', mode='get')
 Θεμελιώδης κανόνας του domain: τίποτα δεν πάει στα σκουπίδια σιωπηλά. Κάθε
 αμφιβολία, σφάλμα ή timeout καταλήγει σε NEEDS_REVIEW, ποτέ σε σιωπηλή απόρριψη.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D19, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D20, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
@@ -125,6 +125,11 @@ mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tok
 - Το category είναι tag, όχι πεδίο του Desk (D4) — δικό μας taxonomy 8 τιμών
   (hosting, domains, email, ssl, website, billing, technical, other). Αλλαγή
   taxonomy ίσον ένα enum και οι περιγραφές στο prompt, καμία παραμετροποίηση Desk.
+- Το τμήμα το επιλέγει το μοντέλο, από ρύθμιση (D20) — η λίστα
+  zohoDeskDepartments αντιστοιχεί key σε Zoho department id. Το μοντέλο βλέπει
+  μόνο τα key και τις περιγραφές τους, ποτέ τα ids. Κενή λίστα σημαίνει «όπως
+  πριν»: όλα στο προεπιλεγμένο τμήμα (D3). Κάτω από το
+  llmDepartmentConfidenceThreshold δεν δημιουργείται ticket — NEEDS_REVIEW.
 - priority ευθυγραμμισμένο με το picklist του Desk (D13) — Normal, Medium, High,
   χωρίς μεταφραστικό στρώμα. Το Low και το Urgent της αρχικής προδιαγραφής θα
   απορρίπτονταν από το Desk.
@@ -162,6 +167,10 @@ mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tok
   GET /api/v1/models ότι το μοντέλο έχει structured_outputs.
 - Χάνεται το αυτόματο prompt caching (D10). Μέσω OpenRouter θέλει ρητό
   cache_control και μόνο σε μοντέλα που το υποστηρίζουν — flag, default off.
+- Το system prompt δεν είναι πια module-level σταθερά (D20). Χτίζεται ανά κλήση
+  από τη λίστα τμημάτων, οπότε το caching prefix αλλάζει όταν αλλάξει η λίστα —
+  δηλαδή όταν το αποφασίσει άνθρωπος, όχι ανά email. Η εγγύηση απομόνωσης μένει:
+  η λίστα είναι έμπιστη ρύθμιση σε ξεχωριστή παράμετρο από τα δεδομένα email.
 - Χάνεται το fail-fast στο boot (D18). Η εφαρμογή σηκώνεται αρύθμιστη
   (UNCONFIGURED) αντί να κρασάρει, αλλιώς θα υπήρχε deadlock: δεν θα σηκωνόταν για
   να σερβίρει το UI που θα διόρθωνε τη ρύθμιση που την εμποδίζει να σηκωθεί. Ένα

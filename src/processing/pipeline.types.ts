@@ -75,6 +75,7 @@ export type SkipReason = (typeof SKIP_REASONS)[number];
  * | κωδικός | πότε |
  * |---|---|
  * | `LOW_CONFIDENCE` | το confidence του LLM κάτω από το `CONFIDENCE_THRESHOLD` |
+ * | `LOW_DEPARTMENT_CONFIDENCE` | το `departmentConfidence` κάτω από το `llmDepartmentConfidenceThreshold` (D20) |
  * | `LLM_UNAVAILABLE` | circuit breaker ανοιχτό ή timeout (D10) |
  * | `LLM_INVALID_OUTPUT` | η απάντηση δεν περνά το `ClassificationSchema` (schema-miss) |
  * | `LLM_ERROR` | σφάλμα του OpenRouter που δεν είναι schema-miss |
@@ -84,6 +85,7 @@ export type SkipReason = (typeof SKIP_REASONS)[number];
  */
 export const NEEDS_REVIEW_REASONS = [
   'LOW_CONFIDENCE',
+  'LOW_DEPARTMENT_CONFIDENCE',
   'LLM_UNAVAILABLE',
   'LLM_INVALID_OUTPUT',
   'LLM_ERROR',

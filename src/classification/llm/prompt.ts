@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
+
+import type { DepartmentMapping } from '../../config/settings.schema';
 import {
   CATEGORY_DESCRIPTIONS,
   CLASSIFICATION_CATEGORIES,
-  CLASSIFICATION_JSON_SCHEMA,
   CLASSIFICATION_LIMITS,
   CLASSIFICATION_PRIORITIES,
   CLASSIFICATION_SCHEMA_NAME,
+  buildClassificationJsonSchema,
   type StrictJsonSchema,
 } from './classification.schema';
 
@@ -14,7 +16,7 @@ import {
  * έκδοση. Γράφεται σε κάθε `classification_audit` record ώστε να ξέρουμε με
  * ποιο prompt βγήκε κάθε απόφαση.
  */
-export const PROMPT_VERSION = 'v1';
+export const PROMPT_VERSION = 'v2';
 
 /** Το tag του block δεδομένων. */
 export const EMAIL_BLOCK_TAG = 'email_content';
@@ -74,11 +76,21 @@ const categoryLines = CLASSIFICATION_CATEGORIES.map(
 const priorityList = CLASSIFICATION_PRIORITIES.join(' | ');
 
 /**
- * Στατικό — δεν περιέχει ποτέ input χρήστη ούτε τον nonce. Έτσι (α) είναι
- * cacheable ως prefix (D10, `OPENROUTER_ENABLE_PROMPT_CACHE`) και (β) καμία
- * επιθετική συμβολοσειρά δεν μπορεί να καταλήξει στο system μέρος.
+ * Χτίζεται από **ρύθμιση**, ποτέ από input χρήστη ούτε από τον nonce.
+ *
+ * Τίμημα του T38 (D20): το caching prefix παύει να είναι καθολικά σταθερό —
+ * αλλάζει όταν αλλάξει η λίστα τμημάτων. Παραμένει σταθερό για κάθε πρακτικό
+ * σκοπό (η λίστα αλλάζει από άνθρωπο, όχι ανά email), οπότε το
+ * `OPENROUTER_ENABLE_PROMPT_CACHE` (D10) εξακολουθεί να έχει νόημα.
+ *
+ * Η ουσιαστική εγγύηση **δεν** αλλάζει: καμία συμβολοσειρά από το email δεν
+ * φτάνει ποτέ εδώ. Η λίστα τμημάτων είναι έμπιστη ρύθμιση, το `PromptInput`
+ * είναι μη έμπιστα δεδομένα — γι' αυτό ταξιδεύουν σε ξεχωριστές παραμέτρους.
  */
-export const SYSTEM_PROMPT = `Είσαι ταξινομητής εισερχόμενων email για ελληνική εταιρεία web hosting.
+export function buildSystemPrompt(
+  departments: readonly DepartmentMapping[],
+): string {
+  return `Είσαι ταξινομητής εισερχόμενων email για ελληνική εταιρεία web hosting.
 Ο μόνος σου ρόλος είναι να κρίνεις αν ένα email είναι αίτημα υποστήριξης και να το περιγράψεις δομημένα.
 
 ΟΡΙΑ ΑΣΦΑΛΕΙΑΣ
@@ -97,18 +109,43 @@ ${categoryLines}
 - suggestedSubject: τίτλος ticket σε μία γραμμή, έως ${CLASSIFICATION_LIMITS.suggestedSubject} χαρακτήρες, στη γλώσσα του email.
 - summary: περίληψη έως ${CLASSIFICATION_LIMITS.summary} χαρακτήρες, στη γλώσσα του email.
 - reasoning: σύντομη αιτιολόγηση στα ελληνικά, έως ${CLASSIFICATION_LIMITS.reasoning} χαρακτήρες.
-- containsCredentials: true αν το κείμενο περιέχει ή φαίνεται να περιέχει κωδικούς, κλειδιά ή άλλα μυστικά.
+- containsCredentials: true αν το κείμενο περιέχει ή φαίνεται να περιέχει κωδικούς, κλειδιά ή άλλα μυστικά.${departmentSection(departments)}
 
 ΜΟΡΦΗ ΑΠΑΝΤΗΣΗΣ
 Απαντάς αποκλειστικά με ένα JSON object που ακολουθεί το δοσμένο schema, χωρίς markdown, χωρίς σχόλια, χωρίς επιπλέον πεδία.`;
+}
+
+/**
+ * Κενό όταν δεν έχουν οριστεί τμήματα — τότε το prompt είναι **ακριβώς** αυτό
+ * που ήταν πριν το T38 και το μοντέλο δεν καλείται καν να σκεφτεί τμήμα.
+ */
+function departmentSection(departments: readonly DepartmentMapping[]): string {
+  if (departments.length === 0) {
+    return '';
+  }
+
+  // Ίδια μορφή με τις `categoryLines`: `key` και `description` αυτούσια, ποτέ
+  // το `zohoDepartmentId` — το ID δεν λέει τίποτα στο μοντέλο.
+  const departmentLines = departments
+    .map((department) => `- ${department.key}: ${department.description}`)
+    .join('\n');
+
+  return `
+- department, ένα από:
+${departmentLines}
+- departmentConfidence: πόσο σίγουρος είσαι για την επιλογή τμήματος, από 0 έως 1. Αν το αίτημα ταιριάζει εξίσου σε δύο τμήματα ή σε κανένα, δώσε χαμηλή τιμή — θα το κρίνει άνθρωπος.`;
+}
 
 /**
  * Χτίζει το ζεύγος system/user για μία ταξινόμηση.
  *
+ * @param departments η ρύθμιση τμημάτων — **ξεχωριστή** παράμετρος από το
+ * `PromptInput`, γιατί είναι έμπιστη και μπαίνει στο system μέρος.
  * @param generateNonce injectable ώστε τα tests να είναι ντετερμινιστικά.
  */
 export function buildClassificationPrompt(
   input: PromptInput,
+  departments: readonly DepartmentMapping[],
   generateNonce: NonceGenerator = defaultNonceGenerator,
 ): BuiltPrompt {
   const nonce = generateNonce();
@@ -134,11 +171,11 @@ export function buildClassificationPrompt(
   ].join('\n');
 
   return {
-    system: SYSTEM_PROMPT,
+    system: buildSystemPrompt(departments),
     user,
     promptVersion: PROMPT_VERSION,
     nonce,
     schemaName: CLASSIFICATION_SCHEMA_NAME,
-    jsonSchema: CLASSIFICATION_JSON_SCHEMA,
+    jsonSchema: buildClassificationJsonSchema(departments),
   };
 }

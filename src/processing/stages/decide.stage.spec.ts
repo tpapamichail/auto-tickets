@@ -82,6 +82,22 @@ describe('decide — μετάφραση αποτελέσματος LLM σε απ
     expect(decideFromLlm(decision).decisionPath).toBe('LLM');
   });
 
+  /**
+   * Ο νέος λόγος της D20 ανήκει στην ίδια κατηγορία με το `LOW_CONFIDENCE`:
+   * το μοντέλο απάντησε και δίστασε. Αν μετρούσε ως fallback, η αναφορά δεν
+   * θα ξεχώριζε «το LLM δεν δούλεψε» από «το LLM δεν ήξερε ποιο τμήμα».
+   */
+  it('χαρακτηρίζει LLM το χαμηλό departmentConfidence — είναι κρίση του μοντέλου', () => {
+    const decision: Decision = {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_DEPARTMENT_CONFIDENCE',
+      detail: 'departmentConfidence=0.4 department=sales',
+    };
+
+    expect(decideFromLlm(decision).decisionPath).toBe('LLM');
+    expect(FALLBACK_REASONS).not.toContain('LOW_DEPARTMENT_CONFIDENCE');
+  });
+
   it.each<NeedsReviewReason>([
     'LLM_UNAVAILABLE',
     'LLM_ERROR',

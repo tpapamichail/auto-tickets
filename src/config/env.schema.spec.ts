@@ -46,6 +46,8 @@ function validEnv(): Record<string, string> {
 
     ZOHO_DESK_ORG_ID: 'desk-org-id',
     ZOHO_DESK_DEFAULT_DEPARTMENT_ID: 'default-department-id',
+    ZOHO_DESK_DEPARTMENTS:
+      '[{"key":"sales","label":"Πωλήσεις","description":"Τιμές και παραγγελίες.","zohoDepartmentId":"DEP-1"}]',
 
     TOKEN_ENCRYPTION_KEY: 'a'.repeat(64),
 
@@ -61,6 +63,7 @@ function validEnv(): Record<string, string> {
 
     LLM_SUPPORT_CONFIDENCE_THRESHOLD: '0.75',
     LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD: '0.85',
+    LLM_DEPARTMENT_CONFIDENCE_THRESHOLD: '0.7',
     LLM_CIRCUIT_BREAKER_FAILURES: '5',
     LLM_CIRCUIT_BREAKER_COOLDOWN_MS: '600000',
 
