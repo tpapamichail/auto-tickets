@@ -1,0 +1,572 @@
+import type {
+  MessageListView,
+  ProcessedMessageDetail,
+  ProcessedMessageListItem,
+} from '@auto-sales/shared';
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { TRIAGE_SEARCH_DEBOUNCE_MS, useTriageStore } from './triage';
+
+function listItem(
+  overrides: Partial<ProcessedMessageListItem> = {},
+): ProcessedMessageListItem {
+  return {
+    zohoMessageId: 'msg-1',
+    zohoThreadId: null,
+    folderId: 'folder-1',
+    fromAddress: 'pelatis@example.com',
+    subject: 'Δεν ανοίγει το site',
+    receivedTime: '2026-07-29T09:00:00.000Z',
+    status: 'TICKETED',
+    decisionPath: 'LLM',
+    deskTicketId: '1234',
+    attempts: 1,
+    shadowMode: false,
+    decision: { category: 'hosting', department: 'support', confidence: 0.9 },
+    createdAt: '2026-07-29T09:00:01.000Z',
+    updatedAt: '2026-07-29T09:00:02.000Z',
+    ...overrides,
+  };
+}
+
+function listView(
+  overrides: Partial<MessageListView> = {},
+): MessageListView {
+  return {
+    items: [listItem()],
+    total: 1,
+    page: 1,
+    pageSize: 25,
+    ...overrides,
+  };
+}
+
+function detailView(
+  overrides: Partial<ProcessedMessageDetail> = {},
+): ProcessedMessageDetail {
+  return {
+    ...listItem(),
+    decision: null,
+    lastError: null,
+    audits: [],
+    ...overrides,
+  };
+}
+
+interface FetchErrorLike extends Error {
+  statusCode?: number;
+  data?: unknown;
+}
+
+function fetchError(statusCode: number, data?: unknown): FetchErrorLike {
+  const error = new Error(`HTTP ${statusCode}`) as FetchErrorLike;
+  error.statusCode = statusCode;
+  error.data = data;
+  return error;
+}
+
+/** Οι κλήσεις που έγιναν, ως URL — εκεί φαίνεται το query string του store. */
+let calls: string[] = [];
+
+function stubFetch(
+  impl: (url: string) => Promise<unknown> = () =>
+    Promise.resolve(listView()),
+): ReturnType<typeof vi.fn> {
+  const mock = vi.fn((url: string) => {
+    calls.push(url);
+    return impl(url);
+  });
+  vi.stubGlobal('$fetch', mock);
+  return mock;
+}
+
+/** Το τελευταίο URL λίστας, σπασμένο σε params. */
+function lastQuery(): URLSearchParams {
+  const url = calls[calls.length - 1] ?? '';
+  return new URLSearchParams(url.slice(url.indexOf('?') + 1));
+}
+
+describe('useTriageStore — η λίστα', () => {
+  beforeEach(() => {
+    calls = [];
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('ξεκινά άδειο και χωρίς φίλτρα — τίποτα δεν ισχυρίζεται πριν την πρώτη απάντηση', () => {
+    const store = useTriageStore();
+
+    expect(store.listStatus).toBe('idle');
+    expect(store.items).toEqual([]);
+    expect(store.isFiltered).toBe(false);
+    expect(store.filters.page).toBe(1);
+  });
+
+  it('φορτώνει την προεπιλεγμένη προβολή με σελίδα και μέγεθος, χωρίς φίλτρα', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    await store.fetchList();
+
+    expect(calls[0]?.startsWith('/api/admin/messages?')).toBe(true);
+    expect(lastQuery().get('page')).toBe('1');
+    expect(lastQuery().get('pageSize')).toBe('25');
+    expect(lastQuery().get('status')).toBeNull();
+    expect(store.listStatus).toBe('ready');
+    expect(store.items).toHaveLength(1);
+    expect(store.total).toBe(1);
+  });
+
+  // ── URL → φίλτρα ────────────────────────────────────────────
+
+  it('παίρνει τα φίλτρα από το URL — ο σύνδεσμος /triage?status=NEEDS_REVIEW του dashboard δουλεύει', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.applyRouteQuery({ status: 'NEEDS_REVIEW' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(store.filters.status).toBe('NEEDS_REVIEW');
+    expect(lastQuery().get('status')).toBe('NEEDS_REVIEW');
+  });
+
+  it('ξαναφορτώνει όταν το URL αλλάξει — το back του browser επαναφέρει την προηγούμενη προβολή', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.applyRouteQuery({ status: 'NEEDS_REVIEW' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    store.applyRouteQuery({ status: 'SKIPPED' });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    expect(store.filters.status).toBe('SKIPPED');
+    expect(lastQuery().get('status')).toBe('SKIPPED');
+  });
+
+  it('δεν ξαναφορτώνει όταν το URL δείχνει ό,τι βλέπουμε ήδη', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.applyRouteQuery({ status: 'NEEDS_REVIEW' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    store.applyRouteQuery({ status: 'NEEDS_REVIEW' });
+    await Promise.resolve();
+
+    expect(calls).toHaveLength(1);
+  });
+
+  it('συγχρονίζει και το πεδίο αναζήτησης από το URL', () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.applyRouteQuery({ q: 'τιμολόγιο' });
+
+    expect(store.searchInput).toBe('τιμολόγιο');
+    expect(store.filters.q).toBe('τιμολόγιο');
+  });
+
+  // ── φίλτρα → URL ────────────────────────────────────────────
+
+  it('γράφει στο URL μόνο τα φίλτρα που ισχύουν', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    expect(store.routeQuery).toEqual({});
+
+    store.setFilter({ status: 'FAILED', decisionPath: 'FALLBACK' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(store.routeQuery).toEqual({
+      status: 'FAILED',
+      decisionPath: 'FALLBACK',
+    });
+  });
+
+  it('το φίλτρο ημερομηνιών ζει στο URL ως σκέτη ημερομηνία', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setFilter({ from: '2026-07-01', to: '2026-07-29' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(store.routeQuery.from).toBe('2026-07-01');
+    expect(store.routeQuery.to).toBe('2026-07-29');
+  });
+
+  it('αλλαγή φίλτρου ξαναφέρνει τη λίστα από την πρώτη σελίδα', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setPage(4);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(store.filters.page).toBe(4);
+
+    store.setFilter({ status: 'SKIPPED' });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    expect(store.filters.page).toBe(1);
+    expect(lastQuery().get('page')).toBe('1');
+    expect(store.routeQuery.page).toBeUndefined();
+  });
+
+  it('το reset καθαρίζει φίλτρα, αναζήτηση και URL', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setFilter({ status: 'SKIPPED' });
+    store.setSearch('κάτι');
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0));
+
+    store.resetFilters();
+    await vi.waitFor(() =>
+      expect(store.routeQuery).toEqual({}),
+    );
+
+    expect(store.filters.status).toBeNull();
+    expect(store.searchInput).toBe('');
+  });
+
+  // ── debounce του ελεύθερου κειμένου ─────────────────────────
+
+  it('δείχνει αμέσως ό,τι πληκτρολογείται αλλά δεν ρωτά το API πριν το debounce', async () => {
+    vi.useFakeTimers();
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setSearch('τιμ');
+
+    expect(store.searchInput).toBe('τιμ');
+    expect(calls).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(TRIAGE_SEARCH_DEBOUNCE_MS - 1);
+    expect(calls).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toHaveLength(1);
+    expect(lastQuery().get('q')).toBe('τιμ');
+  });
+
+  it('γρήγορη πληκτρολόγηση κάνει μία μόνο κλήση, με το τελευταίο κείμενο', async () => {
+    vi.useFakeTimers();
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setSearch('τ');
+    await vi.advanceTimersByTimeAsync(100);
+    store.setSearch('τιμ');
+    await vi.advanceTimersByTimeAsync(100);
+    store.setSearch('τιμολόγιο');
+    await vi.advanceTimersByTimeAsync(TRIAGE_SEARCH_DEBOUNCE_MS);
+
+    expect(calls).toHaveLength(1);
+    expect(lastQuery().get('q')).toBe('τιμολόγιο');
+    expect(store.filters.q).toBe('τιμολόγιο');
+  });
+
+  it('η αναζήτηση επιστρέφει στην πρώτη σελίδα — αλλιώς η σελίδα 4 ενός άλλου αποτελέσματος θα ήταν κενή', async () => {
+    vi.useFakeTimers();
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setPage(4);
+    await vi.advanceTimersByTimeAsync(0);
+
+    store.setSearch('τιμολόγιο');
+    await vi.advanceTimersByTimeAsync(TRIAGE_SEARCH_DEBOUNCE_MS);
+
+    expect(store.filters.page).toBe(1);
+    expect(lastQuery().get('page')).toBe('1');
+  });
+
+  // ── pagination ──────────────────────────────────────────────
+
+  it('ζητά τη σελίδα που πάτησε ο χρήστης, με server-side pagination', async () => {
+    stubFetch(() =>
+      Promise.resolve(listView({ total: 120, page: 3, pageSize: 25 })),
+    );
+    const store = useTriageStore();
+
+    store.setPage(3);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(lastQuery().get('page')).toBe('3');
+    expect(store.total).toBe(120);
+    expect(store.totalPages).toBe(5);
+  });
+
+  it('το μέγεθος σελίδας ζει κι αυτό στο URL και ξαναρχίζει από την πρώτη σελίδα', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setPage(3);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    store.setFilter({ pageSize: 50 });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    expect(store.routeQuery.pageSize).toBe('50');
+    expect(store.filters.page).toBe(1);
+  });
+
+  // ── κενό αποτέλεσμα ─────────────────────────────────────────
+
+  it('ξεχωρίζει το "δεν υπάρχουν δεδομένα" από το "τα φίλτρα δεν έπιασαν τίποτα"', async () => {
+    stubFetch(() => Promise.resolve(listView({ items: [], total: 0 })));
+    const store = useTriageStore();
+
+    await store.fetchList();
+
+    expect(store.isEmpty).toBe(true);
+    expect(store.isFiltered).toBe(false);
+
+    store.setFilter({ status: 'FAILED' });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    expect(store.isEmpty).toBe(true);
+    expect(store.isFiltered).toBe(true);
+  });
+
+  // ── σφάλματα ────────────────────────────────────────────────
+
+  it('σφάλμα δικτύου αφήνει ορατό μήνυμα αντί για σιωπηλά κενή λίστα', async () => {
+    stubFetch(() => Promise.reject(new Error('fetch failed')));
+    const store = useTriageStore();
+
+    await store.fetchList();
+
+    expect(store.listStatus).toBe('error');
+    expect(store.listError).toBeTruthy();
+    expect(store.items).toEqual([]);
+  });
+
+  it('το retry ξαναζητά την ίδια προβολή και καθαρίζει το σφάλμα', async () => {
+    let broken = true;
+    stubFetch(() =>
+      broken
+        ? Promise.reject(new Error('fetch failed'))
+        : Promise.resolve(listView()),
+    );
+    const store = useTriageStore();
+
+    store.setFilter({ status: 'FAILED' });
+    await vi.waitFor(() => expect(store.listStatus).toBe('error'));
+
+    broken = false;
+    await store.fetchList();
+
+    expect(store.listStatus).toBe('ready');
+    expect(store.listError).toBeNull();
+    expect(lastQuery().get('status')).toBe('FAILED');
+  });
+
+  it('στο 422 δείχνει ποια παράμετρος δεν έγινε δεκτή', async () => {
+    stubFetch(() =>
+      Promise.reject(
+        fetchError(422, {
+          statusCode: 422,
+          message: 'Οι παράμετροι αναζήτησης δεν είναι έγκυρες.',
+          errors: [{ param: 'status', message: 'άγνωστη τιμή "ΧΑΖΟ"' }],
+        }),
+      ),
+    );
+    const store = useTriageStore();
+
+    await store.fetchList();
+
+    expect(store.listStatus).toBe('error');
+    expect(store.listError).toContain('status');
+    expect(store.listError).toContain('άγνωστη τιμή');
+  });
+
+  it('απάντηση που ήρθε αργότερα από νεότερη δεν ξαναγράφει τη λίστα', async () => {
+    const resolvers: Array<(value: MessageListView) => void> = [];
+    stubFetch(
+      () =>
+        new Promise<MessageListView>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const store = useTriageStore();
+
+    const first = store.fetchList();
+    const second = store.fetchList();
+
+    resolvers[1]?.(listView({ items: [listItem({ subject: 'νέο' })] }));
+    await second;
+    resolvers[0]?.(listView({ items: [listItem({ subject: 'παλιό' })] }));
+    await first;
+
+    expect(store.items[0]?.subject).toBe('νέο');
+  });
+});
+
+describe('useTriageStore — η λεπτομέρεια', () => {
+  beforeEach(() => {
+    calls = [];
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('φέρνει το μήνυμα με το id του από το same-origin endpoint', async () => {
+    stubFetch(() => Promise.resolve(detailView()));
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+
+    expect(calls[0]).toBe('/api/admin/messages/msg-1');
+    expect(store.detailStatus).toBe('ready');
+    expect(store.detail?.zohoMessageId).toBe('msg-1');
+  });
+
+  it('κωδικοποιεί id με ειδικούς χαρακτήρες', async () => {
+    stubFetch(() => Promise.resolve(detailView()));
+    const store = useTriageStore();
+
+    await store.loadDetail('a/b c');
+
+    expect(calls[0]).toBe('/api/admin/messages/a%2Fb%20c');
+  });
+
+  it('στο 404 λέει "δεν βρέθηκε" — όχι σφάλμα δικτύου', async () => {
+    stubFetch(() => Promise.reject(fetchError(404, { message: 'δεν υπάρχει' })));
+    const store = useTriageStore();
+
+    await store.loadDetail('χαμένο');
+
+    expect(store.detailStatus).toBe('not-found');
+    expect(store.detail).toBeNull();
+  });
+
+  it('σε σφάλμα δικτύου δείχνει μήνυμα και ξαναδοκιμάζει το ίδιο id', async () => {
+    let broken = true;
+    stubFetch(() =>
+      broken
+        ? Promise.reject(new Error('fetch failed'))
+        : Promise.resolve(detailView({ zohoMessageId: 'msg-7' })),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-7');
+    expect(store.detailStatus).toBe('error');
+    expect(store.detailError).toBeTruthy();
+
+    broken = false;
+    await store.retryDetail();
+
+    expect(calls).toEqual([
+      '/api/admin/messages/msg-7',
+      '/api/admin/messages/msg-7',
+    ]);
+    expect(store.detailStatus).toBe('ready');
+    expect(store.detailError).toBeNull();
+  });
+
+  it('καθαρίζει την προηγούμενη λεπτομέρεια πριν φέρει άλλη — καμία ανάμειξη μηνυμάτων', async () => {
+    stubFetch((url) =>
+      url.endsWith('msg-2')
+        ? new Promise(() => {})
+        : Promise.resolve(detailView({ zohoMessageId: 'msg-1' })),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    expect(store.detail?.zohoMessageId).toBe('msg-1');
+
+    void store.loadDetail('msg-2');
+    await Promise.resolve();
+
+    expect(store.detailStatus).toBe('loading');
+    expect(store.detail).toBeNull();
+  });
+});
+
+describe('useTriageStore — οι ετικέτες τμημάτων', () => {
+  beforeEach(() => {
+    calls = [];
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('δίνει την ανθρώπινη ετικέτα του τμήματος από τις ρυθμίσεις', async () => {
+    stubFetch(() =>
+      Promise.resolve({
+        values: {
+          zohoDeskDepartments: [
+            { key: 'support', label: 'Υποστήριξη', description: '', zohoDepartmentId: '1' },
+          ],
+          llmSupportConfidenceThreshold: 0.75,
+        },
+        version: 3,
+        resolvedFrom: {},
+        ready: true,
+        problems: [],
+      }),
+    );
+    const store = useTriageStore();
+
+    await store.loadSettings();
+
+    expect(calls[0]).toBe('/api/admin/settings');
+    expect(store.departmentLabel('support')).toBe('Υποστήριξη');
+    expect(store.thresholds.llmSupportConfidenceThreshold).toBe(0.75);
+  });
+
+  it('πέφτει πίσω στο key όταν οι ρυθμίσεις δεν φορτώνουν — η λεπτομέρεια δεν χαλάει γι΄ αυτό', async () => {
+    stubFetch(() => Promise.reject(new Error('fetch failed')));
+    const store = useTriageStore();
+
+    await store.loadSettings();
+
+    expect(store.departmentLabel('support')).toBe('support');
+    expect(store.detailStatus).toBe('idle');
+  });
+
+  it('πέφτει πίσω στο key για τμήμα που δεν υπάρχει στις ρυθμίσεις', async () => {
+    stubFetch(() =>
+      Promise.resolve({
+        values: { zohoDeskDepartments: [] },
+        version: 1,
+        resolvedFrom: {},
+        ready: true,
+        problems: [],
+      }),
+    );
+    const store = useTriageStore();
+
+    await store.loadSettings();
+
+    expect(store.departmentLabel('άγνωστο')).toBe('άγνωστο');
+  });
+
+  it('δεν ξαναρωτά τις ρυθμίσεις σε κάθε άνοιγμα λεπτομέρειας', async () => {
+    stubFetch(() =>
+      Promise.resolve({
+        values: { zohoDeskDepartments: [] },
+        version: 1,
+        resolvedFrom: {},
+        ready: true,
+        problems: [],
+      }),
+    );
+    const store = useTriageStore();
+
+    await store.loadSettings();
+    await store.loadSettings();
+
+    expect(calls).toHaveLength(1);
+  });
+});
