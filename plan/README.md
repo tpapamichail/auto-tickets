@@ -92,6 +92,31 @@ graph TD
 Σειριακά, όχι παράλληλα: μοιράζονται `pipeline.types.ts` και τρέχουν
 `pnpm test` στο ίδιο working tree.
 
+### Φάση 10 — UI σε Nuxt monorepo (D21, D22, D23)
+
+```mermaid
+graph TD
+  T40[T40 monorepo] --> T41[T41 shared types]
+  T40 --> T43[T43 Nuxt skeleton]
+  T41 --> T42[T42 read endpoints]
+  T41 --> T44[T44 settings form]
+  T43 --> T44
+  T44 --> T45[T45 settings history]
+  T42 --> T46[T46 dashboard]
+  T43 --> T46
+  T42 --> T47[T47 triage explorer]
+  T43 --> T47
+  T44 --> T48[T48 docs + ADR sync]
+  T45 --> T48
+  T46 --> T48
+  T47 --> T48
+```
+
+Τα T45/T46/T47 γράφουν όλα στο `apps/web` — σειριακά στο ίδιο working
+tree, ή παράλληλα μόνο με ξεχωριστά worktrees. Τα ζεύγη api ↔ web
+(T41‖T43, T42‖T44) τρέχουν παράλληλα: διαφορετικά packages, διαφορετικά
+test commands (`--filter`).
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -116,6 +141,11 @@ graph TD
 | **15** | T34 | Το env fallback δεν διαδιδόταν — βρέθηκε από το T29 |
 | **16** | T31 | Admin API — πατά στους ελέγχους του T29 |
 | **17** | T37 → T38 → T39 | Δρομολόγηση τμήματος (D20). Σειριακά, όχι παράλληλα |
+| **18** | T40 | Μόνο του — μετακινεί όλο το δέντρο στο `apps/api` |
+| **19** | T41, T43 | shared/api ↔ web, χωρίς κοινά αρχεία |
+| **20** | T42, T44 | backend read-model ↔ φόρμα ρυθμίσεων |
+| **21** | T45, T46, T47 | Όλα στο `apps/web` — σειριακά ή ένα worktree το καθένα |
+| **22** | T48 | Τεκμηρίωση + συγχρονισμός ADR, μετά το πράσινο τέλος |
 
 > Τα T29/T30 σχεδιάστηκαν παράλληλα αλλά έτρεξαν σειριακά: δεν έχουν κοινά
 > αρχεία, όμως τρέχουν και τα δύο `pnpm test` στο ίδιο working tree, οπότε
@@ -169,6 +199,15 @@ graph TD
 | T37 | Ρύθμιση αντιστοίχισης τμημάτων | 9 | T28, T31 |
 | T38 | Το LLM επιλέγει τμήμα | 9 | T37 |
 | T39 | Δρομολόγηση του ticket στο τμήμα | 9 | T37, T38 |
+| T40 | Μετατροπή σε pnpm monorepo (`apps/api`) | 10 | — |
+| T41 | `packages/shared`: κοινοί τύποι wire contract | 10 | T40 |
+| T42 | Read-only endpoints: μηνύματα, λεπτομέρεια, στατιστικά | 10 | T41 |
+| T43 | Σκελετός Nuxt (`apps/web`): shell, proxy, health | 10 | T40 |
+| T44 | Φόρμα ρυθμίσεων: schema-driven, discovery, PUT | 10 | T41, T43 |
+| T45 | Ιστορικό ρυθμίσεων | 10 | T44 |
+| T46 | Dashboard λειτουργίας | 10 | T42, T43 |
+| T47 | Εξερεύνηση triage: λίστα και λεπτομέρεια | 10 | T42, T43 |
+| T48 | Τεκμηρίωση, runbook, συγχρονισμός ADR | 10 | T44, T45, T46, T47 |
 
 ## Ανοιχτά blockers
 
@@ -219,6 +258,11 @@ node scripts/zoho-discover.mjs --diff demo.json production.json
    > το API πάνω στο οποίο θα πατήσει — κανένα task της δεν γράφει frontend.
    > Το «επιπλέον caching» δεν καλύπτει το TTL cache του `SettingsService`,
    > που είναι ρητή απόφαση (D17).
+   >
+   > **Αναθεώρηση με τη Φάση 10.** Το UI χτίζεται πλέον εδώ (T40–T48,
+   > D21–D23). Παραμένουν non-goals: authentication χρηστών στο web
+   > (D22), οποιαδήποτε ενέργεια πάνω σε μηνύματα από το UI και ζωντανές
+   > κλήσεις Zoho ανά προβολή (D23).
    >
    > Το multi-tenancy **παραμένει** non-goal: η αποθήκευση ρυθμίσεων είναι
    > single-tenant by design (ένα singleton document).

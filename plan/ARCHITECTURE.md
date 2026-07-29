@@ -6,8 +6,38 @@
 - `zoho/*` clients είναι **χαζοί HTTP wrappers** — καμία business logic.
 - `classification/` είναι **pure** — normalized input → decision, κανένα I/O προς Zoho.
 - Η πηγή αλήθειας είναι το **Mongo**, όχι ο φάκελος email.
+- Το UI είναι **καταναλωτής του admin API** — διαβάζει το read-model της
+  Mongo μέσω proxy, ποτέ ζωντανό Zoho (D23).
 
-## Δέντρο αρχείων
+## Monorepo (D21 — Φάση 10)
+
+```
+auto-sales/
+  pnpm-workspace.yaml
+  package.json            # root scripts: delegation με --filter
+  docker-compose.yml      # mongo + redis, μένει στη ρίζα
+  scripts/                # zoho-discover κ.λπ. — zero-dep, ρίζα
+  apps/
+    api/                  # το NestJS — το δέντρο src/ παρακάτω
+    web/                  # Nuxt 4 + Nuxt UI v4 + Pinia (ssr: false)
+      app/
+        layouts/          # shell + sidebar πλοήγησης
+        pages/            # / (dashboard), /triage, /triage/[id],
+                          # /settings, /history
+        stores/           # Pinia: health, settings, discovery,
+                          # dashboard, triage, history
+        components/       # settings/, dashboard/, triage/
+      server/
+        api/[...path].ts  # Nitro proxy → api, εγχέει το bearer token
+  packages/
+    shared/               # τύποι του wire contract — καμία runtime λογική
+```
+
+Ο browser μιλά **μόνο** στο `/api/**` του Nuxt (ίδιο origin)· ο Nitro
+proxy προσθέτει το `ADMIN_BEARER_TOKEN` server-side (D22). Το web δεν
+έχει δικό του authentication — τρέχει μόνο σε localhost.
+
+## Δέντρο αρχείων (`apps/api`)
 
 ```
 src/

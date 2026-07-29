@@ -546,3 +546,76 @@ prefix (D10). Τώρα χτίζεται ανά κλήση και αλλάζει 
 είναι αδύνατο: enum και λίστα βγαίνουν από το **ίδιο** immutable snapshot του
 job (D17). Γι' αυτό το μήνυμα λέει ότι schema και ρύθμιση αποκλίνουν — είναι
 δίχτυ για μελλοντική ρωγμή στη σύζευξη, όχι χειρισμός κακής εισόδου.
+
+## D21 — Το repo γίνεται pnpm monorepo: `apps/api`, `apps/web`, `packages/shared`
+
+Το UI (Φάση 10) ζει στο ίδιο repo με το backend. Δομή:
+
+```
+auto-sales/
+  pnpm-workspace.yaml
+  package.json          # root scripts — delegation με --filter
+  docker-compose.yml    # υποδομή, μένει στη ρίζα
+  scripts/              # zoho-discover κ.λπ. — zero-dep, μένουν στη ρίζα
+  apps/
+    api/                # το υπάρχον NestJS, μετακινημένο αυτούσιο
+    web/                # Nuxt + Nuxt UI + Pinia
+  packages/
+    shared/             # κοινοί τύποι του wire contract
+```
+
+Γιατί μαζί: το UI καταναλώνει αποκλειστικά το admin API· κάθε αλλαγή στο
+συμβόλαιο (settings schema, statuses, DTOs) πρέπει να σπάει **compile**, όχι
+να ανακαλύπτεται στο runtime. Το `packages/shared` κρατά τους τύπους του
+wire contract και τα enums (statuses, categories, `DepartmentMapping`) —
+τους καταναλώνουν και τα δύο apps ως workspace dependency.
+
+Το `.env` πάει στο `apps/api/` — είναι bootstrap του backend (D17), όχι του
+repo. Το `scripts/zoho-discover.mjs` μένει στη ρίζα: είναι pre-T01 εργαλείο
+με μηδέν dependencies και δικό του `--env-file`.
+
+**Το τίμημα:** μία εφάπαξ μετακίνηση που αγγίζει κάθε path (tsconfig, jest,
+nest-cli, docs, εντολές). Γίνεται με `git mv` σε αποκλειστικό task (T40)
+χωρίς καμία αλλαγή συμπεριφοράς, ώστε το diff να είναι καθαρά μηχανικό.
+
+## D22 — UI: Nuxt SPA χωρίς δικό του authentication· το bearer token μένει στον Nitro proxy
+
+Stack: **Nuxt 4** (`apps/web`), **Nuxt UI v4**, **Pinia** (`@pinia/nuxt`),
+`ssr: false`. Είναι τοπικό εργαλείο ενός χειριστή — SSR δεν προσφέρει τίποτα
+(κανένα SEO, κανένας κρύος first paint που να μετράει) και το SPA κρατά ένα
+μόνο mental model: Pinia stores + polling.
+
+**Χωρίς login.** Το project τρέχει τοπικά· η D17 είχε ήδη σημειώσει ότι το
+authentication για UI είναι ξεχωριστή μελλοντική απόφαση — δεν την παίρνουμε
+τώρα.
+
+**Το `ADMIN_BEARER_TOKEN` δεν φτάνει ποτέ στον browser.** Ο browser μιλά
+μόνο στο `/api/**` του Nuxt· ένας catch-all Nitro server route κάνει proxy
+προς το backend και εγχέει το `Authorization` header από το runtimeConfig
+(`NUXT_ADMIN_BEARER_TOKEN`). Ο `BearerGuard` του API μένει ως έχει — το
+backend δεν χαλαρώνει επειδή απέκτησε UI.
+
+**Το τίμημα:** αν το `apps/web` εκτεθεί εκτός localhost, όλα είναι ανοιχτά
+σε όποιον βλέπει τη θύρα. Ρητός περιορισμός: dev server και τεκμηρίωση
+δένουν σε localhost· έκθεση στο δίκτυο απαιτεί πρώτα απόφαση authentication.
+
+## D23 — Το UI διαβάζει μόνο το read-model της Mongo — ποτέ ζωντανό Zoho
+
+Η εξερεύνηση triage και το dashboard πατούν σε **νέα read-only admin
+endpoints** (`GET /admin/messages`, `GET /admin/messages/:id`,
+`GET /admin/stats`) πάνω στα `processed_messages` και `classification_audit`.
+Server-side pagination και φίλτρα — ποτέ «φέρε τα όλα» στον browser.
+
+Καμία κλήση προς Zoho Mail/Desk ανά προβολή σελίδας: τα rate limits του Zoho
+ανήκουν στο pipeline, όχι σε ένα refresh του browser. Το UI δείχνει ό,τι
+κρατά η Mongo (subject, fromAddress, decision, audit) — **όχι** το σώμα του
+email, που έτσι κι αλλιώς δεν αποθηκεύεται. Μοναδική εξαίρεση ζωντανών
+κλήσεων: τα υπάρχοντα discovery endpoints (T31), on-demand μέσα από τη
+φόρμα ρυθμίσεων — εκεί ο άνθρωπος ζητά ρητά φρέσκια λίστα.
+
+**Η v1 είναι read-only.** Καμία ενέργεια πάνω σε μήνυμα (replay, approve,
+re-classify) — κάθε τέτοια πράξη θέλει δικές της αποφάσεις (idempotency,
+συνέπεια με φακέλους D16) και δική της φάση.
+
+**Το τίμημα:** ο χειριστής που θέλει να δει το πλήρες email ανοίγει το Zoho
+Mail — το UI του δίνει το `zohoMessageId` και τον φάκελο, όχι το περιεχόμενο.
