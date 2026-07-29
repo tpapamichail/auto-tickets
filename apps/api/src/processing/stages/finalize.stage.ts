@@ -3,17 +3,23 @@ import { Injectable, Logger } from '@nestjs/common';
 import { MetricsService } from '../../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../../persistence/repositories/processed-message.repository';
 import { Decision, PipelineContext } from '../pipeline.types';
-import { ActResult, ActStage } from './act.stage';
+import {
+  ActResult,
+  ActStage,
+  DispositionAction,
+  DispositionResult,
+} from './act.stage';
 import { DecisionOutcome, statusFor } from './decide.stage';
 
 /**
  * Το τελευταίο stage — και το μόνο σημείο όπου κλειδώνει η **σειρά**:
  *
  * 1. Εγγραφή στο `processed_messages` (status, μονοπάτι, ticket, shadow mode).
- * 2. **Μόνο μετά**, μετακίνηση του email στον φάκελο που του αναλογεί.
- * 3. Αποτυχία της μετακίνησης → `warn` και τέλος. Το status **δεν** αλλάζει.
+ * 2. **Μόνο μετά**, η έκβαση του email: μετακίνηση σε φάκελο, ετικέτα ή και
+ *    τα δύο, ανάλογα με το disposition της απόφασης (D24).
+ * 3. Αποτυχία της έκβασης → `warn` και τέλος. Το status **δεν** αλλάζει.
  * 4. Status που **δεν έγινε δεκτό** (το repository αρνείται `SKIPPED` πάνω σε
- *    μήνυμα που περιμένει ανθρώπινη κρίση) → `warn` και καμία μετακίνηση.
+ *    μήνυμα που περιμένει ανθρώπινη κρίση) → `warn` και καμία έκβαση.
  *
  * Γιατί αυτή η σειρά και όχι η αντίστροφη (που θα ήταν φυσικότερη, αφού το
  * `act` έχει ήδη μιλήσει στο Zoho): η Mongo είναι η πηγή αλήθειας, ο φάκελος
@@ -26,9 +32,9 @@ import { DecisionOutcome, statusFor } from './decide.stage';
  *   **και** στην αναφορά (χωρίς τελικό status) — ακριβώς η σιωπηλή απώλεια
  *   που όλη η σχεδίαση αποφεύγει.
  *
- * Η ίδια λογική δικαιολογεί και το ότι η αποτυχία του Mongo **ακυρώνει** τη
- * μετακίνηση: χωρίς γραμμένο status, το email πρέπει να μείνει εκεί που το
- * βλέπει άνθρωπος.
+ * Η ίδια λογική δικαιολογεί και το ότι η αποτυχία του Mongo **ακυρώνει** την
+ * έκβαση: χωρίς γραμμένο status, το email πρέπει να μείνει εκεί που το βλέπει
+ * άνθρωπος, ασήμαντο.
  */
 @Injectable()
 export class FinalizeStage {
@@ -55,7 +61,7 @@ export class FinalizeStage {
     const shadowMode = !actResult.executed;
     const status = statusFor(decision.kind);
 
-    // ── Βήμα 1: Mongo. Αν σκάσει, ανεβαίνει — και δεν μετακινείται τίποτα. ──
+    // ── Βήμα 1: Mongo. Αν σκάσει, ανεβαίνει — και δεν γίνεται καμία έκβαση. ──
     const applied = await this.processedMessages.markStatus(ctx.zohoMessageId, {
       status,
       decisionPath: outcome.decisionPath,
@@ -74,7 +80,7 @@ export class FinalizeStage {
     // Το repository αρνείται μεταβάσεις που θα έσβηναν απόφαση — σήμερα το
     // `SKIPPED` πάνω σε μήνυμα που περιμένει ανθρώπινη κρίση. Τότε δεν
     // γράφτηκε τίποτα, οπότε **τίποτα δεν προχωρά**: ούτε μετρικές (θα
-    // μετρούσαν έκβαση που δεν ισχύει) ούτε — κυρίως — μετακίνηση του email.
+    // μετρούσαν έκβαση που δεν ισχύει) ούτε — κυρίως — η έκβαση του email.
     // Το να έφευγε το email από το inbox με τη Mongo να λέει κάτι άλλο είναι
     // ακριβώς η σιωπηλή απώλεια που όλη η σχεδίαση αποφεύγει.
     if (!applied) {
@@ -86,51 +92,91 @@ export class FinalizeStage {
       return;
     }
 
+    this.metrics.recordMessage(decision.kind, outcome.decisionPath, shadowMode);
+
+    // ── Βήμα 2: έκβαση. Ό,τι κι αν γίνει εδώ, το status μένει. ──
+    // Το finalize δεν διαβάζει καμία ρύθμιση μόνο του· το `disposeOf`
+    // του act stage διαβάζει μόνο του από `ctx.settings` (D17, T30).
+    const disposition = await this.dispose(ctx, decision);
+
+    // Η γραμμή γράφεται **μετά** την έκβαση, ώστε να λέει τι όντως έγινε: μετά
+    // το D24 ένα `label` και ένα `move` θα διαβάζονταν ολόιδια. Η σειρά
+    // Mongo → έκβαση δεν αγγίζεται — μόνο η στιγμή του log.
     this.logger.log(
       `[${ctx.zohoMessageId}] finalize: status=${status} ` +
         `path=${outcome.decisionPath} shadowMode=${shadowMode} ` +
-        `deskTicketId=${actResult.deskTicketId ?? '-'}` +
-        warningSuffix(actResult),
+        `deskTicketId=${actResult.deskTicketId ?? '-'} ` +
+        `έκβαση=${describeApplied(disposition.applied)}` +
+        warningSuffix(actResult, disposition),
     );
-
-    this.metrics.recordMessage(decision.kind, outcome.decisionPath, shadowMode);
-
-    // ── Βήμα 2: μετακίνηση. Ό,τι κι αν γίνει εδώ, το status μένει. ──
-    // Το finalize δεν διαβάζει καμία ρύθμιση μόνο του· το `moveForDecision`
-    // του act stage διαβάζει μόνο του από `ctx.settings` (D17, T30).
-    await this.move(ctx, decision);
   }
 
   /**
-   * Η μετακίνηση δεν επιτρέπεται να ακυρώσει το finalize με κανέναν τρόπο —
-   * ούτε με επιστρεφόμενο warning ούτε με εξαίρεση. Το `act` stage την κάνει
-   * ήδη μη μοιραία· το `try/catch` εδώ καλύπτει το ενδεχόμενο να αλλάξει αυτό
-   * κάποτε, ώστε η εγγυημένη συμπεριφορά να μην εξαρτάται από άλλο αρχείο.
+   * Η έκβαση δεν επιτρέπεται να ακυρώσει το finalize με κανέναν τρόπο — ούτε
+   * με επιστρεφόμενο warning ούτε με εξαίρεση. Το `act` stage την κάνει ήδη μη
+   * μοιραία· το `try/catch` εδώ καλύπτει το ενδεχόμενο να αλλάξει αυτό κάποτε,
+   * ώστε η εγγυημένη συμπεριφορά να μην εξαρτάται από άλλο αρχείο.
    */
-  private async move(ctx: PipelineContext, decision: Decision): Promise<void> {
+  private async dispose(
+    ctx: PipelineContext,
+    decision: Decision,
+  ): Promise<DispositionResult> {
     try {
-      const result = await this.act.moveForDecision(ctx, decision);
+      const result = await this.act.disposeOf(ctx, decision);
+      const warnings = result.warnings ?? [];
 
-      if (result.warning !== undefined) {
-        const outcome = result.moved
-          ? `η μετακίνηση έγινε, αλλά ${result.warning}`
-          : `η μετακίνηση δεν έγινε (${result.warning})`;
+      if (warnings.length > 0) {
+        // Σε `both` μπορεί να έγινε το ένα σκέλος και να απέτυχε το άλλο — η
+        // γραμμή το λέει, αλλιώς το warning διαβάζεται ως ολική αποτυχία.
+        const done =
+          result.applied.length > 0
+            ? `η έκβαση εκτελέστηκε εν μέρει (${describeApplied(result.applied)})`
+            : 'η έκβαση δεν εκτελέστηκε';
+
         this.logger.warn(
-          `[${ctx.zohoMessageId}] ${outcome} — το status παραμένει αυτό που γράφτηκε.`,
+          `[${ctx.zohoMessageId}] ${done}: ${warnings.join(',')} — ` +
+            'το status παραμένει αυτό που γράφτηκε.',
         );
       }
+
+      return result;
     } catch (error) {
       this.logger.warn(
-        `[${ctx.zohoMessageId}] Η μετακίνηση του email απέτυχε ` +
+        `[${ctx.zohoMessageId}] Η έκβαση του email απέτυχε ` +
           `(${describe(error)}) — το status παραμένει αυτό που γράφτηκε.`,
       );
+      return { applied: [] };
     }
   }
 }
 
-/** Τα warnings του act γίνονται ορατά στη γραμμή του finalize, ως κωδικοί. */
-function warningSuffix(actResult: ActResult): string {
-  const warnings = actResult.warnings ?? [];
+/** Τι όντως έγινε με το μήνυμα, σε λέξεις που διαβάζει άνθρωπος (D24). */
+function describeApplied(applied: readonly DispositionAction[]): string {
+  const label = applied.includes('label');
+  const move = applied.includes('move');
+
+  if (label && move) {
+    return 'και τα δύο';
+  }
+  if (label) {
+    return 'ετικέτα';
+  }
+  return move ? 'μετακίνηση' : 'καμία';
+}
+
+/**
+ * Τα warnings του act **και** της έκβασης γίνονται ορατά στη γραμμή του
+ * finalize, ως κωδικοί. Σε μία λίστα: όποιος διαβάζει τη γραμμή θέλει να δει
+ * ό,τι πήγε στραβά στο μήνυμα, όχι σε ποιο βήμα ανήκε.
+ */
+function warningSuffix(
+  actResult: ActResult,
+  disposition: DispositionResult,
+): string {
+  const warnings = [
+    ...(actResult.warnings ?? []),
+    ...(disposition.warnings ?? []),
+  ];
   return warnings.length > 0 ? ` warnings=${warnings.join(',')}` : '';
 }
 

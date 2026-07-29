@@ -1,6 +1,7 @@
 import type { SettingsFormField } from '@auto-sales/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
+import { nextTick } from 'vue';
 
 import type { DiscoveryEntry } from '~/stores/discovery';
 import SettingControl from './SettingControl.vue';
@@ -149,6 +150,139 @@ describe('SettingControl — dispatch ανά τύπο', () => {
       true,
     );
     expect(wrapper.text()).toContain('Το OpenRouter δεν απάντησε');
+  });
+
+  it('label-select με έτοιμη λίστα discovery → επιλογή, όχι πληκτρολόγηση', async () => {
+    const wrapper = await mount(
+      { key: 'zohoMailReviewLabelId', control: { type: 'label-select' } },
+      'lbl-1',
+      {
+        discovery: {
+          status: 'ready',
+          options: [{ value: 'lbl-1', label: 'NEEDS_REVIEW' }],
+          error: null,
+        },
+      },
+    );
+
+    expect(wrapper.find('[data-testid="control-select"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="control-select-free"]').exists()).toBe(
+      false,
+    );
+  });
+
+  it('label-select όταν το discovery αποτυγχάνει (D24: λείπει scope) → ελεύθερη εισαγωγή, με μήνυμα, και η τιμή αποθηκεύεται', async () => {
+    const wrapper = await mount(
+      { key: 'zohoMailReviewLabelId', control: { type: 'label-select' } },
+      '',
+      {
+        discovery: {
+          status: 'error',
+          options: [],
+          error: 'Το Zoho Mail δεν απάντησε (HTTP 401). Έλεγξε τα credentials.',
+        },
+      },
+    );
+
+    const freeInput = wrapper.find('[data-testid="control-select-free"]');
+    expect(freeInput.exists()).toBe(true);
+    expect(wrapper.text()).toContain('Το Zoho Mail δεν απάντησε');
+
+    await freeInput.setValue('lbl-χειροκίνητο');
+
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([
+      'lbl-χειροκίνητο',
+    ]);
+  });
+
+  it('choice → select με ακριβώς τις επιλογές του control.options, αγνοεί το discovery', async () => {
+    const wrapper = await mount(
+      {
+        key: 'zohoMailReviewDisposition',
+        control: {
+          type: 'choice',
+          options: [
+            { value: 'move', label: 'Μετακίνηση σε φάκελο' },
+            { value: 'label', label: 'Ετικέτα' },
+            { value: 'both', label: 'Και τα δύο' },
+          ],
+        },
+      },
+      'label',
+      {
+        discovery: {
+          status: 'ready',
+          options: [{ value: 'label', label: 'ΞΕΝΗ ΕΤΙΚΕΤΑ ΑΠΟ DISCOVERY' }],
+          error: null,
+        },
+      },
+    );
+
+    const choice = wrapper.find('[data-testid="control-choice"]');
+    expect(choice.exists()).toBe(true);
+    // Δείχνει το label του option, ποτέ την ωμή τιμή.
+    expect(choice.text()).toContain('Ετικέτα');
+    expect(choice.text()).not.toContain('ΞΕΝΗ ΕΤΙΚΕΤΑ ΑΠΟ DISCOVERY');
+
+    // Κανένα από τα κομμάτια του γενικού discovery select.
+    expect(wrapper.find('[data-testid="control-select"]').exists()).toBe(
+      false,
+    );
+    expect(
+      wrapper.find('[data-testid="control-select-free"]').exists(),
+    ).toBe(false);
+    expect(wrapper.find('[data-testid="control-refresh"]').exists()).toBe(
+      false,
+    );
+  });
+
+  it('choice δεν δείχνει ποτέ το μήνυμα σφάλματος discovery — δεν έχει discovery να αποτύχει', async () => {
+    const wrapper = await mount(
+      {
+        control: {
+          type: 'choice',
+          options: [{ value: 'move', label: 'Μετακίνηση' }],
+        },
+      },
+      'move',
+      {
+        discovery: {
+          status: 'error',
+          options: [],
+          error: 'ΚΑΤΙ ΠΟΥ ΔΕΝ ΠΡΕΠΕΙ ΝΑ ΦΑΝΕΙ',
+        },
+      },
+    );
+
+    expect(wrapper.text()).not.toContain('ΚΑΤΙ ΠΟΥ ΔΕΝ ΠΡΕΠΕΙ ΝΑ ΦΑΝΕΙ');
+  });
+
+  it('η επιλογή στο choice ενημερώνει το draft (v-model)', async () => {
+    const wrapper = await mount(
+      {
+        control: {
+          type: 'choice',
+          options: [
+            { value: 'move', label: 'Μετακίνηση' },
+            { value: 'label', label: 'Ετικέτα' },
+            { value: 'both', label: 'Και τα δύο' },
+          ],
+        },
+      },
+      'move',
+    );
+
+    await wrapper.find('[data-testid="control-choice"]').trigger('click');
+    await nextTick();
+
+    const option = Array.from(document.querySelectorAll('[role="option"]')).find(
+      (element) => element.textContent?.includes('Ετικέτα'),
+    );
+    expect(option).toBeDefined();
+    option!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await nextTick();
+
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['label']);
   });
 
   it('το κουμπί ανανέωσης ζητά ρητά νέα λίστα από το Zoho/OpenRouter', async () => {

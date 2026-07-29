@@ -36,13 +36,16 @@ import {
   ActResult,
   ActStage,
   DESCRIPTION_FALLBACK,
-  MoveResult,
+  DispositionResult,
 } from './act.stage';
 
 const DEPARTMENT_ID = 'dept-1';
 const REVIEW_FOLDER_ID = 'folder-review';
 const TICKETED_FOLDER_ID = 'folder-ticketed';
 const SKIPPED_FOLDER_ID = 'folder-skipped';
+const REVIEW_LABEL_ID = 'label-review';
+const TICKETED_LABEL_ID = 'label-ticketed';
+const SKIPPED_LABEL_ID = 'label-skipped';
 
 /** Το πλήρες κείμενο — πάει στο Desk. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -80,7 +83,7 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
       fromName: 'Μαρία Παπαδοπούλου',
     },
-    // Placeholder — το harness.execute/moveForDecision αντικαθιστά αυτή την
+    // Placeholder — το harness.execute/disposeOf αντικαθιστά αυτή την
     // τιμή με το settingsStub() του συγκεκριμένου test πριν καλέσει το stage
     // (D17, T30). Υπάρχει εδώ μόνο ώστε το context() να παράγει πάντα valid
     // `PipelineContext`.
@@ -173,6 +176,12 @@ function settingsStub(overrides: SettingsOverrides = {}): SettingsSnapshot {
     zohoMailReviewFolderId: REVIEW_FOLDER_ID,
     zohoMailTicketedFolderId: TICKETED_FOLDER_ID,
     zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
+    // Οι ετικέτες είναι ρυθμισμένες παντού· τα dispositions **όχι** — η
+    // απουσία τους είναι ακριβώς η προεπιλογή του D24 (`move`), και τα
+    // υπάρχοντα tests μετακίνησης πρέπει να περνούν χωρίς να τη δηλώνουν.
+    zohoMailReviewLabelId: REVIEW_LABEL_ID,
+    zohoMailTicketedLabelId: TICKETED_LABEL_ID,
+    zohoMailSkippedLabelId: SKIPPED_LABEL_ID,
   };
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
@@ -203,20 +212,26 @@ interface Harness {
    * συμπεριφορά και όχι για το πού ζει το snapshot.
    */
   execute: (ctx: PipelineContext, decision: Decision) => Promise<ActResult>;
-  moveForDecision: (
+  disposeOf: (
     ctx: PipelineContext,
     decision: Decision,
-  ) => Promise<MoveResult>;
+  ) => Promise<DispositionResult>;
   /** **Κάθε** μέθοδος του Desk client — καμία δεν λείπει από τον έλεγχο. */
   desk: DeskMocks;
   mail: {
     moveToFolder: jest.Mock<Promise<void>, [string, string]>;
+    applyLabel: jest.Mock<Promise<void>, [string, string]>;
     markAsRead: jest.Mock<Promise<void>, [string]>;
     getOriginalMessage: jest.Mock<Promise<string>, [string]>;
   };
   threadTicketMap: {
     upsert: jest.Mock<Promise<void>, [UpsertThreadTicketMapInput]>;
   };
+  /**
+   * Η **σειρά** των κλήσεων προς το Zoho Mail. Σε `both` δεν αρκεί να έγιναν
+   * και τα δύο: η ετικέτα πρέπει να προηγηθεί της μετακίνησης (D24/T51).
+   */
+  mailCalls: string[];
   /** Όλα τα mocks μαζί — για το «μηδέν κλήσεις» του shadow mode. */
   allMocks: jest.Mock[];
 }
@@ -245,11 +260,20 @@ async function createHarness(
       [string, AttachmentUpload]
     >(() => Promise.resolve(UPLOADED)),
   };
+  const mailCalls: string[] = [];
   const mail = {
-    moveToFolder: jest.fn<Promise<void>, [string, string]>(() =>
-      Promise.resolve(),
-    ),
-    markAsRead: jest.fn<Promise<void>, [string]>(() => Promise.resolve()),
+    moveToFolder: jest.fn<Promise<void>, [string, string]>(() => {
+      mailCalls.push('moveToFolder');
+      return Promise.resolve();
+    }),
+    applyLabel: jest.fn<Promise<void>, [string, string]>(() => {
+      mailCalls.push('applyLabel');
+      return Promise.resolve();
+    }),
+    markAsRead: jest.fn<Promise<void>, [string]>(() => {
+      mailCalls.push('markAsRead');
+      return Promise.resolve();
+    }),
     // Το προεπιλεγμένο μήνυμα δεν έχει κανένα part με συνημμένο: τα tests που
     // δεν μιλούν για αρχεία δεν πρέπει να αλλάζουν συμπεριφορά επειδή
     // προστέθηκε η δεύτερη κλήση.
@@ -279,11 +303,12 @@ async function createHarness(
     stage,
     settings,
     execute: (ctx, decision) => stage.execute({ ...ctx, settings }, decision),
-    moveForDecision: (ctx, decision) =>
-      stage.moveForDecision({ ...ctx, settings }, decision),
+    disposeOf: (ctx, decision) =>
+      stage.disposeOf({ ...ctx, settings }, decision),
     desk,
     mail,
     threadTicketMap,
+    mailCalls,
     allMocks: [
       desk.findContactByEmail,
       desk.createContact,
@@ -292,6 +317,7 @@ async function createHarness(
       desk.addComment,
       desk.uploadAttachment,
       mail.moveToFolder,
+      mail.applyLabel,
       mail.markAsRead,
       mail.getOriginalMessage,
       threadTicketMap.upsert,
@@ -978,7 +1004,7 @@ describe('ActStage — NEEDS_REVIEW / SKIP', () => {
   );
 });
 
-describe('ActStage — moveForDecision', () => {
+describe('ActStage — disposeOf', () => {
   const needsReview: Decision = {
     kind: 'NEEDS_REVIEW',
     reason: 'LOW_CONFIDENCE',
@@ -988,25 +1014,25 @@ describe('ActStage — moveForDecision', () => {
   it('μετακινεί στον φάκελο review όσα χρειάζονται ανθρώπινη κρίση', async () => {
     const harness = await createHarness();
 
-    const result = await harness.moveForDecision(context(), needsReview);
+    const result = await harness.disposeOf(context(), needsReview);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
       REVIEW_FOLDER_ID,
     );
-    expect(result).toEqual({ moved: true, folderId: REVIEW_FOLDER_ID });
+    expect(result).toEqual({ applied: ['move'], folderId: REVIEW_FOLDER_ID });
   });
 
   it('μετακινεί στον φάκελο skipped όσα απορρίφθηκαν', async () => {
     const harness = await createHarness();
 
-    const result = await harness.moveForDecision(context(), skip);
+    const result = await harness.disposeOf(context(), skip);
 
     expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
       'msg-1',
       SKIPPED_FOLDER_ID,
     );
-    expect(result).toEqual({ moved: true, folderId: SKIPPED_FOLDER_ID });
+    expect(result).toEqual({ applied: ['move'], folderId: SKIPPED_FOLDER_ID });
   });
 
   /**
@@ -1028,53 +1054,62 @@ describe('ActStage — moveForDecision', () => {
     async (_kind, decision) => {
       const harness = await createHarness();
 
-      const result = await harness.moveForDecision(context(), decision);
+      const result = await harness.disposeOf(context(), decision);
 
       expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
         'msg-1',
         TICKETED_FOLDER_ID,
       );
-      expect(result).toEqual({ moved: true, folderId: TICKETED_FOLDER_ID });
+      expect(result).toEqual({
+        applied: ['move'],
+        folderId: TICKETED_FOLDER_ID,
+      });
     },
   );
 
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος review', async () => {
     const harness = await createHarness({ zohoMailReviewFolderId: '   ' });
 
-    const result = await harness.moveForDecision(context(), needsReview);
+    const result = await harness.disposeOf(context(), needsReview);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+    expect(result).toEqual({
+      applied: [],
+      warnings: ['FOLDER_NOT_CONFIGURED'],
+    });
   });
 
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος ticketed', async () => {
     const harness = await createHarness({ zohoMailTicketedFolderId: '' });
 
-    const result = await harness.moveForDecision(
-      context(),
-      createTicketDecision(),
-    );
+    const result = await harness.disposeOf(context(), createTicketDecision());
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+    expect(result).toEqual({
+      applied: [],
+      warnings: ['FOLDER_NOT_CONFIGURED'],
+    });
   });
 
   it('αφήνει το μήνυμα στη θέση του όταν δεν έχει ρυθμιστεί φάκελος skipped', async () => {
     const harness = await createHarness({ zohoMailSkippedFolderId: '' });
 
-    const result = await harness.moveForDecision(context(), skip);
+    const result = await harness.disposeOf(context(), skip);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({ moved: false, warning: 'FOLDER_NOT_CONFIGURED' });
+    expect(result).toEqual({
+      applied: [],
+      warnings: ['FOLDER_NOT_CONFIGURED'],
+    });
   });
 
   it('δεν πετά ποτέ όταν αποτύχει η κλήση — επιστρέφει warning', async () => {
     const harness = await createHarness();
     harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
 
-    const result = await harness.moveForDecision(context(), needsReview);
+    const result = await harness.disposeOf(context(), needsReview);
 
-    expect(result).toEqual({ moved: false, warning: 'MOVE_FAILED' });
+    expect(result).toEqual({ applied: [], warnings: ['MOVE_FAILED'] });
   });
 
   it.each(ALL_DECISIONS.map((decision) => [decision.kind, decision] as const))(
@@ -1082,10 +1117,10 @@ describe('ActStage — moveForDecision', () => {
     async (_kind, decision) => {
       const harness = await createHarness({ shadowMode: true });
 
-      const result = await harness.moveForDecision(context(), decision);
+      const result = await harness.disposeOf(context(), decision);
 
       expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-      expect(result).toEqual({ moved: false });
+      expect(result).toEqual({ applied: [] });
     },
   );
 
@@ -1096,14 +1131,14 @@ describe('ActStage — moveForDecision', () => {
       },
     });
 
-    const result = await harness.moveForDecision(context(), needsReview);
+    const result = await harness.disposeOf(context(), needsReview);
 
     expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({ moved: false });
+    expect(result).toEqual({ applied: [] });
   });
 });
 
-describe('ActStage — moveForDecision, mark as read μετά τη μετακίνηση', () => {
+describe('ActStage — disposeOf, mark as read μετά τη μετακίνηση', () => {
   const needsReview: Decision = {
     kind: 'NEEDS_REVIEW',
     reason: 'LOW_CONFIDENCE',
@@ -1112,7 +1147,7 @@ describe('ActStage — moveForDecision, mark as read μετά τη μετακί�
   it('σημαίνει το μήνυμα ως διαβασμένο μετά από επιτυχή μετακίνηση', async () => {
     const harness = await createHarness();
 
-    await harness.moveForDecision(context(), needsReview);
+    await harness.disposeOf(context(), needsReview);
 
     expect(harness.mail.markAsRead).toHaveBeenCalledWith('msg-1');
   });
@@ -1121,7 +1156,7 @@ describe('ActStage — moveForDecision, mark as read μετά τη μετακί�
     const harness = await createHarness();
     harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
 
-    await harness.moveForDecision(context(), needsReview);
+    await harness.disposeOf(context(), needsReview);
 
     expect(harness.mail.markAsRead).not.toHaveBeenCalled();
   });
@@ -1129,7 +1164,7 @@ describe('ActStage — moveForDecision, mark as read μετά τη μετακί�
   it('δεν σημαίνει τίποτα ως διαβασμένο όταν λείπει ο φάκελος', async () => {
     const harness = await createHarness({ zohoMailReviewFolderId: '' });
 
-    await harness.moveForDecision(context(), needsReview);
+    await harness.disposeOf(context(), needsReview);
 
     expect(harness.mail.markAsRead).not.toHaveBeenCalled();
   });
@@ -1138,13 +1173,304 @@ describe('ActStage — moveForDecision, mark as read μετά τη μετακί�
     const harness = await createHarness();
     harness.mail.markAsRead.mockRejectedValue(new Error('zoho κάτω'));
 
-    const result = await harness.moveForDecision(context(), needsReview);
+    const result = await harness.disposeOf(context(), needsReview);
 
     expect(result).toEqual({
-      moved: true,
+      applied: ['move'],
       folderId: REVIEW_FOLDER_ID,
-      warning: 'MARK_READ_FAILED',
+      warnings: ['MARK_READ_FAILED'],
     });
+  });
+});
+
+/**
+ * D24 (T51) — η έκβαση παύει να σημαίνει αποκλειστικά «μετακίνησε». Κάθε μία
+ * από τις τρεις εκβάσεις έχει δικό της disposition, και το stage οφείλει να
+ * καλέσει **ακριβώς** ό,τι ζητά αυτό — τίποτα λιγότερο, τίποτα παραπάνω.
+ */
+describe('ActStage — disposeOf, ετικέτα αντί για (ή μαζί με) μετακίνηση (D24)', () => {
+  /** Έκβαση → η απόφαση που την παράγει, η ρύθμισή της και οι προορισμοί της. */
+  const OUTCOMES = [
+    [
+      'review',
+      { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' },
+      'zohoMailReviewDisposition',
+      REVIEW_FOLDER_ID,
+      REVIEW_LABEL_ID,
+      'zohoMailReviewLabelId',
+    ],
+    [
+      'ticketed',
+      { kind: 'CREATE_TICKET', classification: CLASSIFICATION },
+      'zohoMailTicketedDisposition',
+      TICKETED_FOLDER_ID,
+      TICKETED_LABEL_ID,
+      'zohoMailTicketedLabelId',
+    ],
+    [
+      'skipped',
+      { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' },
+      'zohoMailSkippedDisposition',
+      SKIPPED_FOLDER_ID,
+      SKIPPED_LABEL_ID,
+      'zohoMailSkippedLabelId',
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    Decision,
+    string,
+    string,
+    string,
+    string,
+  ])[];
+
+  /** Και οι εννέα συνδυασμοί έκβασης × disposition. */
+  const COMBINATIONS = OUTCOMES.flatMap(
+    ([outcome, decision, key, folder, label]) =>
+      (['move', 'label', 'both'] as const).map(
+        (disposition) =>
+          [outcome, disposition, decision, key, folder, label] as const,
+      ),
+  );
+
+  it.each(COMBINATIONS)(
+    'η έκβαση %s με disposition %s καλεί ακριβώς τις μεθόδους που της αναλογούν',
+    async (_outcome, disposition, decision, key, folder, label) => {
+      const harness = await createHarness({ [key]: disposition });
+
+      const result = await harness.disposeOf(context(), decision);
+
+      if (disposition === 'move') {
+        expect(harness.mail.moveToFolder).toHaveBeenCalledWith('msg-1', folder);
+        expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+        expect(result).toEqual({ applied: ['move'], folderId: folder });
+        return;
+      }
+
+      if (disposition === 'label') {
+        expect(harness.mail.applyLabel).toHaveBeenCalledWith('msg-1', label);
+        // Το μήνυμα **μένει στη θέση του** — αυτός είναι όλος ο λόγος του D24.
+        expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+        expect(result).toEqual({ applied: ['label'], labelId: label });
+        return;
+      }
+
+      expect(harness.mail.applyLabel).toHaveBeenCalledWith('msg-1', label);
+      expect(harness.mail.moveToFolder).toHaveBeenCalledWith('msg-1', folder);
+      expect(result).toEqual({
+        applied: ['label', 'move'],
+        folderId: folder,
+        labelId: label,
+      });
+    },
+  );
+
+  /**
+   * Ρητή απαίτηση του D24, όχι λεπτομέρεια: το `markAsRead` υπήρχε ώστε ένα
+   * μήνυμα που **έφυγε** να μη μοιάζει αδιάβαστο στον επόμενο φάκελο. Ένα
+   * μήνυμα που μένει στο inbox και σημαίνεται διαβασμένο χάνει ακριβώς την
+   * ορατότητα για την οποία δεν μετακινήθηκε.
+   */
+  it('δεν σημαίνει το μήνυμα ως διαβασμένο σε disposition label', async () => {
+    const harness = await createHarness({ zohoMailReviewDisposition: 'label' });
+
+    await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+  });
+
+  it('σημαίνει το μήνυμα ως διαβασμένο σε disposition both, όπου όντως μετακινήθηκε', async () => {
+    const harness = await createHarness({ zohoMailReviewDisposition: 'both' });
+
+    await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(harness.mail.markAsRead).toHaveBeenCalledWith('msg-1');
+  });
+
+  /**
+   * Η σειρά δεν είναι αισθητική: αν μετακινηθεί πρώτα και μετά αποτύχει η
+   * ετικέτα, το μήνυμα έχει ήδη φύγει από τα μάτια του ανθρώπου με ελλιπή
+   * σήμανση. Η αντίστροφη σειρά αφήνει, στη χειρότερη, ένα σημασμένο μήνυμα
+   * στη θέση του — ορατό.
+   */
+  it('βάζει την ετικέτα πριν τη μετακίνηση σε disposition both', async () => {
+    const harness = await createHarness({ zohoMailSkippedDisposition: 'both' });
+
+    await harness.disposeOf(context(), {
+      kind: 'SKIP',
+      reason: 'BLOCKED_DOMAIN',
+    });
+
+    expect(harness.mailCalls).toEqual([
+      'applyLabel',
+      'moveToFolder',
+      'markAsRead',
+    ]);
+  });
+
+  it('μετακινεί κανονικά όταν αποτύχει η ετικέτα σε both', async () => {
+    const harness = await createHarness({ zohoMailReviewDisposition: 'both' });
+    harness.mail.applyLabel.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      REVIEW_FOLDER_ID,
+    );
+    expect(result).toEqual({
+      applied: ['move'],
+      folderId: REVIEW_FOLDER_ID,
+      warnings: ['LABEL_FAILED'],
+    });
+  });
+
+  it('κρατά την ετικέτα όταν αποτύχει η μετακίνηση σε both', async () => {
+    const harness = await createHarness({ zohoMailReviewDisposition: 'both' });
+    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(harness.mail.applyLabel).toHaveBeenCalledWith(
+      'msg-1',
+      REVIEW_LABEL_ID,
+    );
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      applied: ['label'],
+      labelId: REVIEW_LABEL_ID,
+      warnings: ['MOVE_FAILED'],
+    });
+  });
+
+  /** Ένα warning θα έκρυβε το άλλο — γι' αυτό ο πληθυντικός. */
+  it('επιστρέφει και τα δύο warnings όταν αποτύχουν και τα δύο σκέλη', async () => {
+    const harness = await createHarness({ zohoMailReviewDisposition: 'both' });
+    harness.mail.applyLabel.mockRejectedValue(new Error('zoho κάτω'));
+    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(result).toEqual({
+      applied: [],
+      warnings: ['LABEL_FAILED', 'MOVE_FAILED'],
+    });
+  });
+
+  it.each([
+    ['κενή', ''],
+    ['μόνο κενά', '   '],
+    ['απούσα', undefined],
+  ])(
+    'δεν καλεί ποτέ το Zoho με %s ετικέτα — LABEL_NOT_CONFIGURED',
+    async (_case, labelId) => {
+      const harness = await createHarness({
+        zohoMailSkippedDisposition: 'label',
+        zohoMailSkippedLabelId: labelId,
+      });
+
+      const result = await harness.disposeOf(context(), {
+        kind: 'SKIP',
+        reason: 'BLOCKED_DOMAIN',
+      });
+
+      expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+      expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        applied: [],
+        warnings: ['LABEL_NOT_CONFIGURED'],
+      });
+    },
+  );
+
+  it('μετακινεί κανονικά σε both ακόμη κι όταν λείπει η ετικέτα', async () => {
+    const harness = await createHarness({
+      zohoMailTicketedDisposition: 'both',
+      zohoMailTicketedLabelId: '',
+    });
+
+    const result = await harness.disposeOf(context(), createTicketDecision());
+
+    expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      applied: ['move'],
+      folderId: TICKETED_FOLDER_ID,
+      warnings: ['LABEL_NOT_CONFIGURED'],
+    });
+  });
+
+  /** Η ετικέτα είναι εγγραφή προς τα έξω όσο και η μετακίνηση. */
+  it('δεν βάζει ετικέτα σε shadow mode', async () => {
+    const harness = await createHarness({
+      shadowMode: true,
+      zohoMailReviewDisposition: 'label',
+    });
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+    expect(result).toEqual({ applied: [] });
+  });
+
+  /**
+   * Άγνωστη τιμή (παλιό snapshot, χειροκίνητη εγγραφή στη βάση) σημαίνει τη
+   * συμπεριφορά του D16, όχι «καμία ενέργεια»: ένα μήνυμα χωρίς σήμανση είναι
+   * μήνυμα που χάθηκε.
+   */
+  it.each([
+    ['άγνωστη τιμή', 'ετικετα'],
+    ['απούσα ρύθμιση', undefined],
+  ])('πέφτει πίσω στη μετακίνηση με %s disposition', async (_case, value) => {
+    const harness = await createHarness({ zohoMailReviewDisposition: value });
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      REVIEW_FOLDER_ID,
+    );
+    expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+    expect(result).toEqual({ applied: ['move'], folderId: REVIEW_FOLDER_ID });
+  });
+
+  it('θεωρεί μετακίνηση το disposition που δεν διαβάζεται', async () => {
+    const harness = await createHarness({
+      get zohoMailSkippedDisposition(): string {
+        throw new Error('το snapshot δεν φορτώθηκε');
+      },
+    });
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'SKIP',
+      reason: 'BLOCKED_DOMAIN',
+    });
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      SKIPPED_FOLDER_ID,
+    );
+    expect(result).toEqual({ applied: ['move'], folderId: SKIPPED_FOLDER_ID });
   });
 });
 

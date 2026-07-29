@@ -17,7 +17,7 @@ import { PersistenceModule } from '../persistence/persistence.module';
 import { ClassificationAuditRepository } from '../persistence/repositories/classification-audit.repository';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import { Decision, PipelineContext } from './pipeline.types';
-import { ActResult, ActStage, MoveResult } from './stages/act.stage';
+import { ActResult, ActStage, DispositionResult } from './stages/act.stage';
 import { DecisionOutcome } from './stages/decide.stage';
 import { FetchContentStage } from './stages/fetch-content.stage';
 import { FinalizeStage } from './stages/finalize.stage';
@@ -69,7 +69,7 @@ interface Harness {
   pipeline: TriagePipeline;
   complete: jest.Mock<Promise<CompletionResult>, [unknown]>;
   actExecute: jest.Mock<Promise<ActResult>, [PipelineContext, Decision]>;
-  moveForDecision: jest.Mock<Promise<MoveResult>, [PipelineContext, Decision]>;
+  disposeOf: jest.Mock<Promise<DispositionResult>, [PipelineContext, Decision]>;
   audits: ClassificationAuditRepository;
 }
 
@@ -145,11 +145,11 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
     const actExecute = jest.fn<Promise<ActResult>, [PipelineContext, Decision]>(
       () => Promise.resolve({ executed: true, deskTicketId: 'ticket-1' }),
     );
-    const moveForDecision = jest.fn<
-      Promise<MoveResult>,
+    const disposeOf = jest.fn<
+      Promise<DispositionResult>,
       [PipelineContext, Decision]
-    >(() => Promise.resolve({ moved: true }));
-    const act = { execute: actExecute, moveForDecision } as unknown as ActStage;
+    >(() => Promise.resolve({ applied: ['move'] }));
+    const act = { execute: actExecute, disposeOf } as unknown as ActStage;
 
     const fetchContent = {
       execute: () => Promise.resolve('<p>Ποιες ώρες είστε ανοιχτά;</p>'),
@@ -183,7 +183,7 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
       } as unknown as SettingsService,
     );
 
-    return { pipeline, complete, actExecute, moveForDecision, audits };
+    return { pipeline, complete, actExecute, disposeOf, audits };
   }
 
   const claim = async (): Promise<void> => {
@@ -273,11 +273,11 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
       await claim();
       await failFirstAttempt(harness);
       forgetStoredClassification();
-      harness.moveForDecision.mockClear();
+      harness.disposeOf.mockClear();
 
       await harness.pipeline.run(MESSAGE_ID);
 
-      expect(harness.moveForDecision).not.toHaveBeenCalled();
+      expect(harness.disposeOf).not.toHaveBeenCalled();
     });
 
     it('η μπλοκαρισμένη μετάβαση φαίνεται σε warn με το zohoMessageId', async () => {

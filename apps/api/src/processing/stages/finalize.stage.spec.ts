@@ -8,7 +8,7 @@ import {
   StatusPatch,
 } from '../../persistence/repositories/processed-message.repository';
 import { Decision, PipelineContext } from '../pipeline.types';
-import { ActResult, ActStage, MoveResult } from './act.stage';
+import { ActResult, ActStage, DispositionResult } from './act.stage';
 import { DecisionOutcome } from './decide.stage';
 import { FinalizeStage } from './finalize.stage';
 
@@ -56,12 +56,17 @@ interface Harness {
     actResult: ActResult,
   ) => Promise<void>;
   markStatus: jest.Mock<Promise<boolean>, [string, StatusPatch]>;
-  moveForDecision: jest.Mock<Promise<MoveResult>, [PipelineContext, Decision]>;
+  disposeOf: jest.Mock<Promise<DispositionResult>, [PipelineContext, Decision]>;
   recordMessage: jest.Mock<void, [string, string, boolean]>;
   order: string[];
 }
 
-function createHarness(move: MoveResult = { moved: false }): Harness {
+function createHarness(
+  disposition: DispositionResult = {
+    applied: ['move'],
+    folderId: 'folder-skipped',
+  },
+): Harness {
   const order: string[] = [];
 
   const markStatus = jest.fn<Promise<boolean>, [string, StatusPatch]>(() => {
@@ -69,19 +74,19 @@ function createHarness(move: MoveResult = { moved: false }): Harness {
     return Promise.resolve(true);
   });
 
-  const moveForDecision = jest.fn<
-    Promise<MoveResult>,
+  const disposeOf = jest.fn<
+    Promise<DispositionResult>,
     [PipelineContext, Decision]
   >(() => {
-    order.push('moveForDecision');
-    return Promise.resolve(move);
+    order.push('disposeOf');
+    return Promise.resolve(disposition);
   });
 
   const recordMessage = jest.fn<void, [string, string, boolean]>();
 
   const stage = new FinalizeStage(
     { markStatus } as unknown as ProcessedMessageRepository,
-    { moveForDecision } as unknown as ActStage,
+    { disposeOf } as unknown as ActStage,
     { recordMessage } as unknown as MetricsService,
   );
 
@@ -90,7 +95,7 @@ function createHarness(move: MoveResult = { moved: false }): Harness {
     execute: (ctx, decisionOutcome, actResult) =>
       stage.execute(ctx, decisionOutcome, actResult),
     markStatus,
-    moveForDecision,
+    disposeOf,
     recordMessage,
     order,
   };
@@ -215,7 +220,7 @@ describe('FinalizeStage — shadow mode', () => {
   });
 });
 
-describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
+describe('FinalizeStage — σειρά Mongo → έκβαση', () => {
   it('γράφει πρώτα στο Mongo και μετακινεί το email μετά', async () => {
     const harness = createHarness();
 
@@ -225,7 +230,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
       { executed: true },
     );
 
-    expect(harness.order).toEqual(['markStatus', 'moveForDecision']);
+    expect(harness.order).toEqual(['markStatus', 'disposeOf']);
   });
 
   it('δεν μετακινεί το email όταν αποτύχει η εγγραφή στο Mongo', async () => {
@@ -240,11 +245,11 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
       ),
     ).rejects.toThrow('mongo κάτω');
 
-    expect(harness.moveForDecision).not.toHaveBeenCalled();
+    expect(harness.disposeOf).not.toHaveBeenCalled();
   });
 
   it('κρατά το status που γράφτηκε όταν αποτύχει η μετακίνηση', async () => {
-    const harness = createHarness({ moved: false, warning: 'MOVE_FAILED' });
+    const harness = createHarness({ applied: [], warnings: ['MOVE_FAILED'] });
 
     await harness.execute(
       context(),
@@ -261,7 +266,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
   it('λογάρει warn — όχι error — όταν αποτύχει η μετακίνηση', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn');
     const error = jest.spyOn(Logger.prototype, 'error');
-    const harness = createHarness({ moved: false, warning: 'MOVE_FAILED' });
+    const harness = createHarness({ applied: [], warnings: ['MOVE_FAILED'] });
 
     await harness.execute(
       context(),
@@ -277,9 +282,9 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
   it('λογάρει ότι η μετακίνηση έγινε αλλά το mark-as-read απέτυχε', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn');
     const harness = createHarness({
-      moved: true,
+      applied: ['move'],
       folderId: 'folder-skipped',
-      warning: 'MARK_READ_FAILED',
+      warnings: ['MARK_READ_FAILED'],
     });
 
     await harness.execute(
@@ -297,7 +302,7 @@ describe('FinalizeStage — σειρά Mongo → μετακίνηση', () => {
 
   it('δεν αφήνει την εξαίρεση της μετακίνησης να ακυρώσει το finalize', async () => {
     const harness = createHarness();
-    harness.moveForDecision.mockRejectedValue(new Error('zoho κάτω'));
+    harness.disposeOf.mockRejectedValue(new Error('zoho κάτω'));
 
     await expect(
       harness.execute(
@@ -331,7 +336,7 @@ describe('FinalizeStage — μπλοκαρισμένη μετάβαση status',
       { executed: true },
     );
 
-    expect(harness.moveForDecision).not.toHaveBeenCalled();
+    expect(harness.disposeOf).not.toHaveBeenCalled();
   });
 
   it('δεν μετρά ως επεξεργασμένο μήνυμα που δεν γράφτηκε', async () => {
@@ -370,6 +375,64 @@ describe('FinalizeStage — μπλοκαρισμένη μετάβαση status',
         { executed: true },
       ),
     ).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * D24 (T51) — η έκβαση δεν είναι πια πάντα μετακίνηση. Η γραμμή του finalize
+ * είναι το μόνο σημείο όπου φαίνεται τι έγινε τελικά με το μήνυμα· χωρίς αυτό
+ * ένα `label` και ένα `move` διαβάζονται ολόιδια στα logs.
+ */
+describe('FinalizeStage — η γραμμή του log λέει ποια έκβαση εκτελέστηκε', () => {
+  const cases = [
+    ['μετακίνηση', { applied: ['move'], folderId: 'folder-skipped' }],
+    ['ετικέτα', { applied: ['label'], labelId: 'label-skipped' }],
+    [
+      'και τα δύο',
+      {
+        applied: ['label', 'move'],
+        folderId: 'folder-skipped',
+        labelId: 'label-skipped',
+      },
+    ],
+    ['καμία', { applied: [] }],
+  ] as const satisfies readonly (readonly [string, DispositionResult])[];
+
+  it.each(cases)('λέει «%s»', async (expected, disposition) => {
+    const log = jest.spyOn(Logger.prototype, 'log');
+    const harness = createHarness(disposition);
+
+    await harness.execute(
+      context(),
+      outcome({ kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }),
+      { executed: true },
+    );
+
+    expect(log).toHaveBeenCalled();
+    expect(String(log.mock.calls[0][0])).toContain(expected);
+  });
+
+  /**
+   * Σε `both` μπορούν να αποτύχουν και τα δύο σκέλη ανεξάρτητα — και τα δύο
+   * warnings πρέπει να φτάσουν στη γραμμή, δίπλα σε όσα έφερε το act stage.
+   */
+  it('δείχνει τα warnings της έκβασης μαζί με αυτά του act', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log');
+    const harness = createHarness({
+      applied: [],
+      warnings: ['LABEL_FAILED', 'MOVE_FAILED'],
+    });
+
+    await harness.execute(context(), outcome(CREATE_TICKET), {
+      executed: true,
+      deskTicketId: 'ticket-99',
+      warnings: ['TAG_ASSOCIATE_FAILED'],
+    });
+
+    const line = String(log.mock.calls[0][0]);
+    expect(line).toContain('TAG_ASSOCIATE_FAILED');
+    expect(line).toContain('LABEL_FAILED');
+    expect(line).toContain('MOVE_FAILED');
   });
 });
 

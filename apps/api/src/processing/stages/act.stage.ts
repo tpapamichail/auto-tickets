@@ -7,8 +7,18 @@ import {
   sanitizeSummary,
 } from '../../common/text/sanitizer';
 import { textToHtml } from '../../common/text/text-to-html';
-import { requireSetting } from '../../config/settings.types';
-import type { SettingsSnapshot } from '../../config/settings.types';
+import {
+  DISPOSITION_TARGETS,
+  dispositionOf,
+  dispositionUsesFolder,
+  dispositionUsesLabel,
+  requireSetting,
+} from '../../config/settings.types';
+import type {
+  Disposition,
+  DispositionOutcome,
+  SettingsSnapshot,
+} from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { CreateContactInput } from '../../zoho/desk/dto/contact.dto';
 import { ZohoDeskClient } from '../../zoho/desk/zoho-desk.client';
@@ -33,9 +43,17 @@ export type ActStageSettings = Pick<
   | 'shadowMode'
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoDeskDepartments'
+  // Οι τρεις εκβάσεις του D24: τι γίνεται, και πού. Μένει `Pick` — το stage
+  // βλέπει μόνο ό,τι χρειάζεται.
+  | 'zohoMailReviewDisposition'
   | 'zohoMailReviewFolderId'
+  | 'zohoMailReviewLabelId'
+  | 'zohoMailTicketedDisposition'
   | 'zohoMailTicketedFolderId'
+  | 'zohoMailTicketedLabelId'
+  | 'zohoMailSkippedDisposition'
   | 'zohoMailSkippedFolderId'
+  | 'zohoMailSkippedLabelId'
 >;
 
 /** Tag του D6 — μόνο σήμανση, το priority μένει αυτό που έκρινε το LLM. */
@@ -104,6 +122,9 @@ export const ACT_WARNINGS = [
   'THREAD_MAP_WRITE_FAILED',
   'FOLDER_NOT_CONFIGURED',
   'MOVE_FAILED',
+  /** Συμμετρικά με τα δύο από πάνω, για το σκέλος της ετικέτας (D24). */
+  'LABEL_NOT_CONFIGURED',
+  'LABEL_FAILED',
   'TAG_ASSOCIATE_FAILED',
   'MARK_READ_FAILED',
   /** Το `getOriginalMessage` του act stage απέτυχε — ticket χωρίς συνημμένα. */
@@ -126,8 +147,9 @@ export type ActWarning = (typeof ACT_WARNINGS)[number];
  *   `APPEND_TO_TICKET` (υπάρχον), ώστε το finalize να γράφει ένα πεδίο.
  * - `warnings` = ό,τι πήγε στραβά **χωρίς** να ακυρώσει την ενέργεια.
  *
- * Η **μετακίνηση** δεν εκπροσωπείται εδώ: από το T22 είναι ξεχωριστό βήμα που
- * τρέχει μετά την εγγραφή στο Mongo και επιστρέφει `MoveResult`.
+ * Η **έκβαση** (μετακίνηση, ετικέτα ή και τα δύο — D24) δεν εκπροσωπείται εδώ:
+ * από το T22 είναι ξεχωριστό βήμα που τρέχει μετά την εγγραφή στο Mongo και
+ * επιστρέφει `DispositionResult`.
  */
 export interface ActResult {
   readonly executed: boolean;
@@ -137,22 +159,33 @@ export interface ActResult {
   readonly warnings?: readonly ActWarning[];
 }
 
+/** Τα σκέλη που μπορεί να εκτελέσει μια έκβαση (D24). */
+export type DispositionAction = 'move' | 'label';
+
 /**
- * Το αποτέλεσμα της **μετακίνησης**, που είναι ξεχωριστό βήμα από την
- * εκτέλεση της απόφασης (δες `moveForDecision`). `moved: false` χωρίς
- * `warning` σημαίνει «δεν έπρεπε να γίνει μετακίνηση» — αποκλειστικά shadow
- * mode πλέον: και οι τέσσερις αποφάσεις καταλήγουν κάπου (review, ticketed
- * ή skipped) όταν το shadow mode είναι κλειστό.
+ * Το αποτέλεσμα της **έκβασης**, που είναι ξεχωριστό βήμα από την εκτέλεση
+ * της απόφασης (δες `disposeOf`).
  *
- * `moved: true` **μπορεί να συνυπάρχει** με `warning`: μετά από επιτυχή
+ * Δεν λέγεται `moved` και δεν είναι boolean, επειδή η μέθοδος **μπορεί πλέον
+ * να μη μετακινήσει τίποτα** και να έχει κάνει τη δουλειά της σωστά (D24,
+ * disposition `label`). Ένα `moved: false` που σημαίνει επιτυχία θα ήταν
+ * παγίδα για τον επόμενο αναγνώστη.
+ *
+ * Τα `applied` **μπορούν να συνυπάρχουν** με `warnings`: μετά από επιτυχή
  * μετακίνηση το μήνυμα σημαίνεται και ως διαβασμένο· αν αυτό το δεύτερο βήμα
- * αποτύχει, η μετακίνηση παραμένει επιτυχής (`moved: true`) και το
- * `warning` γίνεται `'MARK_READ_FAILED'`.
+ * αποτύχει, η μετακίνηση παραμένει επιτυχής και προστίθεται
+ * `'MARK_READ_FAILED'`.
+ *
+ * Ο **πληθυντικός** του `warnings` δεν είναι καλλωπισμός: σε `both` μπορούν να
+ * αποτύχουν και τα δύο σκέλη ανεξάρτητα, και ένα μοναδικό warning θα έκρυβε
+ * το άλλο.
  */
-export interface MoveResult {
-  readonly moved: boolean;
+export interface DispositionResult {
+  /** Τι όντως έγινε — κενό όταν shadow mode ή όταν όλα απέτυχαν. */
+  readonly applied: readonly DispositionAction[];
   readonly folderId?: string;
-  readonly warning?: ActWarning;
+  readonly labelId?: string;
+  readonly warnings?: readonly ActWarning[];
 }
 
 /**
@@ -184,7 +217,7 @@ interface PreparedAttachments {
  * Δύο επιλογές που δεν είναι προφανείς:
  *
  * 1. **Καμία αποτυχία δευτερεύουσας ενέργειας δεν ακυρώνει την κύρια.** Η
- *    εγγραφή του `thread_ticket_map` και η μετακίνηση του email γίνονται
+ *    εγγραφή του `thread_ticket_map` και η έκβαση του email γίνονται
  *    μετά την αμετάκλητη ενέργεια στο Desk· αν σκάσουν, το ticket υπάρχει
  *    ήδη. Επιστρέφουμε επιτυχία με `warning` — αλλιώς το finalize δεν θα
  *    έτρεχε ποτέ και το μήνυμα θα έμενε χωρίς status στη Mongo.
@@ -214,7 +247,7 @@ export class ActStage {
    * ένα immutable snapshot ανά job και το κουβαλά το ίδιο το context (D17,
    * T30). Ένα δικό του `await settingsService.snapshot()` μέσα στο stage θα
    * επέτρεπε στο `SHADOW_MODE` να αλλάξει ανάμεσα στην εκτέλεση της απόφασης
-   * και στη μετακίνηση του email.
+   * και στην έκβαση του email.
    */
   async execute(ctx: PipelineContext, decision: Decision): Promise<ActResult> {
     const settings = ctx.settings;
@@ -230,8 +263,8 @@ export class ActStage {
         return this.createTicket(ctx, decision.classification, settings);
       case 'APPEND_TO_TICKET':
         return this.appendToTicket(ctx, decision.deskTicketId);
-      // Καμία ενέργεια προς τα έξω: το μόνο που χρειάζονται είναι μετακίνηση,
-      // και αυτή γίνεται στο finalize — **μετά** την εγγραφή του Mongo.
+      // Καμία ενέργεια προς τα έξω: το μόνο που χρειάζονται είναι η έκβασή
+      // τους, και αυτή γίνεται στο finalize — **μετά** την εγγραφή του Mongo.
       case 'NEEDS_REVIEW':
       case 'SKIP':
         return Promise.resolve({ executed: true });
@@ -241,48 +274,50 @@ export class ActStage {
   }
 
   /**
-   * Η μετακίνηση του email, ως **ξεχωριστό βήμα** που καλεί το finalize stage
-   * αφού έχει γράψει το `processed_messages`.
+   * Η **έκβαση** του μηνύματος — μετακίνηση, ετικέτα ή και τα δύο (D24) — ως
+   * ξεχωριστό βήμα που καλεί το finalize stage αφού έχει γράψει το
+   * `processed_messages`.
    *
    * Γιατί δεν γίνεται μέσα στο `execute()`, όπου θα ήταν φυσικότερη: η σειρά
-   * «Mongo πρώτα, φάκελος μετά» είναι ρητή απαίτηση της αρχιτεκτονικής, και ο
+   * «Mongo πρώτα, έκβαση μετά» είναι ρητή απαίτηση της αρχιτεκτονικής, και ο
    * λόγος φαίνεται στο σενάριο κατάρρευσης — email που έφυγε από το inbox με
    * τη Mongo να λέει ακόμη `CLAIMED` είναι αόρατο και στον άνθρωπο και στην
    * αναφορά. Το αντίστροφο (status γραμμένο, email στο inbox) δεν χάνει
-   * τίποτα. Ο μόνος τρόπος να τηρηθεί η σειρά είναι η μετακίνηση να μην
-   * ανήκει στο ίδιο βήμα με την εκτέλεση της απόφασης.
+   * τίποτα. Ο μόνος τρόπος να τηρηθεί η σειρά είναι η έκβαση να μην ανήκει
+   * στο ίδιο βήμα με την εκτέλεση της απόφασης.
    *
    * Ο shadow guard επαναλαμβάνεται εδώ **επίτηδες**: αυτή η μέθοδος είναι
    * δεύτερη δημόσια είσοδος προς το Zoho Mail, και ο κανόνας «το act stage
    * είναι το μοναδικό σημείο ελέγχου του SHADOW_MODE» αφορά το stage, όχι μια
-   * συγκεκριμένη γραμμή. Και οι δύο είσοδοι περνούν από το ίδιο `isShadowMode()`.
+   * συγκεκριμένη γραμμή. Και οι δύο είσοδοι περνούν από το ίδιο
+   * `isShadowMode()`. Η ετικέτα είναι εγγραφή προς τα έξω όσο και η
+   * μετακίνηση, οπότε καλύπτεται από τον **ίδιο** guard, στην ίδια θέση.
    *
    * Οι ρυθμίσεις έρχονται από `ctx.settings`, ίδιο snapshot με το `execute()`
    * — καλούνται και οι δύο μέσα στο ίδιο job, άρα δεν υπάρχει περιθώριο να
    * δουν διαφορετική τιμή.
    */
-  async moveForDecision(
+  async disposeOf(
     ctx: PipelineContext,
     decision: Decision,
-  ): Promise<MoveResult> {
+  ): Promise<DispositionResult> {
     const settings = ctx.settings;
 
     if (this.isShadowMode(settings)) {
-      this.log(ctx, `shadow mode — καμία μετακίνηση για ${decision.kind}`);
-      return { moved: false };
+      this.log(ctx, `shadow mode — καμία έκβαση για ${decision.kind}`);
+      return { applied: [] };
     }
 
     switch (decision.kind) {
       case 'NEEDS_REVIEW':
-        return this.move(ctx, 'review', settings);
+        return this.dispose(ctx, 'review', settings);
       case 'SKIP':
-        return this.move(ctx, 'skipped', settings);
-      // Κάθε μήνυμα καταλήγει σε φάκελο, ώστε το inbox να αδειάζει — το ότι
-      // υπάρχει ήδη αντίγραφο στο Desk δεν είναι πια λόγος να μείνει στη θέση
-      // του.
+        return this.dispose(ctx, 'skipped', settings);
+      // Κάθε μήνυμα σημαίνεται — με φάκελο, ετικέτα ή και τα δύο. Το ότι
+      // υπάρχει ήδη αντίγραφο στο Desk δεν είναι λόγος να μείνει ασήμαντο.
       case 'CREATE_TICKET':
       case 'APPEND_TO_TICKET':
-        return this.move(ctx, 'ticketed', settings);
+        return this.dispose(ctx, 'ticketed', settings);
       default:
         return assertNever(decision);
     }
@@ -618,90 +653,163 @@ export class ActStage {
     }
   }
 
-  // ── Μετακίνηση email (καλείται και για τις τέσσερις αποφάσεις) ──
+  // ── Έκβαση του email (καλείται και για τις τέσσερις αποφάσεις) ──
 
   /**
-   * Μετακίνηση του email σε φάκελο ανάλογα με την απόφαση — αυτή η μέθοδος
-   * δεν κάνει ποτέ **καμία** ενέργεια στο Desk, ό,τι κι αν προηγήθηκε στο
-   * `execute()`. Κάθε μήνυμα καταλήγει κάπου (review/ticketed/skipped),
-   * ώστε το inbox να αδειάζει· δεν υπάρχει πια απόφαση που να αφήνει το
-   * μήνυμα εκεί που ήταν εκτός από τις δύο αστοχίες παρακάτω.
+   * Η έκβαση ενός μηνύματος: μετακίνηση, ετικέτα ή και τα δύο, ανάλογα με το
+   * disposition της (D24). Αυτή η μέθοδος δεν κάνει ποτέ **καμία** ενέργεια
+   * στο Desk, ό,τι κι αν προηγήθηκε στο `execute()`.
    *
-   * Δύο αστοχίες αντιμετωπίζονται ίδια, γιατί έχουν την ίδια σωστή έκβαση:
-   * το μήνυμα μένει εκεί που είναι, δηλαδή ορατό σε άνθρωπο.
+   * **Η ετικέτα πρώτα, και είναι σημαντικό:** αν μετακινήσουμε πρώτα και μετά
+   * αποτύχει η ετικέτα, το μήνυμα έχει ήδη φύγει από τα μάτια του ανθρώπου με
+   * ελλιπή σήμανση. Η αντίστροφη σειρά αφήνει, στη χειρότερη, ένα μήνυμα
+   * σημασμένο στη θέση του — ορατό, δηλαδή η ασφαλής έκβαση· ίδιο σκεπτικό με
+   * τη σειρά «Mongo πρώτα, φάκελος μετά» του finalize.
    *
-   * - **Το folder id λείπει** (ανοιχτό blocker στο `plan/README.md`): δεν
-   *   στέλνουμε κενό `destfolderId` στο Zoho — θα ήταν είτε σφάλμα είτε,
-   *   χειρότερα, μετακίνηση σε λάθος φάκελο. Log `error`, καμία κλήση.
-   * - **Η κλήση αποτυγχάνει**: το Mongo είναι η πηγή αλήθειας, όχι ο
-   *   φάκελος (ARCHITECTURE.md). Log `warn` και συνεχίζουμε, ώστε το
-   *   finalize να προλάβει να γράψει το status.
+   * **Καμία αποτυχία σκέλους δεν ακυρώνει το άλλο** — ίδιο μοτίβο με όλες τις
+   * δευτερεύουσες ενέργειες του stage: try/catch, log, warning, συνέχισε.
    *
-   * Μετά από **επιτυχή** μετακίνηση το μήνυμα σημαίνεται και ως διαβασμένο
-   * (`markAsRead`) — ζητούμενο του χρήστη, ώστε ένα μήνυμα που έφυγε από το
-   * inbox να μην εμφανίζεται αδιάβαστο στον επόμενο φάκελο. Η σειρά είναι
-   * ρητά **μετά** τη μετακίνηση: αν αυτή αποτύχει, το μήνυμα μένει στο inbox
-   * αδιάβαστο και ορατό σε άνθρωπο. Αποτυχία του `markAsRead` δεν ακυρώνει
-   * τη μετακίνηση — επιστρέφουμε `moved: true` με `warning:
-   * 'MARK_READ_FAILED'`, ίδιο pattern με τις υπόλοιπες δευτερεύουσες
-   * ενέργειες του stage.
+   * Δύο αστοχίες ανά σκέλος, με την ίδια σωστή έκβαση — το μήνυμα μένει εκεί
+   * που είναι, δηλαδή ορατό σε άνθρωπο:
+   *
+   * - **Το id λείπει**: δεν στέλνουμε ποτέ κενό `destfolderId`/`labelId` στο
+   *   Zoho — θα ήταν είτε σφάλμα είτε, χειρότερα, ενέργεια σε λάθος στόχο.
+   *   Log `error`, καμία κλήση.
+   * - **Η κλήση αποτυγχάνει**: το Mongo είναι η πηγή αλήθειας, όχι ο φάκελος
+   *   (ARCHITECTURE.md). Log `warn` και συνεχίζουμε, ώστε το finalize να
+   *   προλάβει να γράψει το status.
+   *
+   * Το `markAsRead` τρέχει **μόνο** όταν η μετακίνηση όντως έγινε: υπήρχε ώστε
+   * ένα μήνυμα που **έφυγε** να μην εμφανίζεται αδιάβαστο στον επόμενο
+   * φάκελο. Σε `label` το μήνυμα μένει στο inbox και πρέπει να φαίνεται
+   * αδιάβαστο — αλλιώς χάνει ακριβώς την ορατότητα για την οποία δεν
+   * μετακινήθηκε (D24). Αποτυχία του δεν ακυρώνει τη μετακίνηση.
    */
-  private async move(
+  private async dispose(
     ctx: PipelineContext,
-    target: 'review' | 'ticketed' | 'skipped',
+    outcome: DispositionOutcome,
     settings: ActStageSettings,
-  ): Promise<MoveResult> {
-    const folderId = this.folderId(target, settings);
+  ): Promise<DispositionResult> {
+    const disposition = this.dispositionFor(outcome, settings);
+    const applied: DispositionAction[] = [];
+    const warnings: ActWarning[] = [];
+    let folderId: string | undefined;
+    let labelId: string | undefined;
 
-    if (folderId === null) {
-      this.logger.error(
-        `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένος φάκελος ${target} — ` +
-          'το μήνυμα παραμένει στο inbox, ορατό σε άνθρωπο.',
-      );
-      return { moved: false, warning: 'FOLDER_NOT_CONFIGURED' };
+    // ── Πρώτα η ετικέτα (δες σχόλιο μεθόδου για το γιατί η σειρά μετράει) ──
+    if (dispositionUsesLabel(disposition)) {
+      const id = this.targetId(outcome, 'label', settings);
+
+      if (id === null) {
+        this.logger.error(
+          `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένη ετικέτα ${outcome} — ` +
+            'το μήνυμα μένει ασήμαντο, ορατό σε άνθρωπο.',
+        );
+        warnings.push('LABEL_NOT_CONFIGURED');
+      } else {
+        try {
+          await this.mail.applyLabel(ctx.summary.messageId, id);
+          this.log(ctx, `μπήκε η ετικέτα ${outcome} (${id})`);
+          applied.push('label');
+          labelId = id;
+        } catch (error) {
+          this.logger.warn(
+            `[${ctx.zohoMessageId}] Η ετικέτα ${outcome} δεν μπήκε ` +
+              `(${describe(error)}) — το status δεν αλλάζει.`,
+          );
+          warnings.push('LABEL_FAILED');
+        }
+      }
     }
 
-    try {
-      await this.mail.moveToFolder(ctx.summary.messageId, folderId);
-    } catch (error) {
-      this.logger.warn(
-        `[${ctx.zohoMessageId}] Η μετακίνηση στον φάκελο ${target} απέτυχε ` +
-          `(${describe(error)}) — το status δεν αλλάζει.`,
-      );
-      return { moved: false, warning: 'MOVE_FAILED' };
+    // ── Μετά η μετακίνηση, και το markAsRead μόνο αν αυτή πέτυχε ──
+    if (dispositionUsesFolder(disposition)) {
+      const id = this.targetId(outcome, 'folder', settings);
+
+      if (id === null) {
+        this.logger.error(
+          `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένος φάκελος ${outcome} — ` +
+            'το μήνυμα παραμένει στο inbox, ορατό σε άνθρωπο.',
+        );
+        warnings.push('FOLDER_NOT_CONFIGURED');
+      } else {
+        try {
+          await this.mail.moveToFolder(ctx.summary.messageId, id);
+          this.log(ctx, `το μήνυμα μετακινήθηκε σε ${outcome} (${id})`);
+          applied.push('move');
+          folderId = id;
+          warnings.push(...(await this.markAsRead(ctx, outcome)));
+        } catch (error) {
+          this.logger.warn(
+            `[${ctx.zohoMessageId}] Η μετακίνηση στον φάκελο ${outcome} απέτυχε ` +
+              `(${describe(error)}) — το status δεν αλλάζει.`,
+          );
+          warnings.push('MOVE_FAILED');
+        }
+      }
     }
 
-    this.log(ctx, `το μήνυμα μετακινήθηκε σε ${target} (${folderId})`);
+    return {
+      applied,
+      ...(folderId !== undefined ? { folderId } : {}),
+      ...(labelId !== undefined ? { labelId } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
 
+  /** Μόνο μετά από **επιτυχή** μετακίνηση — ποτέ σε σκέτη ετικέτα (D24). */
+  private async markAsRead(
+    ctx: PipelineContext,
+    outcome: DispositionOutcome,
+  ): Promise<ActWarning[]> {
     try {
       await this.mail.markAsRead(ctx.summary.messageId);
+      return [];
     } catch (error) {
       this.logger.warn(
         `[${ctx.zohoMessageId}] Η σήμανση ως διαβασμένο απέτυχε ` +
-          `(${describe(error)}) — η μετακίνηση στον φάκελο ${target} έγινε κανονικά.`,
+          `(${describe(error)}) — η μετακίνηση στον φάκελο ${outcome} έγινε κανονικά.`,
       );
-      return { moved: true, folderId, warning: 'MARK_READ_FAILED' };
+      return ['MARK_READ_FAILED'];
     }
-
-    return { moved: true, folderId };
   }
 
-  /** `null` όταν το id λείπει, είναι κενό ή η ανάγνωση πετάει. */
-  private folderId(
-    target: 'review' | 'ticketed' | 'skipped',
+  /**
+   * Τι ζητά η έκβαση, με **fail-safe στο `move`** — τη συμπεριφορά του D16.
+   * Το `try/catch` καλύπτει το σενάριο «η ρύθμιση δεν διαβάζεται», ίδια
+   * σύμβαση με το {@link targetId}: άγνωστη ρύθμιση δεν αφήνει ποτέ μήνυμα
+   * χωρίς σήμανση.
+   */
+  private dispositionFor(
+    outcome: DispositionOutcome,
+    settings: ActStageSettings,
+  ): Disposition {
+    try {
+      return dispositionOf(settings, outcome);
+    } catch {
+      this.logger.error(
+        `Το disposition της έκβασης ${outcome} δεν διαβάζεται — ισχύει move.`,
+      );
+      return 'move';
+    }
+  }
+
+  /**
+   * Το id του προορισμού μιας έκβασης, φακέλου ή ετικέτας — `null` όταν
+   * λείπει, είναι κενό ή η ανάγνωση πετάει. Ποτέ κλήση με κενό id.
+   *
+   * Ποια ρύθμιση αφορά ποια έκβαση το λέει το `DISPOSITION_TARGETS`, που το
+   * μοιράζονται readiness, PUT και stage — καμία δεύτερη πηγή αλήθειας.
+   */
+  private targetId(
+    outcome: DispositionOutcome,
+    kind: 'folder' | 'label',
     settings: ActStageSettings,
   ): string | null {
     try {
-      const value = ((): string | undefined => {
-        switch (target) {
-          case 'review':
-            return settings.zohoMailReviewFolderId;
-          case 'ticketed':
-            return settings.zohoMailTicketedFolderId;
-          case 'skipped':
-            return settings.zohoMailSkippedFolderId;
-        }
-      })();
+      const value = (settings as Record<string, unknown>)[
+        DISPOSITION_TARGETS[outcome][kind]
+      ];
 
       return typeof value === 'string' && value.trim() !== '' ? value : null;
     } catch {
