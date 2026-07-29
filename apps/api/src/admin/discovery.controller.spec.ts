@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import type { LlmModelOption } from '@auto-sales/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { ZohoApiError } from '../common/errors/domain-errors';
@@ -45,8 +46,15 @@ const MODELS = [
     id: 'vendor/model-x',
     name: 'Vendor: Model X',
     supportedParameters: ['tools', 'structured_outputs'],
+    // USD **ανά token**, σε strings — έτσι ακριβώς το δίνει το OpenRouter.
+    pricing: { prompt: '0.000003', completion: '0.000015' },
   },
-  { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+  {
+    id: 'vendor/legacy',
+    name: 'Vendor: Legacy',
+    supportedParameters: [],
+    pricing: null,
+  },
 ];
 
 interface ErrorBody {
@@ -352,14 +360,95 @@ describe('DiscoveryController', () => {
           id: 'vendor/model-x',
           name: 'Vendor: Model X',
           supportsStructuredOutputs: true,
+          pricing: {
+            promptPerMillionUsd: 3,
+            completionPerMillionUsd: 15,
+          },
         },
         {
           id: 'vendor/legacy',
           name: 'Vendor: Legacy',
           supportsStructuredOutputs: false,
+          pricing: null,
         },
       ]);
     });
+
+    /**
+     * Το OpenRouter τιμολογεί **ανά token**· ο χειριστής σκέφτεται ανά
+     * εκατομμύριο. Η μετατροπή γίνεται εδώ, μία φορά, όπως και η σημαία του
+     * D10 — ο client μένει χαζός (κανόνας 2).
+     */
+    it('μετατρέπει την τιμή ανά token σε τιμή ανά εκατομμύριο tokens', async () => {
+      listModels.mockResolvedValue([
+        {
+          id: 'vendor/cheap',
+          name: 'Vendor: Cheap',
+          supportedParameters: ['structured_outputs'],
+          pricing: { prompt: '0.00000006', completion: '0.00000024' },
+        },
+      ]);
+
+      const response = await get('/admin/discovery/llm/models').expect(200);
+
+      expect((response.body as LlmModelOption[])[0]?.pricing).toEqual({
+        promptPerMillionUsd: 0.06,
+        completionPerMillionUsd: 0.24,
+      });
+    });
+
+    /**
+     * Το `0` είναι **τιμή**, όχι απουσία: δωρεάν μοντέλο. Αν το γυρίζαμε
+     * `null` θα κρύβαμε ακριβώς την πληροφορία που ενδιαφέρει περισσότερο.
+     */
+    it('κρατά το μηδέν ως μηδέν — δωρεάν μοντέλο δεν είναι άγνωστο κόστος', async () => {
+      listModels.mockResolvedValue([
+        {
+          id: 'vendor/free',
+          name: 'Vendor: Free',
+          supportedParameters: ['structured_outputs'],
+          pricing: { prompt: '0', completion: '0' },
+        },
+      ]);
+
+      const response = await get('/admin/discovery/llm/models').expect(200);
+
+      expect((response.body as LlmModelOption[])[0]?.pricing).toEqual({
+        promptPerMillionUsd: 0,
+        completionPerMillionUsd: 0,
+      });
+    });
+
+    /**
+     * Ημιτελές ή μη αριθμητικό pricing γίνεται `null` — ποτέ `0`. Το `0`
+     * σημαίνει «δωρεάν» και είναι άλλη πληροφορία από «δεν ξέρουμε» (ίδιο
+     * σκεπτικό με το τριών-τιμών `accessible` των orgs).
+     */
+    it.each([
+      ['απόν pricing', undefined],
+      ['κενό pricing', {}],
+      ['μόνο prompt', { prompt: '0.000003' }],
+      ['μόνο completion', { completion: '0.000015' }],
+      ['μη αριθμητικό', { prompt: 'δωρεάν', completion: '0.000015' }],
+      ['κενό string', { prompt: '', completion: '0.000015' }],
+      ['μη πεπερασμένο', { prompt: 'Infinity', completion: '0.000015' }],
+    ])(
+      'δίνει pricing null όταν η τιμολόγηση δεν διαβάζεται (%s)',
+      async (_label, pricing) => {
+        listModels.mockResolvedValue([
+          {
+            id: 'vendor/x',
+            name: 'Vendor: X',
+            supportedParameters: ['structured_outputs'],
+            pricing: pricing ?? null,
+          },
+        ]);
+
+        const response = await get('/admin/discovery/llm/models').expect(200);
+
+        expect((response.body as LlmModelOption[])[0]?.pricing).toBeNull();
+      },
+    );
   });
 
   describe('αποτυχία → 502, ποτέ κενή λίστα', () => {

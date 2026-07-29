@@ -137,11 +137,31 @@ export interface DeskDepartmentOption {
   readonly isDefault: boolean;
 }
 
+/**
+ * Το κόστος ενός μοντέλου, **ανά εκατομμύριο tokens** — η μονάδα με την οποία
+ * σκέφτεται ο άνθρωπος. Το OpenRouter τιμολογεί ανά token· η μετατροπή γίνεται
+ * μία φορά, στον `DiscoveryController`.
+ */
+export interface LlmModelPricing {
+  /** USD ανά 1.000.000 tokens εισόδου. */
+  readonly promptPerMillionUsd: number;
+  /** USD ανά 1.000.000 tokens εξόδου. */
+  readonly completionPerMillionUsd: number;
+}
+
 export interface LlmModelOption {
   readonly id: string;
   readonly name: string;
   /** Ο έλεγχος του D10, **ορατός πριν** την επιλογή αντί για crash μετά. */
   readonly supportsStructuredOutputs: boolean;
+  /**
+   * `null` όταν το OpenRouter δεν δίνει (ή δίνει μη αναγνώσιμη) τιμολόγηση.
+   *
+   * **Ποτέ `0` ως «άγνωστο»**: το μηδέν σημαίνει δωρεάν μοντέλο και είναι
+   * διαφορετική πληροφορία από «δεν ξέρουμε» — ίδιο σκεπτικό με το
+   * τριών-τιμών `accessible` του `DeskOrganizationOption`.
+   */
+  readonly pricing: LlmModelPricing | null;
 }
 
 // ── GET /admin/shadow-report ───────────────────────────────────

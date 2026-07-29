@@ -1,7 +1,11 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { discoverySourceOf, useDiscoveryStore } from './discovery';
+import {
+  discoverySourceOf,
+  formatModelPricing,
+  useDiscoveryStore,
+} from './discovery';
 
 interface FetchOptions {
   query?: Record<string, string>;
@@ -40,6 +44,59 @@ describe('discoverySourceOf', () => {
     expect(discoverySourceOf('text')).toBeNull();
     expect(discoverySourceOf('boolean')).toBeNull();
     expect(discoverySourceOf('string-list')).toBeNull();
+  });
+});
+
+describe('formatModelPricing', () => {
+  it('γράφει το κόστος εισόδου και εξόδου ανά εκατομμύριο tokens', () => {
+    expect(
+      formatModelPricing({
+        promptPerMillionUsd: 3,
+        completionPerMillionUsd: 15,
+      }),
+    ).toBe('$3.00/M in · $15.00/M out');
+  });
+
+  /**
+   * Τα φθηνά μοντέλα κοστίζουν κλάσματα του δολαρίου: το `$0.06`
+   * στρογγυλεμένο σε δύο δεκαδικά κρύβει τη διαφορά ανάμεσα σε `0.06` και
+   * `0.055` — ακριβώς εκεί που μετράει η σύγκριση.
+   */
+  it('δίνει τρία δεκαδικά κάτω από το δολάριο, δύο από εκεί και πάνω', () => {
+    expect(
+      formatModelPricing({
+        promptPerMillionUsd: 0.06,
+        completionPerMillionUsd: 0.24,
+      }),
+    ).toBe('$0.060/M in · $0.240/M out');
+
+    expect(
+      formatModelPricing({
+        promptPerMillionUsd: 0.055,
+        completionPerMillionUsd: 1,
+      }),
+    ).toBe('$0.055/M in · $1.00/M out');
+  });
+
+  it('λέει «δωρεάν» μόνο όταν και τα δύο σκέλη είναι μηδέν', () => {
+    expect(
+      formatModelPricing({
+        promptPerMillionUsd: 0,
+        completionPerMillionUsd: 0,
+      }),
+    ).toBe('δωρεάν');
+
+    expect(
+      formatModelPricing({
+        promptPerMillionUsd: 0,
+        completionPerMillionUsd: 15,
+      }),
+    ).toBe('$0.00/M in · $15.00/M out');
+  });
+
+  /** Άγνωστο κόστος **δεν** γράφεται — ούτε «άγνωστο», ούτε `$0.00`. */
+  it('δεν γράφει τίποτα όταν η τιμολόγηση λείπει', () => {
+    expect(formatModelPricing(null)).toBeNull();
   });
 });
 
@@ -160,8 +217,18 @@ describe('useDiscoveryStore', () => {
   it('μοντέλο χωρίς structured_outputs δείχνεται απενεργοποιημένο — το D10 φαίνεται πριν, όχι μετά', async () => {
     stubFetch(() =>
       Promise.resolve([
-        { id: 'a/b', name: 'Καλό', supportsStructuredOutputs: true },
-        { id: 'c/d', name: 'Ασύμβατο', supportsStructuredOutputs: false },
+        {
+          id: 'a/b',
+          name: 'Καλό',
+          supportsStructuredOutputs: true,
+          pricing: null,
+        },
+        {
+          id: 'c/d',
+          name: 'Ασύμβατο',
+          supportsStructuredOutputs: false,
+          pricing: null,
+        },
       ]),
     );
     const store = useDiscoveryStore();
@@ -172,6 +239,88 @@ describe('useDiscoveryStore', () => {
     expect(options[0]).toEqual({ value: 'a/b', label: 'Καλό' });
     expect(options[1]?.disabled).toBe(true);
     expect(options[1]?.hint).toContain('structured_outputs');
+  });
+
+  it('το κόστος του μοντέλου φαίνεται δίπλα στο όνομά του — επιλογή με γνώση της τιμής', async () => {
+    stubFetch(() =>
+      Promise.resolve([
+        {
+          id: 'a/b',
+          name: 'Ακριβό',
+          supportsStructuredOutputs: true,
+          pricing: { promptPerMillionUsd: 3, completionPerMillionUsd: 15 },
+        },
+        {
+          id: 'c/d',
+          name: 'Δωρεάν',
+          supportsStructuredOutputs: true,
+          pricing: { promptPerMillionUsd: 0, completionPerMillionUsd: 0 },
+        },
+      ]),
+    );
+    const store = useDiscoveryStore();
+
+    await store.load('llmModels');
+    const options = store.entry('llmModels').options;
+
+    expect(options[0]).toEqual({
+      value: 'a/b',
+      label: 'Ακριβό',
+      hint: '$3.00/M in · $15.00/M out',
+    });
+    expect(options[1]).toEqual({
+      value: 'c/d',
+      label: 'Δωρεάν',
+      hint: 'δωρεάν',
+    });
+  });
+
+  it('χωρίς τιμολόγηση δεν γράφεται καμία αναφορά κόστους — ούτε $0.00', async () => {
+    stubFetch(() =>
+      Promise.resolve([
+        {
+          id: 'a/b',
+          name: 'Άγνωστο κόστος',
+          supportsStructuredOutputs: true,
+          pricing: null,
+        },
+      ]),
+    );
+    const store = useDiscoveryStore();
+
+    await store.load('llmModels');
+
+    expect(store.entry('llmModels').options[0]).toEqual({
+      value: 'a/b',
+      label: 'Άγνωστο κόστος',
+    });
+  });
+
+  /**
+   * Το κόστος δεν αντικαθιστά την εξήγηση του D10 — προστίθεται. Και ποτέ δεν
+   * απενεργοποιεί: μπλοκάρει μόνο η έλλειψη `structured_outputs`.
+   */
+  it('το ασύμβατο μοντέλο κρατά την εξήγηση του D10 και παίρνει και το κόστος', async () => {
+    stubFetch(() =>
+      Promise.resolve([
+        {
+          id: 'c/d',
+          name: 'Ασύμβατο',
+          supportsStructuredOutputs: false,
+          pricing: { promptPerMillionUsd: 3, completionPerMillionUsd: 15 },
+        },
+      ]),
+    );
+    const store = useDiscoveryStore();
+
+    await store.load('llmModels');
+
+    expect(store.entry('llmModels').options[0]).toEqual({
+      value: 'c/d',
+      label: 'Ασύμβατο',
+      hint: 'δεν υποστηρίζει structured_outputs · $3.00/M in · $15.00/M out',
+      disabled: true,
+    });
   });
 
   it('το προεπιλεγμένο τμήμα του org σημειώνεται στη λίστα', async () => {

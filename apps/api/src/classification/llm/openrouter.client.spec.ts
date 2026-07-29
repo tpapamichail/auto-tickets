@@ -443,8 +443,14 @@ describe('OpenRouterClient — listModels', () => {
         id: MODEL,
         name: 'Vendor: Model X',
         supportedParameters: ['tools', 'structured_outputs'],
+        pricing: null,
       },
-      { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+      {
+        id: 'vendor/legacy',
+        name: 'Vendor: Legacy',
+        supportedParameters: [],
+        pricing: null,
+      },
     ]);
   });
 
@@ -456,8 +462,52 @@ describe('OpenRouterClient — listModels', () => {
     const client = await createClient();
 
     await expect(client.listModels()).resolves.toEqual([
-      { id: MODEL, name: MODEL, supportedParameters: [] },
+      { id: MODEL, name: MODEL, supportedParameters: [], pricing: null },
     ]);
+  });
+
+  /**
+   * Το `pricing` του OpenRouter είναι **strings σε USD ανά token**. Ο client
+   * δεν το μεταφράζει: η μετατροπή σε τιμή ανά εκατομμύριο είναι κρίση
+   * παρουσίασης και ζει στον controller (κανόνας 2 — ο client μένει χαζός).
+   */
+  it('περνά το pricing αυτούσιο — καμία μετατροπή, κανένα parsing', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(
+        200,
+        modelsBody([
+          {
+            id: MODEL,
+            name: 'Vendor: Model X',
+            pricing: {
+              prompt: '0.000003',
+              completion: '0.000015',
+              request: '0',
+            },
+          },
+        ]),
+      );
+
+    const client = await createClient();
+    const models = await client.listModels();
+
+    expect(models[0]?.pricing).toEqual({
+      prompt: '0.000003',
+      completion: '0.000015',
+      request: '0',
+    });
+  });
+
+  it('δίνει pricing null όταν το OpenRouter δεν στέλνει τιμολόγηση', async () => {
+    nock(HOST)
+      .get(`${BASE_PATH}/models`)
+      .reply(200, modelsBody([{ id: MODEL, name: 'Vendor: Model X' }]));
+
+    const client = await createClient();
+    const models = await client.listModels();
+
+    expect(models[0]?.pricing).toBeNull();
   });
 
   it('πετά —όχι κενή λίστα— όταν το /models απαντά με σφάλμα', async () => {

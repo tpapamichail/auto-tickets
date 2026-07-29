@@ -9,6 +9,11 @@ interface OpenRouterModelEntry {
   id?: string;
   name?: string;
   supported_parameters?: string[];
+  /**
+   * Όπως το δίνει το `GET /models`: **strings**, σε **USD ανά token**
+   * (π.χ. `"0.000003"`) — όχι ανά εκατομμύριο.
+   */
+  pricing?: { prompt?: string; completion?: string };
 }
 
 /**
@@ -18,11 +23,19 @@ interface OpenRouterModelEntry {
  * το κρίνει ο controller, όχι ο client. Έτσι η λίστα μένει πλήρης και το UI
  * δείχνει τα ασύμβατα απενεργοποιημένα με εξήγηση — ένα μοντέλο που απλώς
  * λείπει από τη λίστα διαβάζεται ως σφάλμα του συστήματος.
+ *
+ * Ίδιος κανόνας για το `pricing`: περνά όπως ήρθε — strings ανά token, χωρίς
+ * parsing και χωρίς μετατροπή. Τη μονάδα που βλέπει ο άνθρωπος την επιλέγει ο
+ * controller.
  */
 export interface OpenRouterModel {
   readonly id: string;
   readonly name: string;
   readonly supportedParameters: readonly string[];
+  readonly pricing: {
+    readonly prompt?: string;
+    readonly completion?: string;
+  } | null;
 }
 
 export interface LlmUsage {
@@ -157,6 +170,7 @@ export class OpenRouterClient {
         // Χωρίς εμπορικό όνομα, το slug είναι ό,τι καλύτερο έχουμε να δείξουμε.
         name: entry.name ?? (entry.id as string),
         supportedParameters: entry.supported_parameters ?? [],
+        pricing: entry.pricing ?? null,
       }));
   }
 

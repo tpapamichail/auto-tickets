@@ -167,8 +167,15 @@ describe('API ρυθμίσεων (e2e)', () => {
         id: 'vendor/model-x',
         name: 'Vendor: Model X',
         supportedParameters: ['structured_outputs'],
+        // USD **ανά token**, σε strings — έτσι το δίνει το OpenRouter.
+        pricing: { prompt: '0.000003', completion: '0.000015' },
       },
-      { id: 'vendor/legacy', name: 'Vendor: Legacy', supportedParameters: [] },
+      {
+        id: 'vendor/legacy',
+        name: 'Vendor: Legacy',
+        supportedParameters: [],
+        pricing: null,
+      },
     ]);
 
     const moduleRef = await Test.createTestingModule({
@@ -657,17 +664,20 @@ describe('API ρυθμίσεων (e2e)', () => {
       expect(departments.body).toEqual([
         { id: 'DEP-1', name: 'Support', isDefault: true },
       ]);
-      // Και τα δύο μοντέλα, με σημαία — κανένα δεν φιλτράρεται.
+      // Και τα δύο μοντέλα, με σημαία — κανένα δεν φιλτράρεται. Το κόστος
+      // φτάνει στο UI ανά εκατομμύριο tokens, ή `null` όταν δεν το ξέρουμε.
       expect(models.body).toEqual([
         {
           id: 'vendor/model-x',
           name: 'Vendor: Model X',
           supportsStructuredOutputs: true,
+          pricing: { promptPerMillionUsd: 3, completionPerMillionUsd: 15 },
         },
         {
           id: 'vendor/legacy',
           name: 'Vendor: Legacy',
           supportsStructuredOutputs: false,
+          pricing: null,
         },
       ]);
     });

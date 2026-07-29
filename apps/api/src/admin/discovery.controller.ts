@@ -10,6 +10,7 @@ import type {
   DeskDepartmentOption,
   DeskOrganizationOption,
   LlmModelOption,
+  LlmModelPricing,
   MailAccountOption,
   MailFolderOption,
 } from '@auto-sales/shared';
@@ -43,6 +44,7 @@ export type {
   DeskDepartmentOption,
   DeskOrganizationOption,
   LlmModelOption,
+  LlmModelPricing,
   MailAccountOption,
   MailFolderOption,
 };
@@ -196,6 +198,7 @@ export class DiscoveryController {
         supportsStructuredOutputs: model.supportedParameters.includes(
           STRUCTURED_OUTPUTS_PARAMETER,
         ),
+        pricing: perMillion(model.pricing),
       }));
     });
   }
@@ -235,6 +238,42 @@ export class DiscoveryController {
       );
     }
   }
+}
+
+/**
+ * Η τιμολόγηση του OpenRouter έρχεται σε **strings, USD ανά token**· ο
+ * χειριστής σκέφτεται σε δολάρια ανά εκατομμύριο. Η μετατροπή είναι κρίση και
+ * ζει εδώ, όπως και η σημαία του D10 (κανόνας 2 — ο client μένει χαζός).
+ *
+ * `null` όταν λείπει κάποιο από τα δύο σκέλη ή δεν διαβάζεται ως πεπερασμένος
+ * αριθμός. **Ποτέ `0` ως άγνωστο**: το μηδέν σημαίνει δωρεάν μοντέλο και είναι
+ * άλλη πληροφορία από «δεν ξέρουμε» — για τον ίδιο λόγο το κενό string δεν
+ * περνά, παρότι το `Number('')` δίνει `0`.
+ */
+function perMillion(
+  pricing: { readonly prompt?: string; readonly completion?: string } | null,
+): LlmModelPricing | null {
+  if (pricing === null || pricing === undefined) {
+    return null;
+  }
+
+  const prompt = usdPerMillion(pricing.prompt);
+  const completion = usdPerMillion(pricing.completion);
+
+  if (prompt === null || completion === null) {
+    return null;
+  }
+
+  return { promptPerMillionUsd: prompt, completionPerMillionUsd: completion };
+}
+
+function usdPerMillion(perToken: string | undefined): number | null {
+  if (typeof perToken !== 'string' || perToken.trim() === '') {
+    return null;
+  }
+
+  const value = Number(perToken);
+  return Number.isFinite(value) ? value * 1_000_000 : null;
 }
 
 /** Ποιο εξωτερικό σύστημα εξυπηρετεί το endpoint — μπαίνει στο μήνυμα. */

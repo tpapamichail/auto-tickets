@@ -2,6 +2,7 @@ import type {
   DeskDepartmentOption,
   DeskOrganizationOption,
   LlmModelOption,
+  LlmModelPricing,
   MailAccountOption,
   MailFolderOption,
   SettingControlType,
@@ -41,6 +42,48 @@ export interface DiscoveryEntry {
 }
 
 const IDLE: DiscoveryEntry = { status: 'idle', options: [], error: null };
+
+/** Ό,τι μπαίνει στο ίδιο hint χωρίζεται έτσι — μία σειρά, δύο πληροφορίες. */
+const HINT_SEPARATOR = ' · ';
+
+/**
+ * Το κόστος ενός μοντέλου σε μία γραμμή, ή `null` όταν δεν το ξέρουμε.
+ *
+ * ── Τρεις κανόνες ────────────────────────────────────────────────────
+ * 1. **Άγνωστο σημαίνει σιωπή.** `pricing: null` δεν γράφει τίποτα: ούτε
+ *    «άγνωστο κόστος» (θόρυβος σε κάθε γραμμή), ούτε `$0.00` — που θα ήταν
+ *    ψέμα, αφού το μηδέν σημαίνει δωρεάν.
+ * 2. **Δωρεάν λέγεται δωρεάν.** Δύο μηδενικά είναι η πιο χρήσιμη πληροφορία
+ *    της λίστας· δεν αξίζει να κρύβεται πίσω από `$0.00/M in · $0.00/M out`.
+ * 3. **Τρία δεκαδικά κάτω από το δολάριο.** Τα φθηνά μοντέλα κοστίζουν
+ *    κλάσματα, και το `$0.06` στρογγυλεμένο σε δύο δεκαδικά εξισώνει το
+ *    `0.055` με το `0.06` — ακριβώς εκεί που γίνεται η σύγκριση.
+ */
+export function formatModelPricing(
+  pricing: LlmModelPricing | null,
+): string | null {
+  if (pricing === null) {
+    return null;
+  }
+
+  const { promptPerMillionUsd, completionPerMillionUsd } = pricing;
+
+  if (promptPerMillionUsd === 0 && completionPerMillionUsd === 0) {
+    return 'δωρεάν';
+  }
+
+  return [
+    `${usd(promptPerMillionUsd)}/M in`,
+    `${usd(completionPerMillionUsd)}/M out`,
+  ].join(HINT_SEPARATOR);
+}
+
+function usd(value: number): string {
+  // Το `< 1` και όχι `<= 0`: το μηδέν γράφεται `$0.00` — δεν έχει κλάσμα να
+  // κρύψει, και τρία δεκαδικά μηδενικά μόνο θόρυβο προσθέτουν.
+  const decimals = value !== 0 && value < 1 ? 3 : 2;
+  return `$${value.toFixed(decimals)}`;
+}
 
 interface SourceDefinition {
   path: string;
@@ -115,20 +158,33 @@ const SOURCES: Record<DiscoverySource, SourceDefinition> = {
           : { value: department.id, label: department.name },
       ),
   },
-  /** Ίδιο μοτίβο με τα orgs: όλα ορατά, το ασύμβατο απενεργοποιημένο (D10). */
+  /**
+   * Ίδιο μοτίβο με τα orgs: όλα ορατά, το ασύμβατο απενεργοποιημένο (D10).
+   *
+   * Το κόστος **προστίθεται** στο hint — δεν αντικαθιστά την εξήγηση της
+   * ασυμβατότητας — και ποτέ δεν απενεργοποιεί επιλογή: μπλοκάρει μόνο η
+   * έλλειψη `structured_outputs`, γιατί μόνο αυτή στέλνει κάθε email σε
+   * `NEEDS_REVIEW`. Ένα ακριβό μοντέλο είναι απόφαση του χειριστή.
+   */
   llmModels: {
     path: '/api/admin/discovery/llm/models',
     map: (raw) =>
-      (raw as LlmModelOption[]).map((model) =>
-        model.supportsStructuredOutputs
-          ? { value: model.id, label: model.name }
-          : {
-              value: model.id,
-              label: model.name,
-              hint: 'δεν υποστηρίζει structured_outputs',
-              disabled: true,
-            },
-      ),
+      (raw as LlmModelOption[]).map((model) => {
+        const price = formatModelPricing(model.pricing);
+        const parts = [
+          model.supportsStructuredOutputs
+            ? null
+            : 'δεν υποστηρίζει structured_outputs',
+          price,
+        ].filter((part): part is string => part !== null);
+
+        return {
+          value: model.id,
+          label: model.name,
+          ...(parts.length > 0 ? { hint: parts.join(HINT_SEPARATOR) } : {}),
+          ...(model.supportsStructuredOutputs ? {} : { disabled: true }),
+        };
+      }),
   },
 };
 
