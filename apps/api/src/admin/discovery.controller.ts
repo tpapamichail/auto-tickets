@@ -61,9 +61,17 @@ interface CacheEntry {
  * 1. **Ποτέ κενή λίστα σε αποτυχία.** Κενή λίστα σημαίνει «δεν υπάρχουν
  *    φάκελοι» και στέλνει τον χρήστη να ψάχνει λάθος πράγμα· κάθε αποτυχία
  *    γίνεται `502` με σαφή αιτία.
- * 2. **Τα μοντέλα επιστρέφονται όλα, με σημαία.** Το φιλτράρισμα των
- *    ασύμβατων θα έκανε ένα μοντέλο που λείπει να διαβάζεται ως σφάλμα του
- *    συστήματος. Η σημαία υπολογίζεται **εδώ** — ο client μένει χαζός.
+ * 2. **Τα υποψήφια μοντέλα επιστρέφονται όλα, με σημαία — τα σίγουρα μη
+ *    υποψήφια όχι.** Ένα *υποψήφιο* LLM που λείπει από τη λίστα διαβάζεται ως
+ *    σφάλμα του συστήματος (γι' αυτό τα ασύμβατα με `structured_outputs`
+ *    μένουν ορατά, απενεργοποιημένα με εξήγηση — η σημαία υπολογίζεται
+ *    **εδώ**, ο client μένει χαζός). Ένας image/audio generator ή
+ *    auto-router **δεν είναι υποψήφιος ποτέ** — δηλώνει `structured_outputs`
+ *    σαν κανονικό LLM, αλλά ταξινόμηση email σε αυτόν δεν είναι επιλογή που
+ *    πρέπει να φαίνεται καν. Αυτά φιλτράρονται έξω με βάση το
+ *    `architecture.output_modalities` (`producesOnlyText`): η ασυμβατότητα
+ *    του D10 εξακολουθεί να σημαδεύεται και όχι να κρύβεται, γιατί εκεί
+ *    πρόκειται για πραγματικό LLM.
  * 3. **Τίποτα ακατέργαστο προς τα έξω.** Οι απαντήσεις του Zoho κουβαλούν
  *    δεκάδες πεδία· εδώ φεύγουν μόνο τα τρία-τέσσερα του συμβολαίου, και τα
  *    μηνύματα σφάλματος χτίζονται από status/όνομα σφάλματος, ποτέ από το
@@ -192,14 +200,16 @@ export class DiscoveryController {
   async models(): Promise<LlmModelOption[]> {
     return this.cached('llm/models', async () => {
       const models = await this.openRouter.listModels();
-      return models.map((model) => ({
-        id: model.id,
-        name: model.name,
-        supportsStructuredOutputs: model.supportedParameters.includes(
-          STRUCTURED_OUTPUTS_PARAMETER,
-        ),
-        pricing: perMillion(model.pricing),
-      }));
+      return models
+        .filter((model) => producesOnlyText(model.outputModalities))
+        .map((model) => ({
+          id: model.id,
+          name: model.name,
+          supportsStructuredOutputs: model.supportedParameters.includes(
+            STRUCTURED_OUTPUTS_PARAMETER,
+          ),
+          pricing: perMillion(model.pricing),
+        }));
     });
   }
 
@@ -238,6 +248,28 @@ export class DiscoveryController {
       );
     }
   }
+}
+
+/**
+ * Το φίλτρο του κανόνα 2: κρατά ένα μοντέλο όταν το `output_modalities` **δεν
+ * αποδεικνύει** ότι παράγει κάτι πέρα από κείμενο.
+ *
+ * **Προσοχή στο αντίστροφο λάθος**: «παράγει κείμενο» (`includes('text')`)
+ * δεν αρκεί — το Nano Banana 2 έχει `["image","text"]`, παράγει και κείμενο,
+ * και θα περνούσε το φίλτρο ενώ είναι image generator. Το σωστό κριτήριο
+ * είναι «παράγει **μόνο** κείμενο»: `every === 'text'`.
+ *
+ * `null` ή πίνακας κενός σημαίνει «δεν ξέρουμε» — κρατιέται, ίδιο σκεπτικό με
+ * το τριών-τιμών `accessible` των orgs (D19): άγνωστη modality δεν είναι
+ * απόδειξη «όχι». Αν το OpenRouter σταματήσει να δηλώνει το πεδίο, η λίστα
+ * δεν πρέπει να αδειάσει.
+ */
+function producesOnlyText(outputModalities: readonly string[] | null): boolean {
+  if (!Array.isArray(outputModalities) || outputModalities.length === 0) {
+    return true;
+  }
+
+  return outputModalities.every((modality) => modality === 'text');
 }
 
 /**
