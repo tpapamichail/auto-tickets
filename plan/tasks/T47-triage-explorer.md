@@ -1,6 +1,6 @@
 # T47 — Εξερεύνηση triage: λίστα και λεπτομέρεια
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T42, T43
     blocks: T48

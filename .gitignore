@@ -12,6 +12,9 @@
 /apps/*/.output
 /apps/*/.nitro
 /apps/*/.data
+# Το γράφει μόνο του το @nuxt/test-utils στο πρώτο component test — μαρκάρισμα
+# εγκατάστασης, όχι ρύθμιση του έργου.
+/apps/*/.nuxtrc
 
 # Logs
 logs
