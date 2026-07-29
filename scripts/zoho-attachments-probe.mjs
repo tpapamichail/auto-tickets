@@ -255,7 +255,7 @@ function buildProbeFileContent() {
  * `Inbox` πρώτος (πιο πιθανός), μετά οι φάκελοι εργασίας, μετά ό,τι άλλο
  * υπάρχει — με ανώτατο όριο φακέλων ώστε να μην σαρωθούν όλοι οι ~150.
  */
-async function findMessageWithAttachment(env, token, accountId) {
+async function findMessageWithAttachment(env, token, accountId, folderFilter = null) {
   const foldersRes = await get(`${env.ZOHO_MAIL_BASE_URL}/api/accounts/${accountId}/folders`, token);
   if (!foldersRes.ok) {
     warn(`folders: ${describeAuthError(foldersRes.status, foldersRes.json)}`);
@@ -269,7 +269,20 @@ async function findMessageWithAttachment(env, token, accountId) {
     if (/review|ticketed|skipped/.test(name)) return 1;
     return 2;
   };
-  const ordered = [...folders].sort((a, b) => priority(a) - priority(b));
+  // Με `--folder` σαρώνεται **μόνο** ό,τι ταιριάζει: αλλιώς ένα μήνυμα σε
+  // άλλον φάκελο (π.χ. παλιό στο Sent) κερδίζει τη σειρά προτεραιότητας και
+  // το probe τρέχει σιωπηλά πάνω σε λάθος στόχο.
+  const matchesFilter = (f) =>
+    folderFilter === null ||
+    (f.folderName || '').toLowerCase().includes(folderFilter.toLowerCase());
+
+  const candidates = folders.filter(matchesFilter);
+  if (candidates.length === 0 && folderFilter !== null) {
+    warn(`Κανένας φάκελος δεν ταιριάζει με «${folderFilter}».`);
+    return { message: null, scanned: [] };
+  }
+
+  const ordered = [...candidates].sort((a, b) => priority(a) - priority(b));
   const MAX_FOLDERS_SCANNED = 15;
   const toScan = ordered.slice(0, MAX_FOLDERS_SCANNED);
 
@@ -434,11 +447,14 @@ function parseArgs(argv) {
   const uploadIdx = argv.indexOf('--upload-to');
   const uploadTo = uploadIdx !== -1 ? argv[uploadIdx + 1] : null;
 
-  return { envFile, messageId, uploadTo };
+  const folderIdx = argv.indexOf('--folder');
+  const folder = folderIdx !== -1 ? argv[folderIdx + 1] : null;
+
+  return { envFile, messageId, uploadTo, folder };
 }
 
 async function main() {
-  const { envFile, messageId: messageIdArg, uploadTo } = parseArgs(process.argv.slice(2));
+  const { envFile, messageId: messageIdArg, uploadTo, folder } = parseArgs(process.argv.slice(2));
 
   const env = loadEnv(envFile);
   need(env, [
@@ -472,7 +488,7 @@ async function main() {
       target = { messageId: messageIdArg, folderId: null, folderName: '(δόθηκε ρητά)' };
       ok(`Χρήση --message-id ${messageIdArg}`);
     } else {
-      const { message, scanned } = await findMessageWithAttachment(env, token, accountId);
+      const { message, scanned } = await findMessageWithAttachment(env, token, accountId, folder);
       say(`  ${C.dim}φάκελοι που σαρώθηκαν: ${scanned.map((s) => `${s.folderName}(${s.status})`).join(', ') || '(κανένας)'}${C.r}`);
       if (!message) {
         warn('Δεν βρέθηκε μήνυμα με hasAttachment=true στους φακέλους που σαρώθηκαν. Δώσε --message-id.');
