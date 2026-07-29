@@ -6,6 +6,13 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import type {
+  DeskDepartmentOption,
+  DeskOrganizationOption,
+  LlmModelOption,
+  MailAccountOption,
+  MailFolderOption,
+} from '@auto-sales/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { ZohoApiError } from '../common/errors/domain-errors';
@@ -23,48 +30,22 @@ export const DISCOVERY_CACHE_TTL_MS = 60_000;
 /** Το `structured_outputs` του D10, όπως το ονομάζει το OpenRouter. */
 const STRUCTURED_OUTPUTS_PARAMETER = 'structured_outputs';
 
-export interface MailAccountOption {
-  readonly id: string;
-  readonly name: string;
-  readonly primaryEmail: string;
-}
-
-export interface MailFolderOption {
-  readonly id: string;
-  readonly path: string;
-  readonly name: string;
-}
-
-export interface DeskOrganizationOption {
-  readonly id: string;
-  readonly name: string;
-  /**
-   * Έχει το token πρόσβαση σε αυτό το org; Τρεις τιμές, όχι δύο —
-   * «δεν έχει πρόσβαση» και «δεν απαντήσαμε» δεν είναι το ίδιο πράγμα
-   * (T35, ίδιο σκεπτικό με το «μπλοκάρει μόνο το βέβαιο όχι» του D19):
-   *
-   * - `true` — η φθηνή κλήση πέτυχε, το org δουλεύει.
-   * - `false` — **βέβαιο όχι**: το Desk απάντησε `403` (D14 — το production
-   *   org δεν είναι προσβάσιμο από το token του demo).
-   * - `null` — **άγνωστο**: καμία απάντηση (timeout, δίκτυο) ή απάντηση που
-   *   δεν είναι `403` (π.χ. `5xx`). Δεν σημαίνει «όχι» — σημαίνει «δεν
-   *   κρίθηκε». Το UI δείχνει άγνωστη προσβασιμότητα, όχι απενεργοποιημένο.
-   */
-  readonly accessible: boolean | null;
-}
-
-export interface DeskDepartmentOption {
-  readonly id: string;
-  readonly name: string;
-  readonly isDefault: boolean;
-}
-
-export interface LlmModelOption {
-  readonly id: string;
-  readonly name: string;
-  /** Ο έλεγχος του D10, **ορατός πριν** την επιλογή αντί για crash μετά. */
-  readonly supportsStructuredOutputs: boolean;
-}
+/**
+ * Οι επιλογές κάθε λίστας ζουν ως τύποι στο `@auto-sales/shared` (T41): το UI
+ * χτίζει πάνω τους τα select της φόρμας ρυθμίσεων.
+ *
+ * Σημείωση για το `DeskOrganizationOption.accessible`: **τρεις** τιμές, όχι
+ * δύο — «δεν έχει πρόσβαση» (`false`, βέβαιο 403) και «δεν απαντήσαμε»
+ * (`null`, άγνωστο) δεν είναι το ίδιο πράγμα (T35, ίδιο σκεπτικό με το
+ * «μπλοκάρει μόνο το βέβαιο όχι» του D19).
+ */
+export type {
+  DeskDepartmentOption,
+  DeskOrganizationOption,
+  LlmModelOption,
+  MailAccountOption,
+  MailFolderOption,
+};
 
 interface CacheEntry {
   readonly value: unknown;

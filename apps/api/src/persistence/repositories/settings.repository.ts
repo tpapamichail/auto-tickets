@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model } from 'mongoose';
 
+import type { SettingsHistoryEntry as WireSettingsHistoryEntry } from '@auto-sales/shared';
+
 import type { SettingSource } from '../../config/settings.types';
 import {
   AppSettings,
@@ -44,12 +46,19 @@ export interface SaveSettingsInput {
   resolvedPrevious: ResolvedPreviousState;
 }
 
-export interface SettingsHistoryEntry {
-  version: number;
-  changes: SettingsChange[];
-  changedAt: Date;
-  changedBy: string;
-}
+/**
+ * Μία εγγραφή ιστορικού όπως τη διαβάζει το repository: **ίδια** με το
+ * `SettingsHistoryEntry` του `@auto-sales/shared` (T41), με μόνη διαφορά ότι
+ * το `changedAt` είναι ακόμη `Date` — γίνεται ISO string στη σειριοποίηση της
+ * απάντησης. Γράφεται πάνω στον shared τύπο ώστε ένα νέο πεδίο να μην μπορεί
+ * να μπει μόνο στη μία πλευρά.
+ */
+export type SettingsHistoryEntry = Omit<
+  WireSettingsHistoryEntry,
+  'changedAt'
+> & {
+  readonly changedAt: Date;
+};
 
 function isDuplicateKeyError(error: unknown): boolean {
   return (

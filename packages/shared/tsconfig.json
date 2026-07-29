@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    // `commonjs` + node10 resolution: το `dist` διαβάζεται αυτούσιο και από το
+    // NestJS build (CJS) και από το Vite/Nuxt του μελλοντικού `apps/web`, χωρίς
+    // dual build και χωρίς `.js` επεκτάσεις στα relative specifiers.
+    "module": "commonjs",
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "strict": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

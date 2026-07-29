@@ -1,6 +1,6 @@
 # T41 — `packages/shared`: κοινοί τύποι του wire contract
 
-    Status: todo
+    Status: done
     Phase: 10
     depends_on: T40
     blocks: T42, T44

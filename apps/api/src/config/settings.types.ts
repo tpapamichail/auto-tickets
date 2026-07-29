@@ -1,3 +1,5 @@
+import type { SettingSource } from '@auto-sales/shared';
+
 import {
   REQUIRED_SETTINGS,
   SETTINGS_DEFINITION,
@@ -15,14 +17,16 @@ import {
  */
 
 /**
- * Από ποιο σκαλί της αλυσίδας του D17 ήρθε η τιμή.
+ * Από ποιο σκαλί της αλυσίδας του D17 ήρθε η τιμή — ο τύπος ζει στο
+ * `@auto-sales/shared` (T41), γιατί ταξιδεύει στο `resolvedFrom` του
+ * `GET /admin/settings`.
  *
  * Το `'default'` σημαίνει «ούτε από τη βάση ούτε από το env» — δηλαδή ισχύει
  * το default του `SETTINGS_DEFINITION`. Για τις `REQUIRED_SETTINGS`, που εξ
  * ορισμού δεν έχουν default, το ίδιο `'default'` συνυπάρχει με **απούσα**
  * τιμή· ποια από τις δύο περιπτώσεις είναι το λέει το `missingRequired()`.
  */
-export type SettingSource = 'db' | 'env' | 'default';
+export type { SettingSource };
 
 /**
  * Τα κλειδιά που το `SETTINGS_DEFINITION` δηλώνει `required: true`, ως

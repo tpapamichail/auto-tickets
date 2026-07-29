@@ -6,8 +6,8 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "pnpm --filter @auto-sales/api build",
-    "typecheck": "pnpm --filter @auto-sales/api typecheck",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm --filter @auto-sales/shared build && pnpm -r typecheck",
     "format": "pnpm --filter @auto-sales/api format",
     "start": "pnpm --filter @auto-sales/api start",
     "start:dev": "pnpm --filter @auto-sales/api start:dev",

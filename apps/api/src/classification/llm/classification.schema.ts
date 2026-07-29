@@ -1,6 +1,12 @@
 import { z } from 'zod';
-
-import type { DepartmentMapping } from '../../config/settings.schema';
+import {
+  CLASSIFICATION_CATEGORIES,
+  CLASSIFICATION_PRIORITIES,
+  type ClassificationCategory,
+  type ClassificationPriority,
+  type ClassificationResult,
+  type DepartmentMapping,
+} from '@auto-sales/shared';
 
 /**
  * Το συμβόλαιο με το LLM. **Μία πηγή αλήθειας**: το zod object από κάτω
@@ -14,22 +20,17 @@ import type { DepartmentMapping } from '../../config/settings.schema';
  */
 
 /**
- * Δικό μας taxonomy (D4) — **δεν** αντιστοιχεί στο `category` picklist του
- * Desk (που έχει τα εργοστασιακά `General | Defects`). Η τιμή γράφεται στο
- * `classification_audit` και περνά στο ticket ως **tag**, ποτέ ως πεδίο.
+ * Το taxonomy (D4) και το picklist προτεραιοτήτων (D13) ζουν ως τιμές στο
+ * `@auto-sales/shared` (T41): ταξιδεύουν μέσα στο `ClassificationResult`, άρα
+ * τα διαβάζει και το UI. Το zod από κάτω τα καταναλώνει — μία λίστα, ένα
+ * validation.
  */
-export const CLASSIFICATION_CATEGORIES = [
-  'hosting',
-  'domains',
-  'email',
-  'ssl',
-  'website',
-  'billing',
-  'technical',
-  'other',
-] as const;
-
-export type ClassificationCategory = (typeof CLASSIFICATION_CATEGORIES)[number];
+export {
+  CLASSIFICATION_CATEGORIES,
+  CLASSIFICATION_PRIORITIES,
+  type ClassificationCategory,
+  type ClassificationPriority,
+};
 
 /**
  * Οι περιγραφές περνούν αυτούσιες και στο system prompt και στο
@@ -48,15 +49,6 @@ export const CATEGORY_DESCRIPTIONS: Readonly<
   technical: 'τεχνικά που δεν εμπίπτουν αλλού',
   other: 'δεν ταιριάζει σε καμία κατηγορία',
 };
-
-/**
- * D13 — το picklist του Zoho Desk δέχεται **μόνο** αυτές τις τρεις τιμές.
- * `Low` και `Urgent` θα προκαλούσαν απόρριψη του ticket, γι' αυτό δεν
- * υπάρχουν καν ως επιλογή για το μοντέλο.
- */
-export const CLASSIFICATION_PRIORITIES = ['Normal', 'Medium', 'High'] as const;
-
-export type ClassificationPriority = (typeof CLASSIFICATION_PRIORITIES)[number];
 
 /** Τα όρια μήκους· ο `sanitizer` κόβει στα ίδια νούμερα. */
 export const CLASSIFICATION_LIMITS = {
@@ -188,6 +180,19 @@ export type Classification = z.infer<typeof BASE_SCHEMA> & {
   department?: string;
   departmentConfidence?: number;
 };
+
+/**
+ * Ο zod-derived τύπος και η wire μορφή του `@auto-sales/shared` είναι το ίδιο
+ * πράγμα — και προς τις δύο κατευθύνσεις. Πηγή αλήθειας μένει το zod εδώ· η
+ * assertion φροντίζει ώστε μια αλλαγή του συμβολαίου που δεν περάσει στο
+ * shared (ή το ανάποδο) να σπάει **compile**, όχι το UI στο runtime.
+ */
+const _classificationIsWire = (value: Classification): ClassificationResult =>
+  value;
+const _wireIsClassification = (value: ClassificationResult): Classification =>
+  value;
+void _classificationIsWire;
+void _wireIsClassification;
 
 export interface StrictJsonSchema {
   readonly type: 'object';

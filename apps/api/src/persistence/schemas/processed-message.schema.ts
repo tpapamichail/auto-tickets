@@ -1,17 +1,22 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, SchemaTypes } from 'mongoose';
+import {
+  DECISION_PATHS,
+  PROCESSED_MESSAGE_STATUSES,
+  type PersistedDecisionPath,
+  type ProcessedMessageStatus,
+} from '@auto-sales/shared';
 import { Classification } from '../../classification/llm/classification.schema';
 
-export type ProcessedMessageStatus =
-  | 'CLAIMED'
-  | 'CLASSIFIED'
-  | 'TICKETED'
-  | 'APPENDED'
-  | 'SKIPPED'
-  | 'NEEDS_REVIEW'
-  | 'FAILED';
+/**
+ * Οι δύο τιμές του συμβολαίου έρχονται από το `@auto-sales/shared` (T41) —
+ * ίδια λίστα στο enum της Mongo, στο API και στο UI. Το `DecisionPath` εδώ
+ * είναι η **αποθηκευμένη** μορφή: περιλαμβάνει το `null` («δεν έχει ληφθεί
+ * ακόμη απόφαση»), σε αντίθεση με το `DecisionPath` της pipeline.
+ */
+export type { ProcessedMessageStatus };
 
-export type DecisionPath = 'RULE' | 'LLM' | 'THREAD_MATCH' | 'FALLBACK' | null;
+export type DecisionPath = PersistedDecisionPath;
 
 /**
  * Alias του zod-derived τύπου του T19 — μία πηγή αλήθειας. Στη Mongo το πεδίο
@@ -49,21 +54,13 @@ export class ProcessedMessage {
   @Prop({
     type: String,
     required: true,
-    enum: [
-      'CLAIMED',
-      'CLASSIFIED',
-      'TICKETED',
-      'APPENDED',
-      'SKIPPED',
-      'NEEDS_REVIEW',
-      'FAILED',
-    ],
+    enum: [...PROCESSED_MESSAGE_STATUSES],
   })
   status!: ProcessedMessageStatus;
 
   @Prop({
     type: String,
-    enum: ['RULE', 'LLM', 'THREAD_MATCH', 'FALLBACK', null],
+    enum: [...DECISION_PATHS, null],
     default: null,
   })
   decisionPath!: DecisionPath;

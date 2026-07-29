@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type {
+  ReadinessProblem,
+  ReadinessProblemCode,
+} from '@auto-sales/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { MetricsService } from '../metrics/metrics.service';
@@ -13,25 +17,16 @@ import type {
 } from './settings.types';
 
 /**
- * Τι είδους πρόβλημα εμποδίζει το σύστημα να δουλέψει (D18).
+ * Το `ReadinessProblem` και ο κωδικός του ζουν στο `@auto-sales/shared` (T41)
+ * — ταξιδεύουν στο `problems` του `GET /admin/settings` και στο
+ * `/health/ready`, άρα τα διαβάζει και το UI.
  *
- * Το `DEPARTMENT_NOT_IN_ORG` δηλώνεται εδώ αλλά **δεν παράγεται από το
+ * Το `DEPARTMENT_NOT_IN_ORG` δηλώνεται εκεί αλλά **δεν παράγεται από το
  * readiness**: ο έλεγχος «ανήκει το τμήμα στον οργανισμό;» γίνεται πριν την
  * αποθήκευση (T31), όπου υπάρχει η υποψήφια τιμή και ο χρήστης που μπορεί να
  * τη διορθώσει. Ο τύπος είναι κοινός ώστε το UI να μιλά μία γλώσσα.
  */
-export type ReadinessProblemCode =
-  | 'MISSING_SETTING'
-  | 'FOLDER_NOT_FOUND'
-  | 'MODEL_UNSUPPORTED'
-  | 'DEPARTMENT_NOT_IN_ORG';
-
-export interface ReadinessProblem {
-  readonly code: ReadinessProblemCode;
-  /** Το κλειδί της ρύθμισης που φταίει — το UI το δείχνει στο σωστό πεδίο. */
-  readonly setting: string;
-  readonly detail: string;
-}
+export type { ReadinessProblem, ReadinessProblemCode };
 
 export interface ReadinessResult {
   readonly ready: boolean;

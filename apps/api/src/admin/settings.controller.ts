@@ -10,6 +10,13 @@ import {
   UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
+import type {
+  SettingsConflictBody,
+  SettingsHistoryEntry,
+  SettingsUnprocessableBody,
+  SettingsValidationErrorBody,
+  SettingsView,
+} from '@auto-sales/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { SettingsVersionConflictError } from '../common/errors/domain-errors';
@@ -22,7 +29,7 @@ import type {
   SettingsFormSchema,
 } from '../config/settings.schema';
 import { SettingsService } from '../config/settings.service';
-import type { SettingSource, SettingsSnapshot } from '../config/settings.types';
+import type { SettingsSnapshot } from '../config/settings.types';
 import { SettingsRepository } from '../persistence/repositories/settings.repository';
 import { ZohoDeskClient } from '../zoho/desk/zoho-desk.client';
 import {
@@ -56,28 +63,23 @@ const DEPARTMENT_RELATED_KEYS: readonly SettingKey[] = [
   'zohoDeskDepartments',
 ];
 
-/** Ό,τι επιστρέφουν το `GET` και το `PUT` — ένα σχήμα, μία ανάγνωση στο UI. */
-export interface SettingsView {
-  readonly values: Record<string, unknown>;
-  readonly version: number;
-  readonly resolvedFrom: Record<string, SettingSource>;
-  readonly ready: boolean;
-  readonly problems: readonly ReadinessProblem[];
-}
+/**
+ * Ό,τι επιστρέφουν το `GET` και το `PUT` — ένα σχήμα, μία ανάγνωση στο UI. Ο
+ * τύπος ζει στο `@auto-sales/shared` (T41).
+ */
+export type { SettingsView };
 
+/**
+ * Η server-side όψη του ιστορικού: **ίδια** με το `SettingsHistoryEntry` του
+ * shared, με τη μόνη διαφορά ότι το `changedAt` είναι ακόμη `Date` — γίνεται
+ * ISO string μόλις το Nest το σειριοποιήσει, και έτσι το βλέπει το UI. Ο
+ * τύπος γράφεται πάνω στον shared ώστε ένα νέο πεδίο να μην μπορεί να μπει
+ * μόνο στη μία πλευρά.
+ */
 export interface SettingsHistoryView {
-  readonly entries: readonly {
-    readonly version: number;
-    readonly changes: readonly {
-      key: string;
-      from: unknown;
-      to: unknown;
-      /** Από πού ήρθε το `from` — δες `SettingsChange` (T35). */
-      fromSource: SettingSource;
-    }[];
+  readonly entries: readonly (Omit<SettingsHistoryEntry, 'changedAt'> & {
     readonly changedAt: Date;
-    readonly changedBy: string;
-  }[];
+  })[];
 }
 
 /**
@@ -153,7 +155,7 @@ export class SettingsController {
         statusCode: 400,
         message: 'Οι ρυθμίσεις που στάλθηκαν δεν είναι έγκυρες.',
         errors: parsed.errors,
-      });
+      } satisfies SettingsValidationErrorBody);
     }
 
     // ── Βήμα 2: σημασιολογικοί έλεγχοι στο **υποψήφιο** snapshot ──
@@ -163,7 +165,10 @@ export class SettingsController {
 
     const problems = await this.validate(candidate, touched);
     if (problems.length > 0) {
-      throw new UnprocessableEntityException({ statusCode: 422, problems });
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        problems,
+      } satisfies SettingsUnprocessableBody);
     }
 
     // ── Βήμα 3: expectedVersion ───────────────────────────────────
@@ -180,7 +185,7 @@ export class SettingsController {
           message: error.message,
           expectedVersion: error.expectedVersion,
           currentVersion: error.actualVersion,
-        });
+        } satisfies SettingsConflictBody);
       }
       throw error;
     }

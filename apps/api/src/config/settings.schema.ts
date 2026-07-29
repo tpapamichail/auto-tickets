@@ -1,5 +1,42 @@
 import { z } from 'zod';
 
+import type {
+  DepartmentMapping,
+  NumberControl,
+  SettingControl,
+  SettingGroup,
+  SettingGroupDefinition,
+  SettingKey,
+  SettingsFormField,
+  SettingsFormSchema,
+  SimpleControl,
+} from '@auto-sales/shared';
+
+/**
+ * Οι **τύποι** του συμβολαίου ζουν στο `@auto-sales/shared` (T41): τους
+ * διαβάζει και το UI, οπότε μια αλλαγή τους πρέπει να σπάει compile και στις
+ * δύο πλευρές. Εδώ μένει η πηγή αλήθειας των **τιμών** — το zod, τα defaults,
+ * τα metadata — και οι assertions πιο κάτω κατοχυρώνουν ότι τα δύο συμφωνούν.
+ */
+export type {
+  DepartmentMapping,
+  NumberControl,
+  SettingControl,
+  SettingGroup,
+  SettingGroupDefinition,
+  SettingKey,
+  SettingsFormField,
+  SettingsFormSchema,
+  SimpleControl,
+};
+
+/**
+ * `true` μόνο όταν τα δύο union types είναι **ταυτόσημα** (και προς τις δύο
+ * κατευθύνσεις). Χρησιμοποιείται για να σπάει το build όταν το shared και το
+ * `SETTINGS_DEFINITION` αποκλίνουν.
+ */
+type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
 /**
  * Η **μοναδική** πηγή αλήθειας για τις λειτουργικές ρυθμίσεις (D17).
  *
@@ -27,33 +64,14 @@ export const SETTING_GROUPS = [
   { key: 'pipeline', label: 'Επεξεργασία' },
   { key: 'rules', label: 'Κανόνες' },
   { key: 'admin', label: 'Διαχείριση' },
-] as const;
+] as const satisfies readonly SettingGroupDefinition[];
 
-export type SettingGroup = (typeof SETTING_GROUPS)[number]['key'];
-
-/** Αριθμητικό control — τα όρια ταξιδεύουν στο UI μαζί με τον τύπο. */
-export interface NumberControl {
-  type: 'number';
-  min?: number;
-  max?: number;
-  step?: number;
-}
-
-/** Ό,τι δεν χρειάζεται παραμέτρους: το είδος του widget αρκεί. */
-export interface SimpleControl {
-  type:
-    | 'text'
-    | 'boolean'
-    | 'string-list'
-    | 'department-mapping-list'
-    | 'account-select'
-    | 'folder-select'
-    | 'department-select'
-    | 'org-select'
-    | 'model-select';
-}
-
-export type SettingControl = NumberControl | SimpleControl;
+/** Απόκλιση των ομάδων από το shared σπάει εδώ, όχι στο runtime του UI. */
+const _settingGroupsAgree: Exact<
+  (typeof SETTING_GROUPS)[number]['key'],
+  SettingGroup
+> = true;
+void _settingGroupsAgree;
 
 export interface SettingDefinition {
   /** Το zod της **τιμής** (όχι του string του env) — validation του API. */
@@ -105,23 +123,10 @@ const stringList = (defaultValue: readonly string[]) =>
     .default(normalizeStringList(defaultValue));
 
 /**
- * Ένα τμήμα της εταιρείας, αντιστοιχισμένο σε department του Zoho Desk (T37).
- *
- * Η λίστα είναι **δεδομένα, όχι κώδικας**: τα τμήματα αλλάζουν χωρίς deploy.
- * Πάνω της χτίζεται το enum που βλέπει το μοντέλο (T38) και η δρομολόγηση του
- * ticket (T39) — γι' αυτό το `key` είναι σταθερό slug και όχι το Zoho ID: το
- * ID αλλάζει ανά οργανισμό, το slug γράφεται στο audit και μένει διαβάσιμο.
+ * Το `DepartmentMapping` (τύπος στο `@auto-sales/shared`) είναι **δεδομένα,
+ * όχι κώδικας**: τα τμήματα αλλάζουν χωρίς deploy. Πάνω στη λίστα χτίζεται το
+ * enum που βλέπει το μοντέλο (T38) και η δρομολόγηση του ticket (T39).
  */
-export interface DepartmentMapping {
-  /** Σταθερό slug — αυτό βλέπει το LLM, ποτέ το Zoho ID. */
-  readonly key: string;
-  /** Ανθρώπινο όνομα για το UI. */
-  readonly label: string;
-  /** Πότε επιλέγεται αυτό το τμήμα — πάει αυτούσιο στο prompt. */
-  readonly description: string;
-  /** Το ID του department στο Zoho Desk. */
-  readonly zohoDepartmentId: string;
-}
 
 /** Πεζά και σταθερά: είναι τιμή enum που ταξιδεύει προς το μοντέλο. */
 const DEPARTMENT_KEY_PATTERN = /^[a-z][a-z0-9_-]*$/;
@@ -587,7 +592,14 @@ export const SETTINGS_DEFINITION = {
   },
 } as const satisfies Record<string, SettingDefinition>;
 
-export type SettingKey = keyof typeof SETTINGS_DEFINITION;
+/**
+ * Το `SettingKey` έρχεται από το shared, αλλά τα κλειδιά ορίζονται **εδώ**:
+ * αν οι δύο λίστες αποκλίνουν, η assertion σπάει το build πριν προλάβει να
+ * αποκλίνει η φόρμα του UI από το validation του API.
+ */
+const _settingKeysAgree: Exact<keyof typeof SETTINGS_DEFINITION, SettingKey> =
+  true;
+void _settingKeysAgree;
 
 export const SETTING_KEYS = Object.keys(SETTINGS_DEFINITION) as SettingKey[];
 
@@ -638,23 +650,6 @@ export const ENV_TO_SETTING: Readonly<Record<string, SettingKey>> =
       SETTING_KEYS.map((key) => [SETTINGS_DEFINITION[key].env, key]),
     ) as Record<string, SettingKey>,
   );
-
-export interface SettingsFormField {
-  key: SettingKey;
-  label: string;
-  help?: string;
-  group: SettingGroup;
-  control: SettingControl;
-  env: string;
-  required: boolean;
-  restartRequired: boolean;
-  default?: unknown;
-}
-
-export interface SettingsFormSchema {
-  groups: { key: SettingGroup; label: string }[];
-  fields: SettingsFormField[];
-}
 
 function formFieldOf(key: SettingKey): SettingsFormField {
   const definition = SETTINGS_DEFINITION[key];

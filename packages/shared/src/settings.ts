@@ -1,0 +1,170 @@
+/**
+ * Οι ρυθμίσεις, **όπως τις βλέπει το UI**.
+ *
+ * Πηγή αλήθειας παραμένει το zod `SETTINGS_DEFINITION` του
+ * `apps/api/src/config/settings.schema.ts`: εδώ δεν ξαναγράφεται κανένα zod,
+ * μόνο οι TypeScript τύποι. Το api ελέγχει τη συμφωνία των δύο με
+ * `satisfies`/type assertion, ώστε απόκλιση να σπάει compile και όχι runtime.
+ */
+
+/**
+ * Από ποιο σκαλί της αλυσίδας του D17 ήρθε η τιμή. `'default'` σημαίνει «ούτε
+ * από τη βάση ούτε από το env» — για τις υποχρεωτικές ρυθμίσεις συνυπάρχει με
+ * **απούσα** τιμή.
+ */
+export type SettingSource = 'db' | 'env' | 'default';
+
+/** Οι ομάδες της φόρμας, με τη σειρά που εμφανίζονται στο UI. */
+export type SettingGroup =
+  | 'zohoMail'
+  | 'zohoDesk'
+  | 'openRouter'
+  | 'classification'
+  | 'ingestion'
+  | 'pipeline'
+  | 'rules'
+  | 'admin';
+
+/** Μία ομάδα του `GET /admin/settings/schema`. */
+export interface SettingGroupDefinition {
+  key: SettingGroup;
+  label: string;
+}
+
+/** Αριθμητικό control — τα όρια ταξιδεύουν στο UI μαζί με τον τύπο. */
+export interface NumberControl {
+  type: 'number';
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+/** Ό,τι δεν χρειάζεται παραμέτρους: το είδος του widget αρκεί. */
+export interface SimpleControl {
+  type:
+    | 'text'
+    | 'boolean'
+    | 'string-list'
+    | 'department-mapping-list'
+    | 'account-select'
+    | 'folder-select'
+    | 'department-select'
+    | 'org-select'
+    | 'model-select';
+}
+
+export type SettingControl = NumberControl | SimpleControl;
+
+export type SettingControlType = SettingControl['type'];
+
+/**
+ * Τα κλειδιά κάθε λειτουργικής ρύθμισης — camelCase, ίδια στη βάση και στο
+ * API. Είναι **αντίγραφο** των κλειδιών του `SETTINGS_DEFINITION`: το api
+ * κατοχυρώνει την ταυτότητα των δύο λιστών σε compile time.
+ */
+export type SettingKey =
+  // ── Zoho Mail ────────────────────────────────────────────────
+  | 'zohoMailAccountId'
+  | 'zohoMailInboxFolderId'
+  | 'zohoMailReviewFolderId'
+  | 'zohoMailTicketedFolderId'
+  | 'zohoMailSkippedFolderId'
+  | 'zohoVerifyFoldersOnBoot'
+  // ── Zoho Desk ────────────────────────────────────────────────
+  | 'zohoDeskOrgId'
+  | 'zohoDeskDefaultDepartmentId'
+  | 'zohoDeskDepartments'
+  // ── OpenRouter ───────────────────────────────────────────────
+  | 'openRouterModel'
+  | 'openRouterAppUrl'
+  | 'openRouterAppTitle'
+  | 'openRouterVerifyModelOnBoot'
+  | 'openRouterEnablePromptCache'
+  // ── Ταξινόμηση ───────────────────────────────────────────────
+  | 'llmSupportConfidenceThreshold'
+  | 'llmNotSupportConfidenceThreshold'
+  | 'llmDepartmentConfidenceThreshold'
+  | 'llmCircuitBreakerFailures'
+  | 'llmCircuitBreakerCooldownMs'
+  // ── Συλλογή μηνυμάτων ────────────────────────────────────────
+  | 'pollerEnabled'
+  | 'pollIntervalSeconds'
+  | 'pollPageSize'
+  | 'pollMaxPages'
+  | 'pollOverlapMinutes'
+  | 'claimReaperStaleMinutes'
+  | 'claimReaperMaxAttempts'
+  // ── Επεξεργασία ──────────────────────────────────────────────
+  | 'shadowMode'
+  | 'maxContentChars'
+  // ── Κανόνες ──────────────────────────────────────────────────
+  | 'blockedDomains'
+  | 'dropSenders'
+  // ── Διαχείριση ───────────────────────────────────────────────
+  | 'metricsRequireAuth';
+
+/** Ένα πεδίο της φόρμας, όπως το εκθέτει το `GET /admin/settings/schema`. */
+export interface SettingsFormField {
+  key: SettingKey;
+  label: string;
+  help?: string;
+  group: SettingGroup;
+  control: SettingControl;
+  /** Το όνομα της env μεταβλητής, για το fallback του D17. */
+  env: string;
+  required: boolean;
+  /** `true` όταν η αλλαγή δεν πιάνει χωρίς restart. */
+  restartRequired: boolean;
+  default?: unknown;
+}
+
+/**
+ * Ό,τι επιστρέφει το `GET /admin/settings/schema`: μόνο σειριοποιήσιμα
+ * δεδομένα — κανένα zod object δεν διαρρέει προς το UI.
+ */
+export interface SettingsFormSchema {
+  groups: SettingGroupDefinition[];
+  fields: SettingsFormField[];
+}
+
+/**
+ * Ένα τμήμα της εταιρείας, αντιστοιχισμένο σε department του Zoho Desk (T37).
+ *
+ * Το `key` είναι σταθερό slug και όχι το Zoho ID: το ID αλλάζει ανά οργανισμό,
+ * το slug γράφεται στο audit και μένει διαβάσιμο. Αυτό βλέπει και το LLM.
+ */
+export interface DepartmentMapping {
+  /** Σταθερό slug — αυτό βλέπει το LLM, ποτέ το Zoho ID. */
+  readonly key: string;
+  /** Ανθρώπινο όνομα για το UI. */
+  readonly label: string;
+  /** Πότε επιλέγεται αυτό το τμήμα — πάει αυτούσιο στο prompt. */
+  readonly description: string;
+  /** Το ID του department στο Zoho Desk. */
+  readonly zohoDepartmentId: string;
+}
+
+/**
+ * Μία μεταβολή πεδίου στο ιστορικό ρυθμίσεων. Το `from` είναι η **επιλυμένη**
+ * προηγούμενη τιμή (db → env → default, D17) και το `fromSource` λέει από πού
+ * ήρθε — το UI δείχνει «50 (από .env) → 25» αντί για «→ 25».
+ */
+export interface SettingsChangeEntry {
+  key: string;
+  from: unknown;
+  to: unknown;
+  fromSource: SettingSource;
+}
+
+/**
+ * Μία εγγραφή του `GET /admin/settings/history`.
+ *
+ * Το `changedAt` είναι **ISO string**: στο api το πεδίο είναι `Date`, αλλά ό,τι
+ * φτάνει στο UI έχει ήδη περάσει από `JSON.stringify`.
+ */
+export interface SettingsHistoryEntry {
+  readonly version: number;
+  readonly changes: readonly SettingsChangeEntry[];
+  readonly changedAt: string;
+  readonly changedBy: string;
+}

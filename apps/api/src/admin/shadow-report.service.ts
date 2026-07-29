@@ -1,4 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import type {
+  ConfidenceBucket,
+  LowestConfidenceEntry,
+  MappedDecision,
+  ShadowReport,
+  ShadowReportByDecisionPath,
+  ShadowReportTotals,
+} from '@auto-sales/shared';
 
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import {
@@ -20,49 +28,18 @@ import {
  *     το κλειδί τα totals δεν θα αθροίζουν στο πλήθος των εγγραφών όποτε
  *     υπάρχουν τέτοιες εγγραφές στο διάστημα.
  */
-export type MappedDecision =
-  | 'CREATE_TICKET'
-  | 'APPEND_TO_TICKET'
-  | 'NEEDS_REVIEW'
-  | 'SKIP'
-  | 'FAILED'
-  | 'OTHER';
-
-export interface ShadowReportTotals {
-  CREATE_TICKET: number;
-  APPEND_TO_TICKET: number;
-  NEEDS_REVIEW: number;
-  SKIP: number;
-  FAILED: number;
-  OTHER: number;
-}
-
-export interface ShadowReportByDecisionPath {
-  RULE: number;
-  THREAD_MATCH: number;
-  LLM: number;
-  FALLBACK: number;
-}
-
-export interface ConfidenceBucket {
-  bucket: string;
-  count: number;
-}
-
-export interface LowestConfidenceEntry {
-  zohoMessageId: string;
-  subject: string;
-  confidence: number;
-  decision: MappedDecision;
-}
-
-export interface ShadowReport {
-  range: { from: string; to: string };
-  totals: ShadowReportTotals;
-  byDecisionPath: ShadowReportByDecisionPath;
-  confidenceDistribution: ConfidenceBucket[];
-  lowestConfidence: LowestConfidenceEntry[];
-}
+/**
+ * Τα σχήματα της αναφοράς ζουν στο `@auto-sales/shared` (T41) — το
+ * `GET /admin/shadow-report` τα σερβίρει αυτούσια στο UI.
+ */
+export type {
+  ConfidenceBucket,
+  LowestConfidenceEntry,
+  MappedDecision,
+  ShadowReport,
+  ShadowReportByDecisionPath,
+  ShadowReportTotals,
+};
 
 const CONFIDENCE_BUCKET_COUNT = 10;
 const LOWEST_CONFIDENCE_LIMIT = 20;

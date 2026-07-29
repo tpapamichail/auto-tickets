@@ -1,3 +1,14 @@
+import {
+  DECISION_KINDS,
+  DECISION_PATHS,
+  NEEDS_REVIEW_REASONS,
+  SKIP_REASONS,
+  type DecisionKind,
+  type DecisionPath,
+  type NeedsReviewReason,
+  type SkipReason,
+} from '@auto-sales/shared';
+
 import { Classification } from '../classification/llm/classification.schema';
 import { RedactionHit } from '../common/text/redactor';
 import type { SettingsSnapshot } from '../config/settings.types';
@@ -30,15 +41,13 @@ export type ClassificationResult = Classification;
  * εκφράζεται με απουσία του πεδίου). Απόκλιση των δύο λιστών σημαίνει ότι
  * η Mongo θα απορρίπτει έγκυρες αποφάσεις· το
  * `pipeline.types.spec.ts` το κατοχυρώνει με test.
+ *
+ * Η λίστα ζει στο `@auto-sales/shared` (T41) — την ίδια βλέπουν το enum της
+ * Mongo, η αναφορά του shadow report και το UI.
  */
-export const DECISION_PATHS = [
-  'RULE',
-  'LLM',
-  'THREAD_MATCH',
-  'FALLBACK',
-] as const;
+export { DECISION_PATHS };
 
-export type DecisionPath = (typeof DECISION_PATHS)[number];
+export type { DecisionPath };
 
 /**
  * Λόγοι απόρριψης — **closed enum**, όχι ελεύθερο κείμενο.
@@ -57,14 +66,9 @@ export type DecisionPath = (typeof DECISION_PATHS)[number];
  * | `BLOCKED_DOMAIN` | rule #4 — domain σε `BLOCKED_DOMAINS`, subdomain-aware (D5) |
  * | `NOT_SUPPORT_REQUEST` | LLM: `isSupportRequest: false` **με** confidence πάνω από το threshold |
  */
-export const SKIP_REASONS = [
-  'AUTO_SUBMITTED',
-  'DROP_SENDER',
-  'BLOCKED_DOMAIN',
-  'NOT_SUPPORT_REQUEST',
-] as const;
+export { SKIP_REASONS };
 
-export type SkipReason = (typeof SKIP_REASONS)[number];
+export type { SkipReason };
 
 /**
  * Λόγοι που κάτι πάει σε ανθρώπινη κρίση — επίσης **closed enum**.
@@ -83,18 +87,9 @@ export type SkipReason = (typeof SKIP_REASONS)[number];
  * | `CONTENT_EMPTY` | μετά το normalize δεν έμεινε κείμενο για ταξινόμηση |
  * | `CONTAINS_CREDENTIALS` | δεσμευμένο για policy που θα απαιτεί ανθρώπινο μάτι (D6: σήμερα μόνο tag) |
  */
-export const NEEDS_REVIEW_REASONS = [
-  'LOW_CONFIDENCE',
-  'LOW_DEPARTMENT_CONFIDENCE',
-  'LLM_UNAVAILABLE',
-  'LLM_INVALID_OUTPUT',
-  'LLM_ERROR',
-  'CONTENT_UNAVAILABLE',
-  'CONTENT_EMPTY',
-  'CONTAINS_CREDENTIALS',
-] as const;
+export { NEEDS_REVIEW_REASONS };
 
-export type NeedsReviewReason = (typeof NEEDS_REVIEW_REASONS)[number];
+export type { NeedsReviewReason };
 
 /**
  * Το «κεφάλι» ενός μηνύματος όπως το επιστρέφει το `messages/view` του Zoho
@@ -145,14 +140,9 @@ export type Decision =
   | { kind: 'SKIP'; reason: SkipReason; detail?: string };
 
 /** Οι τιμές του `kind` ως runtime λίστα (μετρικές, αναφορές, tests). */
-export const DECISION_KINDS = [
-  'CREATE_TICKET',
-  'APPEND_TO_TICKET',
-  'NEEDS_REVIEW',
-  'SKIP',
-] as const;
+export { DECISION_KINDS };
 
-export type DecisionKind = (typeof DECISION_KINDS)[number];
+export type { DecisionKind };
 
 /**
  * Ό,τι κουβαλά η pipeline από stage σε stage. Ξεκινά με **μόνο** το

@@ -1,3 +1,5 @@
+import type { SettingFieldError } from '@auto-sales/shared';
+
 import {
   SETTINGS_DEFINITION,
   SETTING_KEYS,
@@ -19,11 +21,12 @@ import type { SettingKey, Settings } from '../../config/settings.schema';
  * schema του `SETTINGS_DEFINITION`. Ό,τι δεν στάλθηκε δεν υπάρχει στην έξοδο.
  */
 
-export interface SettingFieldError {
-  /** Το κλειδί της ρύθμισης — το UI το δείχνει δίπλα στο πεδίο. */
-  readonly setting: string;
-  readonly message: string;
-}
+/**
+ * Το `SettingFieldError` (κλειδί ρύθμισης + μήνυμα) ζει στο
+ * `@auto-sales/shared` (T41): ταξιδεύει στο `errors` του `400` και το UI το
+ * δείχνει δίπλα στο αντίστοιχο πεδίο της φόρμας.
+ */
+export type { SettingFieldError };
 
 export type ParsedUpdateSettings =
   | {
