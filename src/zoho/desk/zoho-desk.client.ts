@@ -4,6 +4,8 @@ import { AppConfigService } from '../../config/app-config.service';
 import { SettingsService } from '../../config/settings.service';
 import { requireSetting } from '../../config/settings.types';
 import { ZohoHttpClient, ZohoHttpClientFactory } from '../zoho-http.client';
+import { sanitizeAttachmentFilename } from './attachment-filename';
+import { AttachmentUpload, DeskAttachment } from './dto/attachment.dto';
 import { CreateContactInput, DeskContact } from './dto/contact.dto';
 import {
   DeskDepartment,
@@ -110,6 +112,47 @@ export class ZohoDeskClient {
       method: 'POST',
       path: `/api/v1/tickets/${ticketId}/associateTag`,
       body: { tags },
+      headers: await this.headers(),
+    });
+  }
+
+  /**
+   * `POST /api/v1/tickets/{ticketId}/attachments` — `multipart/form-data`,
+   * πεδίο `file`. Σχήμα αιτήματος και απάντησης επιβεβαιωμένα ζωντανά· δες
+   * `dto/attachment.dto.ts` για τα κλειδιά και για ό,τι έμεινε ανεπιβεβαίωτο.
+   *
+   * **Χωρίς `isPublic`**: το Desk το βάζει `false` από μόνο του και έτσι το
+   * συνημμένο μένει εσωτερικό, εκτός customer portal — που είναι ακριβώς ο
+   * κανόνας για δεδομένα πελάτη.
+   *
+   * Το αρχείο μπαίνει ως `Blob` και όχι ως stream: το ίδιο `FormData`
+   * ταξιδεύει σε κάθε προσπάθεια του `ZohoHttpClient`, και μόνο ένα part με
+   * bytes στη μνήμη ξαναδιαβάζεται ακέραιο μετά από 429/5xx.
+   *
+   * Χαζός μεταφορέας: **καμία** πολιτική για μέγεθος, επιτρεπτούς τύπους ή
+   * τι γίνεται σε αποτυχία — αυτά ανήκουν στον caller. Το μόνο που επιβάλλει
+   * είναι ο καθαρισμός του untrusted `filename`, γιατί αυτό δεν είναι
+   * πολιτική αλλά ορθότητα του ίδιου του multipart αιτήματος.
+   */
+  async uploadAttachment(
+    ticketId: string,
+    file: AttachmentUpload,
+  ): Promise<DeskAttachment> {
+    const form = new FormData();
+    form.append(
+      'file',
+      // Το cast υπάρχει επειδή ο τύπος `Uint8Array` (χωρίς παράμετρο) δεν
+      // αποκλείει `SharedArrayBuffer`, ενώ το `BlobPart` τον απαιτεί απλό
+      // `ArrayBuffer`. Δεν υπάρχει shared memory πουθενά στην εφαρμογή —
+      // εναλλακτική θα ήταν ένα ολόκληρο αντίγραφο των bytes ανά ανέβασμα.
+      new Blob([file.bytes as BlobPart], { type: file.contentType }),
+      sanitizeAttachmentFilename(file.filename),
+    );
+
+    return this.http.json<DeskAttachment>({
+      method: 'POST',
+      path: `/api/v1/tickets/${ticketId}/attachments`,
+      body: form,
       headers: await this.headers(),
     });
   }

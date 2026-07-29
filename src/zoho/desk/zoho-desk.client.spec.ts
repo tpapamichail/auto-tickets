@@ -329,6 +329,188 @@ describe('ZohoDeskClient — associateTags', () => {
   });
 });
 
+/**
+ * Το ανέβασμα συνημμένου είναι η μόνη κλήση του Desk που δεν είναι JSON:
+ * `multipart/form-data` με πεδίο `file`. Τα tests κοιτούν το **raw** σώμα,
+ * γιατί ό,τι σπάει εδώ (λείπον boundary, κακό filename, άδειο σώμα στο
+ * retry) δεν φαίνεται σε κανένα parsed αντικείμενο.
+ */
+describe('ZohoDeskClient — uploadAttachment', () => {
+  const TICKET_ID = '1320663000009876543';
+  const ATTACHMENTS_PATH = `/api/v1/tickets/${TICKET_ID}/attachments`;
+
+  /** Επιβεβαιωμένο ζωντανά: 200 (όχι 201) με αυτά ακριβώς τα κλειδιά. */
+  const UPLOADED = {
+    id: '1320663000080440001',
+    creatorId: '1320663000000185001',
+    name: 'apodeixi.pdf',
+    size: '48',
+    isPublic: false,
+    createdTime: '2026-07-29T09:15:22.000Z',
+    previewurl: 'https://desk.zoho.eu/preview/1320663000080440001',
+    href: 'https://desk.zoho.eu/api/v1/attachments/1320663000080440001',
+  };
+
+  function rawRequestBody(context: { req: unknown }): string {
+    const { requestBodyBuffers } = context.req as {
+      requestBodyBuffers?: Buffer[];
+    };
+    return Buffer.concat(requestBodyBuffers ?? []).toString('utf8');
+  }
+
+  function fileWith(
+    filename: string,
+    content = 'ΠΕΡΙΕΧΟΜΕΝΟ',
+    contentType = 'application/pdf',
+  ) {
+    return {
+      filename,
+      contentType,
+      bytes: new TextEncoder().encode(content),
+    };
+  }
+
+  it('ανεβάζει το αρχείο ως multipart με πεδίο file και επιστρέφει το συνημμένο', async () => {
+    let body = '';
+    let contentType = '';
+    let sawOrgHeader = false;
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .reply(function reply() {
+        body = rawRequestBody(this);
+        contentType = String(this.req.headers['content-type']);
+        sawOrgHeader = this.req.headers['orgid'] === ORG_ID;
+        return [200, UPLOADED];
+      });
+
+    const { client } = createHarness();
+
+    await expect(
+      client.uploadAttachment(TICKET_ID, fileWith('apodeixi.pdf')),
+    ).resolves.toEqual(UPLOADED);
+
+    expect(sawOrgHeader).toBe(true);
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=.+/);
+    expect(body).toContain('name="file"; filename="apodeixi.pdf"');
+    expect(body).toContain('Content-Type: application/pdf');
+    expect(body).toContain('ΠΕΡΙΕΧΟΜΕΝΟ');
+  });
+
+  /**
+   * Το `isPublic` επιστρέφει `false` από προεπιλογή — δεδομένα πελάτη μένουν
+   * εσωτερικά, εκτός customer portal. Στέλνοντάς το ρητά θα ήταν θέμα χρόνου
+   * να σταλεί κάποτε `true`· δεν στέλνεται καθόλου.
+   */
+  it('δεν στέλνει καθόλου πεδίο isPublic — το συνημμένο μένει εσωτερικό', async () => {
+    let body = '';
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .reply(function reply() {
+        body = rawRequestBody(this);
+        return [200, UPLOADED];
+      });
+
+    const { client } = createHarness();
+    const attachment = await client.uploadAttachment(
+      TICKET_ID,
+      fileWith('apodeixi.pdf'),
+    );
+
+    expect(body).not.toContain('isPublic');
+    expect(attachment.isPublic).toBe(false);
+  });
+
+  it('πετά ZohoApiError σε ανύπαρκτο ticket (404 URL_NOT_FOUND) χωρίς επανάληψη', async () => {
+    let calls = 0;
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .times(3)
+      .reply(() => {
+        calls += 1;
+        return [
+          404,
+          { errorCode: 'URL_NOT_FOUND', message: 'The URL is not found' },
+        ];
+      });
+
+    const { client } = createHarness();
+
+    await expect(
+      client.uploadAttachment(TICKET_ID, fileWith('apodeixi.pdf')),
+    ).rejects.toBeInstanceOf(ZohoApiError);
+    expect(calls).toBe(1);
+  });
+
+  it('καθαρίζει path traversal και newlines από το όνομα που ήρθε με το email', async () => {
+    let body = '';
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .reply(function reply() {
+        body = rawRequestBody(this);
+        return [200, UPLOADED];
+      });
+
+    const { client } = createHarness();
+    await client.uploadAttachment(
+      TICKET_ID,
+      fileWith(
+        `../../etc/passwd${String.fromCharCode(13, 10)}Content-Disposition: form-data; name="isPublic"`,
+      ),
+    );
+
+    expect(body).toContain('filename="passwd Content-Disposition: form-data;');
+    expect(body).not.toContain('../../etc');
+    expect(body).not.toContain('name="isPublic"');
+  });
+
+  /**
+   * Το ίδιο `FormData` ταξιδεύει και στη δεύτερη προσπάθεια. Αν τα parts του
+   * ήταν streams, το Desk θα έπαιρνε **άδειο** αρχείο με 200 OK — αποτυχία
+   * αόρατη και στον client και στα logs.
+   */
+  it('ξαναστέλνει ακέραιο το αρχείο στην επανάληψη μετά από 429', async () => {
+    const bodies: string[] = [];
+    let call = 0;
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .times(2)
+      .reply(function reply() {
+        bodies.push(rawRequestBody(this));
+        call += 1;
+        return call === 1
+          ? [429, { message: 'rate limited' }, { 'Retry-After': '0' }]
+          : [200, UPLOADED];
+      });
+
+    const { client } = createHarness();
+
+    await expect(
+      client.uploadAttachment(TICKET_ID, fileWith('apodeixi.pdf')),
+    ).resolves.toEqual(UPLOADED);
+
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body).toContain('name="file"; filename="apodeixi.pdf"');
+      expect(body).toContain('ΠΕΡΙΕΧΟΜΕΝΟ');
+    }
+  });
+
+  it('δίνει όνομα σε αρχείο που ήρθε χωρίς κανένα', async () => {
+    let body = '';
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .reply(function reply() {
+        body = rawRequestBody(this);
+        return [200, UPLOADED];
+      });
+
+    const { client } = createHarness();
+    await client.uploadAttachment(TICKET_ID, fileWith('   '));
+
+    expect(body).toContain('filename="attachment"');
+  });
+});
+
 describe('ZohoDeskClient — addComment', () => {
   it('στέλνει POST /api/v1/tickets/{id}/comments και δεν επιστρέφει τίποτα', async () => {
     let capturedBody: Record<string, unknown> | undefined;

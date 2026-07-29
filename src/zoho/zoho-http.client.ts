@@ -49,6 +49,15 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
  */
 export const MAX_AUTH_RETRIES = 1;
 
+/**
+ * Ξεχωρίζει το multipart σώμα από το JSON. Το `FormData` **δεν** περνά από
+ * `JSON.stringify` — θα γινόταν σιωπηλά `{}` (κενό αντικείμενο), κλήση που
+ * φτάνει κανονικά στον server και απορρίπτεται εκεί.
+ */
+function isMultipart(body: unknown): body is FormData {
+  return body instanceof FormData;
+}
+
 /** Μέθοδοι που, χωρίς απάντηση, είναι ασφαλές να ξανασταλούν. */
 const IDEMPOTENT_METHODS: ReadonlySet<HttpMethod> = new Set<HttpMethod>([
   'GET',
@@ -64,7 +73,11 @@ export interface ZohoRequest {
   readonly query?: Readonly<
     Record<string, string | number | boolean | undefined>
   >;
-  /** Στέλνεται ως JSON με το ανάλογο `Content-Type`. */
+  /**
+   * Στέλνεται ως JSON με το ανάλογο `Content-Type` — **εκτός** αν είναι
+   * `FormData`, οπότε φεύγει ως `multipart/form-data` και το `Content-Type`
+   * (μαζί με το boundary) το γράφει το `fetch`. Δες {@link isMultipart}.
+   */
   readonly body?: unknown;
   /** Extra headers μόνο γι' αυτήν την κλήση. */
   readonly headers?: Readonly<Record<string, string>>;
@@ -209,10 +222,7 @@ export class ZohoHttpClient {
         response = await fetch(url, {
           method: request.method,
           headers: this.buildHeaders(token, request),
-          body:
-            request.body === undefined
-              ? undefined
-              : JSON.stringify(request.body),
+          body: this.serializeBody(request.body),
           // Χωρίς όριο, μια κρεμασμένη κλήση κρατά έναν worker του BullMQ
           // δεσμευμένο μέχρι το default timeout του undici.
           signal: AbortSignal.timeout(this.config.timeoutMs),
@@ -286,6 +296,22 @@ export class ZohoHttpClient {
         attempts,
       });
     }
+  }
+
+  /**
+   * Το ίδιο `FormData` object ταξιδεύει σε **κάθε** προσπάθεια. Είναι
+   * ασφαλές: τα parts του είναι `Blob` (στιγμιότυπα bytes στη μνήμη, όχι
+   * streams), οπότε το `fetch` τα ξανασειριοποιεί από την αρχή σε κάθε
+   * κλήση — με νέο boundary και ίδιο περιεχόμενο. Ένα part που τυλίγει
+   * stream θα άδειαζε στη δεύτερη προσπάθεια· γι' αυτό ο
+   * `ZohoDeskClient.uploadAttachment` φτιάχνει πάντα `Blob`.
+   */
+  private serializeBody(body: unknown): BodyInit | undefined {
+    if (body === undefined) {
+      return undefined;
+    }
+
+    return isMultipart(body) ? body : JSON.stringify(body);
   }
 
   /** 429 και 5xx είναι παροδικά· τα υπόλοιπα 4xx δεν ξαναδοκιμάζονται ποτέ. */
@@ -378,6 +404,19 @@ export class ZohoHttpClient {
       ...this.config.extraHeaders,
       ...request.headers,
     };
+
+    if (isMultipart(request.body)) {
+      // Το boundary το παράγει το `fetch` όταν σειριοποιεί το FormData.
+      // Χειροκίνητο `Content-Type` το αντικαθιστά **χωρίς** boundary, οπότε
+      // ο server βλέπει σώμα που δεν μπορεί να τεμαχίσει — αποτυχία που δεν
+      // φαίνεται πουθενά στον client. Φεύγει ό,τι κι αν το έβαλε.
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'content-type') {
+          delete headers[key];
+        }
+      }
+      return headers;
+    }
 
     if (request.body !== undefined) {
       headers['Content-Type'] = 'application/json';

@@ -212,6 +212,136 @@ describe('ZohoHttpClient — αίτημα', () => {
   });
 });
 
+/**
+ * Το σώμα του αιτήματος όπως έφτασε στον server, αυτούσιο. Για JSON αρκεί ο
+ * body matcher του nock· για multipart όχι — χρειάζεται το raw κείμενο με τα
+ * boundaries και τις κεφαλίδες κάθε part.
+ */
+function rawRequestBody(context: { req: unknown }): string {
+  const { requestBodyBuffers } = context.req as {
+    requestBodyBuffers?: Buffer[];
+  };
+  return Buffer.concat(requestBodyBuffers ?? []).toString('utf8');
+}
+
+function formWith(content: string, filename = 'a.txt'): FormData {
+  const form = new FormData();
+  form.append('file', new Blob([content], { type: 'text/plain' }), filename);
+  return form;
+}
+
+const ATTACHMENTS_PATH = '/api/v1/tickets/T1/attachments';
+
+describe('ZohoHttpClient — multipart', () => {
+  it('στέλνει FormData ως multipart και αφήνει το fetch να ορίσει το boundary', async () => {
+    let contentType = '';
+    let body = '';
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .reply(function reply() {
+        contentType = String(this.req.headers['content-type']);
+        body = rawRequestBody(this);
+        return [200, { id: 'A1' }];
+      });
+
+    const { client } = createClient({ service: 'DESK', baseUrl: DESK_HOST });
+
+    await expect(
+      client.json({
+        method: 'POST',
+        path: ATTACHMENTS_PATH,
+        body: formWith('ΠΕΡΙΕΧΟΜΕΝΟ ΑΡΧΕΙΟΥ'),
+      }),
+    ).resolves.toEqual({ id: 'A1' });
+
+    // Χωρίς boundary ο server δεν μπορεί να διαβάσει το σώμα — και το
+    // boundary το ξέρει μόνο το fetch, οπότε το Content-Type δεν το γράφουμε.
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=.+/);
+    expect(contentType).not.toContain('application/json');
+    expect(body).toContain('name="file"; filename="a.txt"');
+    expect(body).toContain('ΠΕΡΙΕΧΟΜΕΝΟ ΑΡΧΕΙΟΥ');
+  });
+
+  it('αγνοεί χειροκίνητο Content-Type του caller όταν το σώμα είναι FormData', async () => {
+    let contentType = '';
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .reply(function reply() {
+        contentType = String(this.req.headers['content-type']);
+        return [200, { id: 'A1' }];
+      });
+
+    const { client } = createClient({
+      service: 'DESK',
+      baseUrl: DESK_HOST,
+      extraHeaders: { 'Content-Type': 'application/json' },
+    });
+
+    await client.json({
+      method: 'POST',
+      path: ATTACHMENTS_PATH,
+      body: formWith('X'),
+      headers: { 'content-type': 'multipart/form-data' },
+    });
+
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=.+/);
+  });
+
+  it('ξαναστέλνει το ίδιο περιεχόμενο στην επανάληψη μετά από 429 — ποτέ άδειο σώμα', async () => {
+    const bodies: string[] = [];
+    let call = 0;
+    nock(DESK_HOST)
+      .post(ATTACHMENTS_PATH)
+      .times(2)
+      .reply(function reply() {
+        bodies.push(rawRequestBody(this));
+        call += 1;
+        return call === 1
+          ? [429, { message: 'rate limited' }]
+          : [200, { id: 'A1' }];
+      });
+
+    const { client } = createClient({ service: 'DESK', baseUrl: DESK_HOST });
+
+    await expect(
+      client.json({
+        method: 'POST',
+        path: ATTACHMENTS_PATH,
+        body: formWith('ΤΟ ΙΔΙΟ ΠΕΡΙΕΧΟΜΕΝΟ'),
+      }),
+    ).resolves.toEqual({ id: 'A1' });
+
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body).toContain('name="file"; filename="a.txt"');
+      expect(body).toContain('ΤΟ ΙΔΙΟ ΠΕΡΙΕΧΟΜΕΝΟ');
+    }
+  });
+
+  it('αφήνει ανέπαφο το μονοπάτι JSON — σώμα object παραμένει application/json', async () => {
+    let contentType = '';
+    let body = '';
+    nock(DESK_HOST)
+      .post('/api/v1/tickets')
+      .reply(function reply() {
+        contentType = String(this.req.headers['content-type']);
+        body = rawRequestBody(this);
+        return [201, { id: 'T1' }];
+      });
+
+    const { client } = createClient({ service: 'DESK', baseUrl: DESK_HOST });
+
+    await client.json({
+      method: 'POST',
+      path: '/api/v1/tickets',
+      body: { subject: 'Θέμα' },
+    });
+
+    expect(contentType).toContain('application/json');
+    expect(body).toBe('{"subject":"Θέμα"}');
+  });
+});
+
 describe('ZohoHttpClient — 429 και 5xx', () => {
   it('ξαναδοκιμάζει μετά από 429 και επιστρέφει το αποτέλεσμα της τρίτης προσπάθειας', async () => {
     const seq = sequence([
