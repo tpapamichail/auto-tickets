@@ -734,7 +734,7 @@ describe('κανόνες που ισχύουν για ΚΑΘΕ fixture', () => {
   );
 
   it.each(fixtures.map((fixture) => [fixture.name, fixture]))(
-    'δεύτερο πέρασμα δίνει ίδιο κείμενο και μηδέν hits — %s',
+    'δεύτερο πέρασμα δίνει ίδιο κείμενο — %s',
     (_name, fixture: RedactionFixture) => {
       const run = runFixture(fixture);
 
@@ -748,8 +748,13 @@ describe('κανόνες που ισχύουν για ΚΑΘΕ fixture', () => {
 
         const twice = redact(once.text);
 
+        // **Μόνο το κείμενο** ελέγχεται, όχι το πλήθος των hits (D26). Ο
+        // έλεγχος `hits: []` ίσχυε χάρη στον placeholder guard, που εξαίρεσε
+        // από τη σάρωση ό,τι έμοιαζε λογοκριμένο — και έμοιαζε λογοκριμένο ό,τι
+        // δήλωνε ο αποστολέας. Ένα `password: [SECRET_1]` ξαναπιάνεται πλέον
+        // ως τιμή και ξαναγράφεται ως `[SECRET_1]`: το κείμενο μένει σταθερό,
+        // καμία τιμή δεν επανεμφανίζεται, τα hits δεν είναι κενά.
         expect(twice.text).toBe(once.text);
-        expect(twice.hits).toEqual([]);
       }
     },
   );

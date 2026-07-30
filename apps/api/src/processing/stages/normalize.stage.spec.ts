@@ -160,6 +160,19 @@ describe('NormalizeStage — το subject λογοκρίνεται και αυτ
     expect(ctx.redactedSubject).toBe('Re: <b>πρόβλημα</b> με το panel');
   });
 
+  it('δεν αφήνει κωδικό να περάσει επειδή ο αποστολέας έγραψε ο ίδιος [SECRET_1]', () => {
+    const stage = createStage();
+    const ctx = context();
+    ctx.summary = {
+      ...ctx.summary,
+      subject: 'Re: κωδικός cPanel: [SECRET_1]hunter2A!',
+    };
+
+    stage.execute(ctx, 'Καλησπέρα, θέλω βοήθεια.');
+
+    expect(ctx.redactedSubject).not.toContain('hunter2A!');
+  });
+
   it('δεν επηρεάζεται το θέμα από το truncate του σώματος', () => {
     const stage = createStage();
     const ctx = context(4);

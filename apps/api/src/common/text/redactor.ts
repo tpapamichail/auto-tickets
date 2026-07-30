@@ -93,14 +93,6 @@ const PLACEHOLDER_PREFIX: Readonly<Record<RedactionType, string>> = {
 };
 
 /**
- * Ό,τι έχει ήδη λογοκριθεί. Χρησιμεύει στο idempotency: χωρίς αυτό, το
- * `password: [SECRET_1]` σε δεύτερο πέρασμα δίνει `[SECRET_1]` ως τιμή μετά τη
- * λέξη-κλειδί και παράγει νέο hit.
- */
-const PLACEHOLDER_PATTERN =
-  /\[(?:SECRET|IBAN|CARD|CVV|AFM|AMKA|IDCARD|PHONE)_\d+\]/g;
-
-/**
  * Ελληνικοί τόνοι/διαλυτικά → βασικό γράμμα, 1 χαρακτήρας προς 1 χαρακτήρα.
  * Το `String.prototype.toLowerCase()` κρατά τον τόνο (`ΚΩΔΙΚΌΣ` → `κωδικός`),
  * ενώ τα ελληνικά κεφαλαία στην πράξη γράφονται **χωρίς** τόνο (`ΚΩΔΙΚΟΣ`).
@@ -551,13 +543,17 @@ const PRIORITY: readonly RedactionType[] = [
 
 /**
  * Κρατά, ανά επικαλυπτόμενη ομάδα, μόνο το span με την υψηλότερη
- * προτεραιότητα, και πετά κάθε span που ακουμπά σε **ήδη λογοκριμένο**
- * διάστημα (placeholder guard — δες `PLACEHOLDER_PATTERN`).
+ * προτεραιότητα. Το span που πετιέται είναι **πάντα** καλυμμένο από άλλο span
+ * που έγινε δεκτό — δεν μένει ποτέ ακάλυπτο κείμενο.
+ *
+ * **Δεν υπάρχει placeholder guard εδώ (D26).** Υπήρχε ένας που πετούσε κάθε
+ * span το οποίο ακουμπούσε σε κείμενο που «έμοιαζε ήδη λογοκριμένο»
+ * (`[SECRET_1]`, `[IBAN_1]`, …). Επειδή το κείμενο εισόδου το γράφει ο
+ * αποστολέας, ένα πληκτρολογημένο `[SECRET_1]` απενεργοποιούσε τη λογοκρισία
+ * και το fail-closed δέντρο. Κανένα security control δεν παίρνει την
+ * παράμετρό του από το κείμενο που ελέγχει.
  */
-function resolveOverlaps(
-  spans: Span[],
-  protectedRanges: readonly Range[],
-): Span[] {
+function resolveOverlaps(spans: Span[]): Span[] {
   const byPriority = [...spans].sort(
     (a, b) =>
       PRIORITY.indexOf(a.type) - PRIORITY.indexOf(b.type) || a.index - b.index,
@@ -565,18 +561,10 @@ function resolveOverlaps(
 
   const accepted: Span[] = [];
   for (const span of byPriority) {
-    if (protectedRanges.some((range) => overlaps(span, range))) continue;
     if (accepted.some((other) => overlaps(span, other))) continue;
     accepted.push(span);
   }
   return accepted;
-}
-
-function findPlaceholders(text: string): Range[] {
-  return [...text.matchAll(PLACEHOLDER_PATTERN)].map((match) => ({
-    index: match.index,
-    length: match[0].length,
-  }));
 }
 
 /* ──────────────────────── το δέντρο fail-closed ────────────────────────── */
@@ -760,8 +748,6 @@ function applySpans(text: string, spans: readonly Span[]): AppliedSpans {
 
 function scan(text: string): RedactionResult {
   const folded = fold(text);
-  // 1. placeholder guard — ό,τι έχει ήδη λογοκριθεί δεν ξανασκανάρεται.
-  const protectedRanges = findPlaceholders(text);
 
   const spans = [
     ...findSecretBlocks(text), // στρώση 1  — T58
@@ -776,7 +762,7 @@ function scan(text: string): RedactionResult {
     ...findCvvs(folded),
   ];
 
-  const resolved = resolveOverlaps(spans, protectedRanges);
+  const resolved = resolveOverlaps(spans);
   const applied = applySpans(text, resolved);
   const reason = blockReasonFor(text, resolved);
 

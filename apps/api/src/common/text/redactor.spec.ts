@@ -725,30 +725,114 @@ describe('redact — καμία διαδρομή δεν επιστρέφει unr
   });
 });
 
+/**
+ * **Τι ζητά αυτό το describe μετά το D26.** Ζητούσε `hits: []` σε δεύτερο
+ * πέρασμα — δηλαδή κωδικοποιούσε την ίδια την ευπάθεια που διόρθωσε το D26: ο
+ * μόνος τρόπος να μείνουν τα hits κενά ήταν ο placeholder guard, που εξαιρούσε
+ * από τη σάρωση ό,τι έμοιαζε ήδη λογοκριμένο — και το «μοιάζει λογοκριμένο» το
+ * γράφει ο αποστολέας.
+ *
+ * Το «μηδέν hits» **δεν είναι ιδιότητα ασφαλείας**· το «καμία μυστική τιμή δεν
+ * επανεμφανίζεται» είναι. Τώρα ένα `password: [SECRET_1]` σε δεύτερο πέρασμα
+ * ξαναπιάνει το `[SECRET_1]` ως τιμή (έχει ψηφίο ⇒ περνά τη `looksLikeSecret`)
+ * και το αντικαθιστά πάλι με `[SECRET_1]`: το **κείμενο** μένει σταθερό, τα
+ * hits όχι. Αυτό ακριβώς ελέγχεται εδώ.
+ */
 describe('redact — idempotency', () => {
   it.each([
-    ['κωδικός', 'Ο κωδικός: hunter2 και θέλω βοήθεια με το panel.'],
-    ['IBAN', `Ο λογαριασμός μου: ${IBAN_GR}, ευχαριστώ πολύ.`],
+    ['κωδικός', 'Ο κωδικός: hunter2 και θέλω βοήθεια με το panel.', 'hunter2'],
+    ['IBAN', `Ο λογαριασμός μου: ${IBAN_GR}, ευχαριστώ πολύ.`, IBAN_GR],
     [
       'μικτό',
       `ΑΦΜ: 123456789\nIBAN ${IBAN_GR}\ncvv: 123\npassword: hunter2\nΕυχαριστώ.`,
+      IBAN_GR,
     ],
   ])(
-    'δεύτερο πέρασμα πάνω στο ίδιο κείμενο δεν αλλάζει τίποτα (%s)',
-    (_label, input) => {
+    'δεύτερο πέρασμα δεν αλλάζει το κείμενο και δεν αποκαλύπτει τιμή (%s)',
+    (_label, input, secret) => {
       const once = redact(input);
       const twice = redact(textOf(once));
 
       expect(textOf(twice)).toBe(textOf(once));
-      expect(twice.hits).toEqual([]);
+      expect(textOf(twice)).not.toContain(secret);
     },
   );
 
-  it('δεν ξανασβήνει placeholder ως τιμή κωδικού', () => {
+  it('δεύτερο πέρασμα σε placeholder αφήνει το κείμενο ως έχει', () => {
     const result = redact('password: [SECRET_1]');
 
     expect(textOf(result)).toBe('password: [SECRET_1]');
-    expect(result.hits).toEqual([]);
+  });
+});
+
+/**
+ * Ο επιτιθέμενος γράφει ο ίδιος `[SECRET_1]` μέσα στο email. Τίποτα δεν
+ * ξεχωρίζει ένα placeholder που παρήγαγε ο redactor από ένα κυριολεκτικό
+ * placeholder που πληκτρολόγησε ο αποστολέας — άρα κανένα τμήμα του κειμένου
+ * δεν επιτρέπεται να εξαιρείται από τη σάρωση επειδή «μοιάζει λογοκριμένο».
+ *
+ * Ο κανόνας κάθε test εδώ είναι ο κανόνας των fixtures: **καμία γνωστή μυστική
+ * τιμή δεν εμφανίζεται στην έξοδο**.
+ */
+describe('redact — placeholder από τον αποστολέα δεν εξουδετερώνει τη λογοκρισία', () => {
+  it('σβήνει τον κωδικό που κρύβεται πίσω από πληκτρολογημένο [SECRET_1]', () => {
+    const result = redact('κωδικός: [SECRET_1]hunter2A!');
+
+    expect(textOf(result)).not.toContain('hunter2A!');
+    expect(result.hits.length).toBeGreaterThan(0);
+  });
+
+  it('μπλοκάρει private key block με μία γραμμή θωρακισμένη με [SECRET_1]', () => {
+    const poisoned = [
+      '-----BEGIN RSA PRIVATE KEY-----',
+      '[SECRET_1]MIIEpAIBAAKCAQEAx7Vn9K2mQ0aBcDeFgHiJkLmNoPqRsTuVwXyZ01234',
+      'MIIEpAIBAAKCAQEAx7Vn9K2mQ0aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab',
+      '-----END RSA PRIVATE KEY-----',
+    ].join('\n');
+
+    const result = redact(`Το κλειδί μου:\n${poisoned}`);
+
+    expect(result.verdict).toBe('blocked');
+    expect(blockReasonOf(result)).toBe('PRIVATE_KEY');
+  });
+
+  it('μπλοκάρει private key block με [SECRET_1] σε κάθε γραμμή base64', () => {
+    const poisoned = [
+      '-----BEGIN RSA PRIVATE KEY-----',
+      '[SECRET_1]MIIEpAIBAAKCAQEAx7Vn9K2mQ0aBcDeFgHiJkLmNoPqRsTuVwXyZ01234',
+      '[SECRET_1]NoPqRsTuVwXyZ0123456789abMIIEpAIBAAKCAQEAx7Vn9K2mQ0aBcDe',
+      '[SECRET_1]FgHiJkLmNoPqRsTuVwXyZ0123456789abMIIEpAIBAAKCAQEAx7Vn9K2m',
+      '-----END RSA PRIVATE KEY-----',
+    ].join('\n');
+
+    const result = redact(`Το κλειδί μου:\n${poisoned}`);
+
+    expect(result.verdict).toBe('blocked');
+    expect(blockReasonOf(result)).toBe('PRIVATE_KEY');
+    expect(result.text).toBeNull();
+  });
+
+  it('μετρά κανονικά τρία θωρακισμένα μυστικά ως MULTIPLE_SECRETS', () => {
+    const result = redact(
+      'password: [SECRET_1]alpha111!\n' +
+        'pwd: [SECRET_2]beta222!\n' +
+        'pass: [SECRET_3]gamma333!',
+    );
+
+    expect(result.verdict).toBe('blocked');
+    expect(blockReasonOf(result)).toBe('MULTIPLE_SECRETS');
+    expect(JSON.stringify(result)).not.toContain('alpha111!');
+    expect(JSON.stringify(result)).not.toContain('beta222!');
+    expect(JSON.stringify(result)).not.toContain('gamma333!');
+  });
+
+  it('σβήνει IBAN και ΑΦΜ με προτασσόμενο placeholder', () => {
+    const result = redact(
+      `Λογαριασμός: [IBAN_1]${IBAN_GR}\nΑΦΜ: [AFM_1]${AFM_VALID}`,
+    );
+
+    expect(textOf(result)).not.toContain(IBAN_GR);
+    expect(textOf(result)).not.toContain(AFM_VALID);
   });
 });
 
