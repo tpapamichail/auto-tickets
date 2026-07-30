@@ -294,23 +294,21 @@ readiness ζητά μόνο ό,τι το επιλεγμένο disposition όντ
 > inbox» παύει να είναι δείκτης υγείας του συστήματος.
 
 **Η εφαρμογή ετικέτας δεν χρειάζεται νέο scope** — το υπάρχον
-`ZohoMail.messages.UPDATE` αρκεί, επιβεβαιωμένο ζωντανά (D24). Αυτό που
-**χρειάζεται** νέο scope είναι μόνο η **λίστα** ετικετών του discovery
-(`GET /admin/discovery/mail/labels`, και το αντίστοιχο τμήμα του
-`pnpm zoho:discover`): το σημερινό `ZOHO_MAIL_REFRESH_TOKEN` απαντά `401
-INVALID_OAUTHSCOPE` σε αυτό το endpoint — **αναμενόμενο σήμερα**, όχι bug.
-Αν δεις `502` από το `/admin/discovery/mail/labels` ή προειδοποίηση για
-ετικέτες στο `pnpm zoho:discover`, αυτός είναι ο λόγος.
+`ZohoMail.messages.UPDATE` αρκεί, επιβεβαιωμένο ζωντανά (D24). Η **λίστα**
+ετικετών του discovery (`GET /admin/discovery/mail/labels`, και το
+αντίστοιχο τμήμα του `pnpm zoho:discover`) χρειάζεται το scope
+`ZohoMail.tags.READ` — **ζωντανά επιβεβαιωμένο** (2026-07-30, λογαριασμός
+`thomas@pointer.gr`, 14 ετικέτες, D24), όχι πια εικασία από την τεκμηρίωση.
+Με ένα Mail refresh token που το έχει, `502` **δεν** είναι πια η αναμενόμενη
+απάντηση του `/admin/discovery/mail/labels`.
 
-Μέχρι να ανανεωθεί το token: βρες το `labelId` με το μάτι (Zoho Mail → labels
-→ πληροφορίες ετικέτας στο URL) ή δώσ' το απευθείας στο `ZOHO_MAIL_*_LABEL_ID`
-— η **εφαρμογή** δουλεύει κανονικά ακόμη κι όταν η **ανάγνωση** της λίστας
-δεν δουλεύει. Για να δουλέψει και η ανάγνωση, χρειάζεται νέο **Generate
-Code** για Mail (ίδια διαδικασία με το βήμα 4) που να προσθέτει το scope
-ανάγνωσης ετικετών· κατά την τεκμηρίωση του Zoho είναι `ZohoMail.tags.READ`
-(οι ετικέτες λέγονται «tags» στο namespace των scopes — **δεν** το έχουμε
-ζωντανά επιβεβαιώσει, δες D15 για το γιατί δεν εμπιστευόμαστε τυφλά την
-τεκμηρίωση του Zoho):
+Αν δεις `502` (ή προειδοποίηση για ετικέτες στο `pnpm zoho:discover`) σε
+δικό σου περιβάλλον, το token σου απλώς δεν έχει ακόμη το scope. Μέχρι να το
+προσθέσεις: βρες το `labelId` με το μάτι (Zoho Mail → labels → πληροφορίες
+ετικέτας στο URL) ή δώσ' το απευθείας στο `ZOHO_MAIL_*_LABEL_ID` — η
+**εφαρμογή** δουλεύει κανονικά ακόμη κι όταν η **ανάγνωση** της λίστας δεν
+δουλεύει. Νέο **Generate Code** για Mail (ίδια διαδικασία με το βήμα 4) που
+να προσθέτει `ZohoMail.tags.READ`, μετά:
 
 ```bash
 pnpm zoho:discover --exchange-code <code> --service MAIL
@@ -814,7 +812,7 @@ Nuxt, που προσθέτει το bearer token (D22) — π.χ. `/api/admin/m
 | `PUT /admin/settings` | bearer | Αποθήκευση. `400` σε λάθος τύπο ή εύρος, `409` σε ταυτόχρονη αλλαγή (`expectedVersion`), και `422` όταν η τιμή δείχνει σε ανύπαρκτο φάκελο/org/department/μοντέλο (D19) **ή** όταν λείπει ό,τι ζητά το disposition — φάκελος/ετικέτα (`DISPOSITION_TARGET_MISSING`, D24). |
 | `GET /admin/discovery/mail/accounts` | bearer | Ζωντανά από το Zoho: λογαριασμοί… |
 | `GET /admin/discovery/mail/folders` | bearer | …φάκελοι… |
-| `GET /admin/discovery/mail/labels?accountId=` | bearer | …ετικέτες. Απαντά `502` σήμερα (D24): το token δεν έχει το scope ανάγνωσης ετικετών — δες «Ρύθμιση disposition ανά έκβαση» στο setup. |
+| `GET /admin/discovery/mail/labels?accountId=` | bearer | …ετικέτες. Χρειάζεται το scope `ZohoMail.tags.READ` στο Mail token (D24, ζωντανά επιβεβαιωμένο) — χωρίς αυτό απαντά `502`, δες «Ρύθμιση disposition ανά έκβαση» στο setup. |
 | `GET /admin/discovery/desk/organizations` | bearer | …organizations του Desk… |
 | `GET /admin/discovery/desk/departments?orgId=` | bearer | …τμήματα ενός org… |
 | `GET /admin/discovery/llm/models` | bearer | …και μοντέλα OpenRouter με το `supportsStructuredOutputs` τους. |

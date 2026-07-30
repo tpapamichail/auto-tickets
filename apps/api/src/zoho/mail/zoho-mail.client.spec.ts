@@ -505,20 +505,34 @@ describe('ZohoMailClient — listAccounts', () => {
 });
 
 /**
- * `GET /labels` — το μόνο wire σχήμα του αρχείου **χωρίς** ζωντανό snapshot
- * (D24): το scope λείπει από το σημερινό token. Τα fixtures εδώ είναι
- * inline, όχι αρχείο JSON στο `test/fixtures/zoho-mail/` — δεν θέλουμε να
- * μοιάζουν με πραγματικό snapshot που δεν είναι.
+ * `GET /accounts/{id}/labels` — σχήμα **επιβεβαιωμένο** ζωντανά (2026-07-30,
+ * λογαριασμός thomas@pointer.gr, 14 ετικέτες, scope `ZohoMail.tags.READ`, D24).
+ * Το όνομα είναι `displayName` — **όχι** `labelName`, που δεν υπάρχει καν στην
+ * απάντηση. Τα fixtures εδώ είναι inline, όχι αρχείο JSON στο
+ * `test/fixtures/zoho-mail/`.
  */
-describe('ZohoMailClient — listLabels (D24, σχήμα χωρίς ζωντανό snapshot)', () => {
+describe('ZohoMailClient — listLabels (D24, σχήμα επιβεβαιωμένο ζωντανά 2026-07-30)', () => {
   it('χαρτογραφεί τη λίστα ετικετών σε MailLabel[]', async () => {
     nock(MAIL_HOST)
       .get(`/api/accounts/${ACCOUNT_ID}/labels`)
       .reply(200, {
         status: { code: 200, description: 'success' },
         data: [
-          { labelId: 'L1', labelName: 'Χρειάζεται προσοχή', color: '#ff0000' },
-          { labelId: 'L2', labelName: 'Έγινε ticket' },
+          {
+            sequence: 1,
+            labelId: 'L1',
+            color: '#ff0000',
+            tagId: 'L1',
+            displayName: 'Χρειάζεται προσοχή',
+            URI: `https://mail.zoho.com/api/accounts/${ACCOUNT_ID}/labels/L1`,
+          },
+          {
+            sequence: 2,
+            labelId: 'L2',
+            tagId: 'L2',
+            displayName: 'Έγινε ticket',
+            URI: `https://mail.zoho.com/api/accounts/${ACCOUNT_ID}/labels/L2`,
+          },
         ],
       });
 
@@ -532,7 +546,7 @@ describe('ZohoMailClient — listLabels (D24, σχήμα χωρίς ζωνταν
     ]);
   });
 
-  it('ετικέτα χωρίς labelName παίρνει το labelId ως όνομα', async () => {
+  it('ετικέτα χωρίς displayName παίρνει το labelId ως όνομα', async () => {
     nock(MAIL_HOST)
       .get(`/api/accounts/${ACCOUNT_ID}/labels`)
       .reply(200, {

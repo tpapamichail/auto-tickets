@@ -88,14 +88,19 @@ export interface ZohoMailFolderWire {
 }
 
 /**
- * Ένα στοιχείο του `GET /labels`.
+ * Ένα στοιχείο του `GET /accounts/{id}/labels`. Σχήμα **επιβεβαιωμένο**
+ * ζωντανά (2026-07-30, λογαριασμός `thomas@pointer.gr`, 14 ετικέτες, scope
+ * `ZohoMail.tags.READ`, D24).
  *
- * ΠΡΟΣΟΧΗ: το μόνο wire σχήμα αυτού του αρχείου **χωρίς** ζωντανό snapshot —
- * το scope για `GET /labels` λείπει από το σημερινό token (D24). Τα ονόματα
- * πεδίων είναι εικασία από την τεκμηρίωση· ο mapper τα διαβάζει αμυντικά.
+ * Το όνομα είναι `displayName` — **το `labelName` δεν υπάρχει** στην
+ * απάντηση, παρά την αρχική εικασία από την τεκμηρίωση. Το `tagId` έχει
+ * **ίδια τιμή** με το `labelId` (εξ ου και το όνομα του scope).
  */
 export interface ZohoMailLabelWire {
   readonly labelId: string;
-  readonly labelName?: string;
+  readonly displayName?: string;
   readonly color?: string;
+  readonly tagId?: string;
+  readonly sequence?: number;
+  readonly URI?: string;
 }

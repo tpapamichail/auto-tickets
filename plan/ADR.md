@@ -113,6 +113,8 @@ Zoho auth (D2): ένας Self Client, δύο ανεξάρτητα refresh tokens
 mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tokens μένουν σε env (δεν
 λήγουν, δεν κάνουν rotation)· στη Mongo πάνε μόνο τα access tokens,
 κρυπτογραφημένα με AES-256-GCM (apps/api/src/common/crypto/token-cipher.ts).
+Scopes Mail: accounts.READ, folders.READ, folders.CREATE, messages.READ,
+messages.UPDATE, tags.READ (το τελευταίο για τη λίστα ετικετών, D24).
 
 UI (apps/web, D22): Nuxt 4 SPA στη θύρα 3001, τέσσερις περιοχές — dashboard (/),
 triage (λίστα /triage και λεπτομέρεια /triage/:id), ρυθμίσεις (/settings) και
@@ -200,8 +202,11 @@ CommonJS για χάρη του Nest.
 - Καμία δικτυακή κλήση στα unit tests — Zoho Mail/Desk, OpenRouter, Mongo, Redis
   πάντα mocked. Ονόματα tests περιγράφουν συμπεριφορά, όχι υλοποίηση.
 - Τα σχήματα του Zoho επαληθεύονται ζωντανά πριν γραφτεί fixture (D15, D24) — η
-  τεκμηρίωση έχει αποδειχθεί λάθος σε πέντε σημεία, και τα λάθη επιβίωσαν σε 790
-  πράσινα tests επειδή τα fixtures ήταν γραμμένα από αυτήν.
+  τεκμηρίωση έχει αποδειχθεί λάθος σε έξι σημεία, και τα λάθη επιβίωσαν σε
+  πράσινα tests επειδή τα fixtures ήταν γραμμένα από αυτήν. Το πιο διδακτικό:
+  το όνομα ετικέτας είναι displayName, όχι labelName — ένας mapper γραμμένος
+  για το δεύτερο δεν σκάει, πέφτει σε fallback και δείχνει 19ψήφια ids ως
+  ονόματα σε λίστα επιλογής.
 - Κανένα ID hardcoded — org, department, folders, labels, base URLs πάντα από
   env/settings (D1, D14).
 
@@ -263,11 +268,12 @@ CommonJS για χάρη του Nest.
   επεξεργασία) — αλλά «πόσο γεμάτο είναι το inbox» παύει να είναι δείκτης υγείας.
   Σχεδιασμός, όχι διαρροή: η εναλλακτική (μετακίνηση) ήταν το ίδιο το πρόβλημα
   που το D24 λύνει.
-- Η ανάγνωση της λίστας ετικετών χρειάζεται scope που το σημερινό
-  ZOHO_MAIL_REFRESH_TOKEN δεν έχει (D24) — GET /api/accounts/{id}/labels απαντά
-  401 INVALID_OAUTHSCOPE, το discovery endpoint το μεταφράζει σε 502. Η εφαρμογή
-  ετικέτας δεν επηρεάζεται (αρκεί το υπάρχον ZohoMail.messages.UPDATE). Διόρθωση:
-  νέο Generate Code για Mail με το scope ανάγνωσης ετικετών.
+- Η ανάγνωση της λίστας ετικετών χρειαζόταν scope που έλειπε από το token
+  (D24) — GET /api/accounts/{id}/labels απαντούσε 401 INVALID_OAUTHSCOPE, το
+  discovery endpoint το μετέφραζε σε 502. Λύθηκε 2026-07-30: το token πήρε
+  το scope ZohoMail.tags.READ, ζωντανά επιβεβαιωμένο πάνω στον λογαριασμό
+  thomas@pointer.gr. Το σχήμα της απάντησης είχε επίσης λάθος στην τεκμηρίωση
+  (το όνομα είναι displayName, όχι labelName) — διορθώθηκε.
 
 ## PHILOSOPHY
 
@@ -282,6 +288,10 @@ CommonJS για χάρη του Nest.
 - Οι αποφάσεις γράφονται, δεν επαναλαμβάνονται. Το plan/DECISIONS.md είναι η
   μοναδική πηγή· τα task files παραπέμπουν εκεί. Κάθε απόφαση φέρει το γιατί και
   το τίμημά της.
+- Ρώτα το API, μη διάβασε γι' αυτό. Έξι λάθη της τεκμηρίωσης του Zoho βρέθηκαν
+  μόνο με ζωντανές κλήσεις, και κανένα δεν έσκασε — άλλαζαν σιωπηλά τη
+  συμπεριφορά. Ένα πράσινο test πάνω σε επινοημένο fixture δεν αποδεικνύει
+  τίποτα για το API.
 - Ένα κόκκινο test είναι δουλειά, όχι εμπόδιο. Ποτέ skip, ποτέ comment out, ποτέ
   προσαρμογή του test για να περάσει ο κώδικας. Ένα task τελειώνει με πράσινα
   tests, όχι με «γράφτηκε ο κώδικας».

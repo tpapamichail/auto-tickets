@@ -95,13 +95,24 @@ describe('describeAuthError', () => {
   });
 });
 
-describe('toLabelList (D24, σχήμα χωρίς ζωντανό snapshot)', () => {
-  test('μαπάρει labelId/labelName σε {labelId, name}', () => {
-    const list = toLabelList({ data: [{ labelId: 'L1', labelName: 'Review' }] });
+describe('toLabelList (D24, σχήμα επιβεβαιωμένο ζωντανά 2026-07-30)', () => {
+  test('μαπάρει labelId/displayName σε {labelId, name}', () => {
+    const list = toLabelList({
+      data: [
+        {
+          sequence: 1,
+          labelId: 'L1',
+          color: '#FFD700',
+          tagId: 'L1',
+          displayName: 'Review',
+          URI: 'https://mail.zoho.com/api/accounts/ACC/labels/L1',
+        },
+      ],
+    });
     assert.deepEqual(list, [{ labelId: 'L1', name: 'Review' }]);
   });
 
-  test('ετικέτα χωρίς όνομα παίρνει το labelId ως όνομα', () => {
+  test('ετικέτα χωρίς displayName παίρνει το labelId ως όνομα', () => {
     const list = toLabelList({ data: [{ labelId: 'L2' }] });
     assert.deepEqual(list, [{ labelId: 'L2', name: 'L2' }]);
   });
