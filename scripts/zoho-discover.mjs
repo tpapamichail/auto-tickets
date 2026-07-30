@@ -44,14 +44,15 @@ const WORK_FOLDERS = ['Review', 'Ticketed', 'Skipped'];
 export { describeAuthError } from './zoho-common.mjs';
 
 /**
- * Μαπάρει την ωμή απάντηση του `/labels` σε `{labelId, name}` — αμυντικά,
- * γιατί το σχήμα **δεν** έχει ζωντανό snapshot (το scope λείπει, D24). Ίδιο
+ * Μαπάρει την ωμή απάντηση του `GET /accounts/{id}/labels` σε
+ * `{labelId, name}`. Σχήμα **επιβεβαιωμένο** ζωντανά (2026-07-30, D24): το
+ * όνομα είναι `displayName` — το `labelName` δεν υπάρχει στην απάντηση. Ίδιο
  * σκεπτικό με το `MailLabel` του api: ποτέ κενό όνομα, fallback στο id.
  */
 export function toLabelList(json) {
   return (json?.data ?? []).map((l) => {
     const labelId = String(l.labelId ?? l.id ?? '');
-    return { labelId, name: l.labelName ?? l.name ?? labelId };
+    return { labelId, name: l.displayName ?? l.labelName ?? l.name ?? labelId };
   });
 }
 
@@ -67,7 +68,7 @@ export function describeLabelsScopeError(status, json) {
   if (status === 401 && (code === 'INVALID_OAUTHSCOPE' || !code)) {
     return (
       `${status}${code ? ` ${code}` : ''} — λείπει scope ανάγνωσης ετικετών από το σημερινό token (D24, αναμενόμενο μέχρι να ανανεωθεί).\n` +
-      '    Κατά την τεκμηρίωση του Zoho (όχι ζωντανά επιβεβαιωμένο, δες D15 για το γιατί δεν την εμπιστευόμαστε τυφλά): ZohoMail.tags.READ.\n' +
+      '    Το scope είναι ZohoMail.tags.READ — ζωντανά επιβεβαιωμένο (2026-07-30, D24), όχι πια εικασία από την τεκμηρίωση.\n' +
       '    Κάνε νέο Generate Code για Mail προσθέτοντας το scope, μετά:\n' +
       '    pnpm zoho:discover --exchange-code <code> --service MAIL'
     );

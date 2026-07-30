@@ -683,3 +683,13 @@ poller εξακολουθεί να σταματά όσο το gate είναι κ
 ίδια μηνύματα σε κάθε κύκλο και τα απορρίπτει στο claim. Λειτουργικά ασφαλές
 (το claim είναι idempotent, το watermark προχωρά με `receivedTime`), αλλά
 σημαίνει ότι το «πόσο γεμάτο είναι το inbox» παύει να είναι δείκτης υγείας.
+
+> **Ενημέρωση 2026-07-30 — το scope επαληθεύτηκε ζωντανά.** Ο χρήστης
+> πρόσθεσε `ZohoMail.tags.READ` στο Mail refresh token και το
+> `GET /api/accounts/{id}/labels` δούλεψε (λογαριασμός `thomas@pointer.gr`,
+> 14 ετικέτες). Το σχήμα της τεκμηρίωσης ήταν λάθος στο όνομα: το πεδίο
+> είναι **`displayName`**, όχι `labelName` (που δεν υπάρχει καν στην
+> απάντηση). Το `tagId` έχει ίδια τιμή με το `labelId`. Τα υπόλοιπα πεδία
+> μιας εγγραφής: `sequence`, `color`, `URI`. Διορθώθηκαν `ZohoMailLabelWire`,
+> `toMailLabel` (`zoho-mail.client.ts`) και `toLabelList`
+> (`scripts/zoho-discover.mjs`) — έγραφαν όλα `labelName`.

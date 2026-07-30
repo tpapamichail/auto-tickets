@@ -301,8 +301,8 @@ export class ZohoMailClient {
    * ετικέτες ενός λογαριασμού που ο χρήστης μόλις διάλεξε και δεν έχει
    * αποθηκευτεί ακόμη.
    *
-   * ΠΡΟΣΟΧΗ: το σχήμα της απάντησης **δεν** έχει επιβεβαιωθεί ζωντανά (D24,
-   * δες `ZohoMailLabelWire`) — ο mapper (`toMailLabel`) διαβάζει αμυντικά.
+   * Σχήμα της απάντησης **επιβεβαιωμένο** ζωντανά (2026-07-30, D24· δες
+   * `ZohoMailLabelWire`) — το όνομα είναι `displayName`, όχι `labelName`.
    */
   async listLabels(accountId?: string): Promise<MailLabel[]> {
     const response = await this.http.json<
@@ -413,13 +413,13 @@ function toMailFolder(wire: ZohoMailFolderWire): MailFolder {
 
 /**
  * `ZohoMailLabelWire` → `MailLabel`. **Ποτέ κενό όνομα**: όταν λείπει (ή
- * είναι κενό) το `labelName`, πέφτει στο `labelId` — ίδιο σκεπτικό με το
+ * είναι κενό) το `displayName`, πέφτει στο `labelId` — ίδιο σκεπτικό με το
  * `toMailAccount` (μια ετικέτα χωρίς όνομα δεν επιλέγεται από λίστα).
  */
 function toMailLabel(wire: ZohoMailLabelWire): MailLabel {
   return {
     labelId: wire.labelId,
-    name: wire.labelName || wire.labelId,
+    name: wire.displayName || wire.labelId,
     ...(wire.color !== undefined ? { color: wire.color } : {}),
   };
 }
