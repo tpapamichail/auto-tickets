@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D24), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D25), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -25,6 +25,13 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 > μετά. Εγγραφή ~11 KB με πίνακες και backticks απέτυχε σιωπηλά· η ίδια ουσία σε
 > απλό markdown πέρασε. Γι' αυτό οι ενότητες παρακάτω αποφεύγουν πίνακες και
 > έντονη γραφή.
+>
+> **Παρατήρηση 2026-07-30 (T60):** στην αρχή του task το `mode='get'`
+> απαντούσε `{"content":"","status":"no_adr"}` — το γράφημα ήταν **κενό**,
+> παρότι προηγούμενο task είχε δει `"updated"`. Η επανεγγραφή ολόκληρου του
+> κειμένου (~27 KB, μηδέν πίνακες, μηδέν backticks) πέρασε και επαληθεύτηκε με
+> `mode='get'`. Άρα το μέγεθος **δεν** είναι το κριτήριο· η μορφή είναι. Καμία
+> εγγραφή δεν θεωρείται περασμένη χωρίς σύγκριση περιεχομένου.
 
 ---
 
@@ -44,7 +51,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 pipeline, βλέπει τι αποφασίστηκε, και εξηγεί γιατί ένα email κατέληξε εκεί που
 κατέληξε — χωρίς πρόσβαση στο filesystem και χωρίς restart.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D24, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D25, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
@@ -197,8 +204,22 @@ CommonJS για χάρη του Nest.
   εμφανίζεται στο UI μόνο του. Το ίδιο control τροφοδοτεί και το ιστορικό, ώστε
   φόρμα και ιστορικό να λένε το ίδιο πράγμα με τα ίδια λόγια.
 - Ποτέ περιεχόμενο email στα logs — μόνο IDs, decisions, μετρικές. Κάθε log line
-  φέρει zohoMessageId ως correlation id. Το redactor.ts καθαρίζει passwords, IBAN,
-  κάρτες, ΑΦΜ πριν φύγει οτιδήποτε προς το LLM.
+  φέρει zohoMessageId ως correlation id.
+- Το redaction είναι security boundary, σε τέσσερις στρώσεις με δεσμευτική σειρά
+  (D25): μυστικά χωρίς λέξη-κλειδί (private keys, provider tokens, JWT,
+  connection strings, wp-config, .my.cnf), κωδικοί με λέξη-κλειδί δίπλα,
+  εντροπία (>=20 χαρακτήρες, >3.5 bits/char, με allowlist), και ελληνικά
+  αναγνωριστικά με checksum (IBAN mod-97, Luhn, ΑΦΜ, ΑΜΚΑ, ταυτότητα με
+  ομόγραφα). Η σειρά κωδικοποιείται στο PRIORITY του resolveOverlaps και ορίζει
+  ποιο span επιβιώνει σε επικάλυψη. Fail-closed: το RedactionResult είναι
+  discriminated union και σε blocked το text είναι σταθερά null — PRIVATE_KEY,
+  MULTIPLE_SECRETS (3 διακριτά), STRUCTURED_DUMP, MOSTLY_SENSITIVE, SCAN_ERROR.
+  Το blocked σημαίνει NEEDS_REVIEW/CONTENT_BLOCKED_SENSITIVE χωρίς καμία κλήση
+  στο LLM, ούτε για το θέμα· το bodyText συνεχίζει να πάει πλήρες στο Desk.
+  Καμία τιμή δεν επιστρέφεται στα hits (μόνο τύπος, θέση, μήκος) και δεν
+  υπάρχει vault ή rehydrate. Τα κατώφλια μένουν σταθερές στον κώδικα, όχι
+  ρυθμίσεις: ένα blockRedactionRatio από UI ακυρώνει σιωπηλά το module. Κάθε
+  αλλαγή στα αρχεία common/text/* θέλει review.
 - Καμία δικτυακή κλήση στα unit tests — Zoho Mail/Desk, OpenRouter, Mongo, Redis
   πάντα mocked. Ονόματα tests περιγράφουν συμπεριφορά, όχι υλοποίηση.
 - Τα σχήματα του Zoho επαληθεύονται ζωντανά πριν γραφτεί fixture (D15, D24) — η
@@ -274,6 +295,16 @@ CommonJS για χάρη του Nest.
   το scope ZohoMail.tags.READ, ζωντανά επιβεβαιωμένο πάνω στον λογαριασμό
   thomas@pointer.gr. Το σχήμα της απάντησης είχε επίσης λάθος στην τεκμηρίωση
   (το όνομα είναι displayName, όχι labelName) — διορθώθηκε.
+- Το redaction πληρώνεται σε false positives και σε παραδεδεγμένα κενά (D25). Η
+  στρώση εντροπίας μπλοκάρει αθώα emails: ένα σκέτο PHP stack trace δίνει τρία
+  διακριτά «μυστικά» και καταλήγει MULTIPLE_SECRETS, δηλαδή ανθρώπινο review.
+  Στην άλλη κατεύθυνση, δεκατέσσερα κενά είναι γραμμένα ρητά για τον φάκελο
+  συμμόρφωσης — το redactedInput του audit είναι μόνιμο χωρίς TTL, ονόματα και
+  domains πελατών δεν αφαιρούνται, τα συνημμένα δεν σαρώνονται καθόλου, ένας
+  κωδικός σε τρέχοντα λόγο κάτω από το κατώφλι εντροπίας περνά, και κάθε token
+  με ελληνικό γράμμα εξαιρείται από τη στρώση εντροπίας. Το acceptance είναι
+  fixtures αληθινών emails (redactor.fixtures.spec.ts), όχι tests που
+  επιβεβαιώνουν τα δικά μας regex.
 
 ## PHILOSOPHY
 
