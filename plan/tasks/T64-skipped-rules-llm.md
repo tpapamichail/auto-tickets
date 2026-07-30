@@ -1,6 +1,6 @@
 # T64 — Το LLM ταιριάζει κανόνα τακτοποίησης μέσα στην ίδια κλήση
 
-    Status: todo
+    Status: done
     Phase: 13
     depends_on: T63
     blocks: T65

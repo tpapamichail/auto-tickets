@@ -1,6 +1,6 @@
 # T66 — UI: λίστα κανόνων τακτοποίησης στη φόρμα ρυθμίσεων
 
-    Status: todo
+    Status: done
     Phase: 13
     depends_on: T63
     blocks: T67

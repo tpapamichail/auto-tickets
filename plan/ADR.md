@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D27), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D28), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -58,7 +58,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 pipeline, βλέπει τι αποφασίστηκε, και εξηγεί γιατί ένα email κατέληξε εκεί που
 κατέληξε — χωρίς πρόσβαση στο filesystem και χωρίς restart.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D27, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D28, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
@@ -180,6 +180,12 @@ CommonJS για χάρη του Nest.
   μόνο τα key και τις περιγραφές τους, ποτέ τα ids. Κενή λίστα σημαίνει «όπως
   πριν»: όλα στο προεπιλεγμένο τμήμα (D3). Κάτω από το
   llmDepartmentConfidenceThreshold δεν δημιουργείται ticket — NEEDS_REVIEW.
+- Κανόνες τακτοποίησης των SKIPPED είναι δεδομένα, όχι κώδικας (D28, ίδιο
+  μοτίβο με το D20) — λίστα zohoMailSkippedRules {key, label, description,
+  disposition, folderId?, labelId?, markAsRead}, ταίριασμα σημασιολογικό από
+  το LLM μέσα στην ίδια κλήση ταξινόμησης (skippedRule, skippedRuleConfidence,
+  PROMPT_VERSION v3). Η έκβαση του κανόνα υπερισχύει της γενικής
+  zohoMailSkippedDisposition μόνο για SKIP· κενή λίστα σημαίνει «όπως πριν».
 - priority ευθυγραμμισμένο με το picklist του Desk (D13) — Normal, Medium, High,
   χωρίς μεταφραστικό στρώμα. Το Low και το Urgent της αρχικής προδιαγραφής θα
   απορρίπτονταν από το Desk.
@@ -323,6 +329,13 @@ CommonJS για χάρη του Nest.
   το scope ZohoMail.tags.READ, ζωντανά επιβεβαιωμένο πάνω στον λογαριασμό
   thomas@pointer.gr. Το σχήμα της απάντησης είχε επίσης λάθος στην τεκμηρίωση
   (το όνομα είναι displayName, όχι labelName) — διορθώθηκε.
+- Οι κανόνες τακτοποίησης SKIPPED δεν προσθέτουν ντετερμινιστικούς matchers
+  (D28) — ό,τι εκφράζεται ντετερμινιστικά καλύπτεται ήδη από
+  dropSenders/blockedDomains, δεύτερη μηχανή θα ήταν δεύτερη πηγή αλήθειας.
+  Κάτω από το κατώφλι ταιριάσματος ισχύει η προεπιλεγμένη έκβαση, όχι
+  ανθρώπινος έλεγχος· και το readiness δεν επικυρώνει τους στόχους
+  (folder/label) των κανόνων ζωντανά — λάθος id γίνεται ορατό μόνο ως warning
+  στο act stage, όχι κλειστό gate.
 - Το redaction πληρώνεται σε false positives και σε παραδεδεγμένα κενά (D25).
   Τρία false positives τα βρήκαν τα fixtures του T60 και διορθώθηκαν στο T61: το
   σκέτο PHP stack trace που κατέληγε MULTIPLE_SECRETS, η λέξη κώδικα που

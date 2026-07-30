@@ -1,6 +1,6 @@
 # T65 — Act stage: η έκβαση του κανόνα υπερισχύει, `skippedRuleKey` στη Mongo
 
-    Status: todo
+    Status: done
     Phase: 13
     depends_on: T63, T64
     blocks: T67

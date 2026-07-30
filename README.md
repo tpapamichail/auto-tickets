@@ -314,6 +314,63 @@ readiness ζητά μόνο ό,τι το επιλεγμένο disposition όντ
 pnpm zoho:discover --exchange-code <code> --service MAIL
 ```
 
+### 7α. Κανόνες τακτοποίησης των SKIPPED — προαιρετικοί, ανά κανόνα (D28)
+
+Το disposition του βήματος 7 δίνει **μία** έκβαση σε όλα τα `SKIP`. Η
+ρύθμιση `ZOHO_MAIL_SKIPPED_RULES` δίνει έκβαση **ανά κατηγορία** πάνω από
+αυτή τη βάση: μια λίστα κανόνων, το καθένα με δικό του φάκελο/ετικέτα, και
+το LLM αποφασίζει ποιος (αν κάποιος) ταιριάζει μέσα στην ίδια κλήση
+ταξινόμησης — καμία δεύτερη κλήση, καμία δεύτερη ρύθμιση κατωφλιού εκτός
+από το `LLM_SKIPPED_RULE_CONFIDENCE_THRESHOLD` παρακάτω. Ίδιο μοτίβο με το
+`ZOHO_DESK_DEPARTMENTS` (D20): κενή λίστα σημαίνει «όπως πριν» — καμία
+αλλαγή συμπεριφοράς χωρίς ρητή ρύθμιση.
+
+Σχήμα JSON: λίστα από αντικείμενα `{key, label, description, disposition,
+folderId?, labelId?, markAsRead}` — `disposition` είναι `move` \| `label` \|
+`both`, με `folderId`/`labelId` υποχρεωτικά όποιο από τα δύο απαιτεί η
+επιλεγμένη τιμή. Παράδειγμα με δύο κανόνες, διαφημιστικά σε φάκελο και
+σημασμένα διαβασμένα, ενημερωτικά προγραμματισμού μόνο με ετικέτα:
+
+```json
+[
+  {
+    "key": "advertising",
+    "label": "Διαφημιστικά",
+    "description": "Ενημερωτικά/διαφημιστικά μηνύματα χωρίς αίτημα υποστήριξης — newsletters, προσφορές, ανακοινώσεις προμηθευτών.",
+    "disposition": "move",
+    "folderId": "4529000000123456",
+    "markAsRead": true
+  },
+  {
+    "key": "programming",
+    "label": "Προγραμματισμός",
+    "description": "Ενημερωτικά για θέματα προγραμματισμού/ανάπτυξης λογισμικού — χρήσιμα, δεν χρειάζονται ticket ούτε μετακίνηση.",
+    "disposition": "label",
+    "labelId": "4529000000654321"
+  }
+]
+```
+
+Ρυθμίζεται κανονικά από το admin API (φόρμα ρυθμίσεων, generated από το
+schema) — το env υπάρχει για ομοιομορφία (D17), όπως και το
+`ZOHO_DESK_DEPARTMENTS`.
+
+Τρία πράγματα που **δεν** κάνουν αυτοί οι κανόνες:
+
+- **Δεν** αγγίζουν ό,τι απορρίπτει ήδη ο rule engine πριν φτάσει στο LLM
+  (`noreply@` και λοιπά auto-submitted, blocked domains). Αυτά τα `SKIP`
+  παίρνουν πάντα την προεπιλεγμένη έκβαση του `ZOHO_MAIL_SKIPPED_DISPOSITION`
+  — ο μοχλός για να αλλάξει ποιος αποστολέας φτάνει καν ως εδώ είναι το
+  `dropSenders`, όχι οι κανόνες τακτοποίησης.
+- **Δεν** στέλνουν τίποτα για ανθρώπινο έλεγχο. Κάτω από το
+  `LLM_SKIPPED_RULE_CONFIDENCE_THRESHOLD` (ή με `skippedRule: none`) το
+  μήνυμα μένει `SKIP` με την προεπιλεγμένη έκβαση — όχι `NEEDS_REVIEW`.
+- **Δεν** επικυρώνονται από το readiness. Ο έλεγχος `ZOHO_VERIFY_FOLDERS_ON_BOOT`
+  αφορά μόνο τα IDs του βήματος 7 (Review/Ticketed/Skipped, D15/D16/D24) — όχι
+  τα `folderId`/`labelId` μέσα σε κάθε κανόνα. Ένα λάθος ID σε κανόνα δεν
+  κλείνει το `/health/ready`· γίνεται ορατό ως warning (`MOVE_FAILED` /
+  `LABEL_FAILED`) στα logs του act stage τη στιγμή που εφαρμόζεται.
+
 ### 8. OpenRouter
 
 Το `OPENROUTER_MODEL` **πρέπει** να είναι μοντέλο που δηλώνει
@@ -671,6 +728,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `ZOHO_MAIL_SKIPPED_DISPOSITION` | `move` \| `label` \| `both` για τα `SKIP` (D24). | `move` | — |
 | `ZOHO_MAIL_SKIPPED_FOLDER_ID` | Προορισμός των `SKIP` όταν το disposition είναι `move`/`both` (D16). Δημιουργείται με `--create-folders`. | — | βλ. disposition |
 | `ZOHO_MAIL_SKIPPED_LABEL_ID` | Ετικέτα των `SKIP` όταν το disposition είναι `label`/`both`. | — | βλ. disposition |
+| `ZOHO_MAIL_SKIPPED_RULES` | JSON λίστα κανόνων τακτοποίησης SKIPPED — `{key, label, description, disposition, folderId?, labelId?, markAsRead}` (D28). Μη κενή σημαίνει ότι το LLM επιλέγει κανόνα ανά μήνυμα — δες «Κανόνες τακτοποίησης των SKIPPED» στο setup. Ρυθμίζεται κανονικά από το admin API. | `[]` | — |
 | `ZOHO_VERIFY_FOLDERS_ON_BOOT` | `true` → το readiness επικυρώνει ότι το inbox **και** ό,τι folder id χρησιμοποιεί το ενεργό disposition υπάρχουν όντως (D15, D16, D24)· ανύπαρκτο ID ή αποτυχία δικτύου δίνει `503` και παύση, όχι crash (D18). | `true` | — |
 
 `βλ. disposition` σημαίνει: όχι πια στατικά υποχρεωτικό (D24) — το readiness
@@ -713,6 +771,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `LLM_SUPPORT_CONFIDENCE_THRESHOLD` | Ελάχιστο confidence για να γίνει ticket ένα `isSupportRequest: true`. Κάτω από αυτό → `NEEDS_REVIEW`. Εύρος `0..1`. | `0.75` | — |
 | `LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD` | Ελάχιστο confidence για να απορριφθεί ένα `isSupportRequest: false`. **Ψηλότερο επίτηδες**: η απόρριψη είναι το ακριβό λάθος. | `0.85` | — |
 | `LLM_DEPARTMENT_CONFIDENCE_THRESHOLD` | Ελάχιστο `departmentConfidence` για να δημιουργηθεί ticket όταν υπάρχει λίστα τμημάτων (D20). Κάτω από αυτό → `NEEDS_REVIEW`, **κανένα ticket**. Χαμηλότερο από το support: η λάθος διαλογή διορθώνεται με ένα κλικ. | `0.7` | — |
+| `LLM_SKIPPED_RULE_CONFIDENCE_THRESHOLD` | Ελάχιστο `skippedRuleConfidence` για να ισχύσει η έκβαση ενός κανόνα τακτοποίησης SKIPPED αντί της προεπιλογής, όταν υπάρχει λίστα κανόνων (D28). Κάτω από αυτό (ή `skippedRule: none`) → η προεπιλεγμένη έκβαση των SKIPPED, **όχι** `NEEDS_REVIEW`. | `0.7` | — |
 | `LLM_CIRCUIT_BREAKER_FAILURES` | Συνεχόμενες αποτυχίες πριν ανοίξει το κύκλωμα. | `5` | — |
 | `LLM_CIRCUIT_BREAKER_COOLDOWN_MS` | Πόσο μένει ανοιχτό πριν επιτραπεί **μία** δοκιμαστική κλήση (10 λεπτά). | `600000` | — |
 

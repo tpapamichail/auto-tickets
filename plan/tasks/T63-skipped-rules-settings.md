@@ -1,6 +1,6 @@
 # T63 — Ρύθμιση `zohoMailSkippedRules` + κατώφλι ταιριάσματος
 
-    Status: todo
+    Status: done
     Phase: 13
     depends_on: —
     blocks: T64, T65, T66

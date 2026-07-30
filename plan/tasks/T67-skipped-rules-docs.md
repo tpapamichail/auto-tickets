@@ -1,6 +1,6 @@
 # T67 — Τεκμηρίωση Φάσης 13 και συγχρονισμός ADR
 
-    Status: todo
+    Status: done
     Phase: 13
     depends_on: T65, T66
     blocks: —
