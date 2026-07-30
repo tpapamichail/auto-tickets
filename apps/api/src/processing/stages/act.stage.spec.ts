@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { SkippedRule } from '@auto-tickets/shared';
 
 import { Classification } from '../../classification/llm/classification.schema';
 import {
@@ -46,6 +47,23 @@ const SKIPPED_FOLDER_ID = 'folder-skipped';
 const REVIEW_LABEL_ID = 'label-review';
 const TICKETED_LABEL_ID = 'label-ticketed';
 const SKIPPED_LABEL_ID = 'label-skipped';
+/** Οι προορισμοί **του κανόνα** (D28) — άλλοι από τους προεπιλεγμένους. */
+const RULE_FOLDER_ID = 'folder-rule-ads';
+const RULE_LABEL_ID = 'label-rule-ads';
+
+/** Ένας κανόνας τακτοποίησης SKIPPED, με ό,τι χρειάζεται κάθε disposition. */
+function rule(overrides: Partial<SkippedRule> = {}): SkippedRule {
+  return {
+    key: 'ads',
+    label: 'Διαφημιστικά',
+    description: 'Προωθητικά email χωρίς αίτημα υποστήριξης.',
+    disposition: 'move',
+    folderId: RULE_FOLDER_ID,
+    labelId: RULE_LABEL_ID,
+    markAsRead: false,
+    ...overrides,
+  };
+}
 
 /** Το πλήρες κείμενο — πάει στο Desk. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -1471,6 +1489,263 @@ describe('ActStage — disposeOf, ετικέτα αντί για (ή μαζί μ
       SKIPPED_FOLDER_ID,
     );
     expect(result).toEqual({ applied: ['move'], folderId: SKIPPED_FOLDER_ID });
+  });
+});
+
+/**
+ * D28 (T65) — ένα SKIP που κουβαλά `skippedRuleKey` παίρνει την έκβαση **του
+ * κανόνα του**, όχι την προεπιλεγμένη των skipped. Χωρίς κλειδί, ή με κλειδί
+ * που δεν αντιστοιχεί σε κανόνα του snapshot, τίποτα δεν αλλάζει.
+ */
+describe('ActStage — disposeOf, η έκβαση του κανόνα τακτοποίησης (D28)', () => {
+  const skipWithRule = (key = 'ads'): Decision => ({
+    kind: 'SKIP',
+    reason: 'NOT_SUPPORT_REQUEST',
+    skippedRuleKey: key,
+  });
+
+  it('μετακινεί στον φάκελο του κανόνα, όχι στον προεπιλεγμένο των skipped', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'move' })],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      RULE_FOLDER_ID,
+    );
+    expect(result).toEqual({ applied: ['move'], folderId: RULE_FOLDER_ID });
+  });
+
+  it('βάζει την ετικέτα του κανόνα χωρίς να μετακινήσει τίποτα σε disposition label', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'label' })],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.applyLabel).toHaveBeenCalledWith(
+      'msg-1',
+      RULE_LABEL_ID,
+    );
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ applied: ['label'], labelId: RULE_LABEL_ID });
+  });
+
+  it('εκτελεί και τα δύο σκέλη του κανόνα, την ετικέτα πρώτα', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'both' })],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mailCalls).toEqual(['applyLabel', 'moveToFolder']);
+    expect(result).toEqual({
+      applied: ['label', 'move'],
+      folderId: RULE_FOLDER_ID,
+      labelId: RULE_LABEL_ID,
+    });
+  });
+
+  /**
+   * Η ρητή απόκλιση του D28 από το D24: ο κανόνας δηλώνει «αυτό είναι
+   * θόρυβος», οπότε η απώλεια ορατότητας είναι το ζητούμενο — ακόμη και σε
+   * μήνυμα που έμεινε στη θέση του με σκέτη ετικέτα.
+   */
+  it('σημαίνει διαβασμένο τον κανόνα label με markAsRead, παρότι το μήνυμα δεν μετακινήθηκε', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'label', markAsRead: true })],
+    });
+
+    await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.markAsRead).toHaveBeenCalledWith('msg-1');
+  });
+
+  it('δεν σημαίνει τίποτα ως διαβασμένο όταν ο κανόνας λέει markAsRead false, παρότι η μετακίνηση πέτυχε', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'move', markAsRead: false })],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      RULE_FOLDER_ID,
+    );
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+    expect(result).toEqual({ applied: ['move'], folderId: RULE_FOLDER_ID });
+  });
+
+  it('δεν σημαίνει διαβασμένο όταν η μετακίνηση του κανόνα απέτυχε — το μήνυμα μένει ορατό', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'move', markAsRead: true })],
+    });
+    harness.mail.moveToFolder.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+    expect(result).toEqual({ applied: [], warnings: ['MOVE_FAILED'] });
+  });
+
+  it('δεν σημαίνει διαβασμένο σε κανόνα both όταν έγινε μόνο το ένα σκέλος', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'both', markAsRead: true })],
+    });
+    harness.mail.applyLabel.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      RULE_FOLDER_ID,
+    );
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      applied: ['move'],
+      folderId: RULE_FOLDER_ID,
+      warnings: ['LABEL_FAILED'],
+    });
+  });
+
+  it('κρατά την έκβαση του κανόνα με warning MARK_READ_FAILED όταν αποτύχει η σήμανση', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'label', markAsRead: true })],
+    });
+    harness.mail.markAsRead.mockRejectedValue(new Error('zoho κάτω'));
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(result).toEqual({
+      applied: ['label'],
+      labelId: RULE_LABEL_ID,
+      warnings: ['MARK_READ_FAILED'],
+    });
+  });
+
+  /** Άκυρος στόχος κανόνα: warning, ποτέ κλήση με κενό id (D28). */
+  it('δεν καλεί το Zoho με κενό φάκελο κανόνα και δεν σημαίνει διαβασμένο', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [
+        rule({ disposition: 'move', folderId: '  ', markAsRead: true }),
+      ],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      applied: [],
+      warnings: ['FOLDER_NOT_CONFIGURED'],
+    });
+  });
+
+  /**
+   * Λάθος τακτοποίηση ενός email που **σωστά** δεν έγινε ticket είναι πλήρως
+   * ανακτήσιμη — γι' αυτό fallback και warning, όχι εξαίρεση ούτε NEEDS_REVIEW
+   * (D28, σε αντίθεση με το `DepartmentMismatchError` του D20).
+   */
+  it('πέφτει στην προεπιλεγμένη έκβαση με SKIPPED_RULE_NOT_FOUND όταν το κλειδί δεν υπάρχει στο snapshot', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ key: 'ads' })],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule('άγνωστο'));
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      SKIPPED_FOLDER_ID,
+    );
+    expect(result).toEqual({
+      applied: ['move'],
+      folderId: SKIPPED_FOLDER_ID,
+      warnings: ['SKIPPED_RULE_NOT_FOUND'],
+    });
+  });
+
+  it('πέφτει στην προεπιλεγμένη έκβαση με SKIPPED_RULE_NOT_FOUND όταν η λίστα κανόνων δεν διαβάζεται', async () => {
+    const harness = await createHarness({
+      get zohoMailSkippedRules(): unknown {
+        throw new Error('το snapshot δεν φορτώθηκε');
+      },
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      SKIPPED_FOLDER_ID,
+    );
+    expect(result).toEqual({
+      applied: ['move'],
+      folderId: SKIPPED_FOLDER_ID,
+      warnings: ['SKIPPED_RULE_NOT_FOUND'],
+    });
+  });
+
+  /** Regression guard: χωρίς κλειδί, τίποτα δεν άλλαξε. */
+  it('κρατά την προεπιλεγμένη έκβαση των skipped όταν το SKIP δεν κουβαλά κλειδί', async () => {
+    const harness = await createHarness({
+      zohoMailSkippedRules: [rule({ disposition: 'label' })],
+    });
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'SKIP',
+      reason: 'BLOCKED_DOMAIN',
+    });
+
+    expect(harness.mail.moveToFolder).toHaveBeenCalledWith(
+      'msg-1',
+      SKIPPED_FOLDER_ID,
+    );
+    expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+    expect(harness.mail.markAsRead).toHaveBeenCalledWith('msg-1');
+    expect(result).toEqual({ applied: ['move'], folderId: SKIPPED_FOLDER_ID });
+  });
+
+  /** Οι κανόνες αφορούν **μόνο** ό,τι αποφασίστηκε να μη γίνει ticket (D28). */
+  it.each([
+    [
+      'NEEDS_REVIEW',
+      { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' },
+      REVIEW_FOLDER_ID,
+    ],
+    [
+      'CREATE_TICKET',
+      { kind: 'CREATE_TICKET', classification: CLASSIFICATION },
+      TICKETED_FOLDER_ID,
+    ],
+  ] as const)(
+    'δεν εφαρμόζει κανέναν κανόνα στην απόφαση %s',
+    async (_kind, decision, folder) => {
+      const harness = await createHarness({
+        zohoMailSkippedRules: [rule({ disposition: 'label' })],
+      });
+
+      const result = await harness.disposeOf(context(), decision);
+
+      expect(harness.mail.moveToFolder).toHaveBeenCalledWith('msg-1', folder);
+      expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+      expect(result).toEqual({ applied: ['move'], folderId: folder });
+    },
+  );
+
+  /** Ο guard του shadow mode μένει ένας, στην κορυφή του `disposeOf`. */
+  it('δεν αγγίζει το Zoho σε shadow mode ούτε με κανόνα που ταίριαξε', async () => {
+    const harness = await createHarness({
+      shadowMode: true,
+      zohoMailSkippedRules: [rule({ disposition: 'both', markAsRead: true })],
+    });
+
+    const result = await harness.disposeOf(context(), skipWithRule());
+
+    expect(harness.mail.applyLabel).not.toHaveBeenCalled();
+    expect(harness.mail.moveToFolder).not.toHaveBeenCalled();
+    expect(harness.mail.markAsRead).not.toHaveBeenCalled();
+    expect(result).toEqual({ applied: [] });
   });
 });
 

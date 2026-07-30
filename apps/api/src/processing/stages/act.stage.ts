@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { SkippedRule } from '@auto-tickets/shared';
 
 import { extractAttachments } from '../../common/mime/extract-attachments';
 import {
@@ -54,6 +55,9 @@ export type ActStageSettings = Pick<
   | 'zohoMailSkippedDisposition'
   | 'zohoMailSkippedFolderId'
   | 'zohoMailSkippedLabelId'
+  // Οι κανόνες τακτοποίησης του D28: η έκβασή τους υπερισχύει της
+  // προεπιλεγμένης skipped όταν το SKIP κουβαλά `skippedRuleKey`.
+  | 'zohoMailSkippedRules'
 >;
 
 /** Tag του D6 — μόνο σήμανση, το priority μένει αυτό που έκρινε το LLM. */
@@ -127,6 +131,13 @@ export const ACT_WARNINGS = [
   'LABEL_FAILED',
   'TAG_ASSOCIATE_FAILED',
   'MARK_READ_FAILED',
+  /**
+   * D28 — το SKIP κουβαλούσε `skippedRuleKey` που δεν αντιστοιχεί σε κανέναν
+   * κανόνα του snapshot. Η έκβαση πέφτει στην προεπιλεγμένη των skipped:
+   * λάθος τακτοποίηση ενός email που σωστά δεν έγινε ticket διορθώνεται με
+   * ένα κλικ, ενώ μια εξαίρεση θα ξόδευε ανθρώπινο μάτι σε θόρυβο.
+   */
+  'SKIPPED_RULE_NOT_FOUND',
   /** Το `getOriginalMessage` του act stage απέτυχε — ticket χωρίς συνημμένα. */
   'ATTACHMENT_FETCH_FAILED',
   /** Ένα ή περισσότερα αρχεία δεν ανέβηκαν· τα υπόλοιπα ανέβηκαν κανονικά. */
@@ -185,6 +196,42 @@ export interface DispositionResult {
   readonly applied: readonly DispositionAction[];
   readonly folderId?: string;
   readonly labelId?: string;
+  readonly warnings?: readonly ActWarning[];
+}
+
+/**
+ * Πότε σημαίνεται το μήνυμα ως διαβασμένο. Δύο πολιτικές, γιατί το D28
+ * αποκλίνει **ρητά** από το D24 και μόνο για τους κανόνες:
+ *
+ * - `after-move` — η προεπιλογή του D24: μόνο μετά από επιτυχή μετακίνηση,
+ *   ποτέ σε σκέτη ετικέτα. Ισχύει για κάθε έκβαση χωρίς κανόνα.
+ * - `when-complete` — ο κανόνας το ζήτησε ρητά (`markAsRead: true`): μετά από
+ *   **όλα** τα σκέλη που ζήτησε το disposition του, ακόμη και σε σκέτη
+ *   ετικέτα. Μήνυμα που έμεινε στο inbox επειδή απέτυχε ένα σκέλος μένει και
+ *   αδιάβαστο, άρα ορατό.
+ * - `never` — ο κανόνας είπε `markAsRead: false`· καμία σήμανση, ό,τι κι αν
+ *   πέτυχε.
+ */
+type MarkAsReadPolicy = 'after-move' | 'when-complete' | 'never';
+
+/**
+ * Οι **στόχοι μιας έκβασης**, από όποια πηγή κι αν προέρχονται: τις
+ * προεπιλεγμένες ρυθμίσεις ανά έκβαση (D24) ή έναν κανόνα τακτοποίησης (D28).
+ *
+ * Υπάρχει ώστε το {@link ActStage.dispose} να είναι **ένα** σώμα λογικής και
+ * όχι δύο αντίγραφα: η σειρά «ετικέτα πρώτα», η ανοχή σε απόντα id και η μη
+ * μοιραία αποτυχία σκέλους δεν επιτρέπεται να αποκλίνουν ανάμεσα στις δύο
+ * πηγές.
+ */
+interface DispositionPlan {
+  /** Πώς λέγεται η έκβαση στα logs — έκβαση ή `skipped/<key>` του κανόνα. */
+  readonly name: string;
+  readonly disposition: Disposition;
+  /** `null` = δεν έχει ρυθμιστεί· ποτέ δεν στέλνεται κενό id στο Zoho. */
+  readonly folderId: string | null;
+  readonly labelId: string | null;
+  readonly markAsRead: MarkAsReadPolicy;
+  /** Ό,τι πήγε στραβά **πριν** εκτελεστεί η έκβαση (π.χ. κανόνας που λείπει). */
   readonly warnings?: readonly ActWarning[];
 }
 
@@ -310,14 +357,18 @@ export class ActStage {
 
     switch (decision.kind) {
       case 'NEEDS_REVIEW':
-        return this.dispose(ctx, 'review', settings);
+        return this.dispose(ctx, this.planFor('review', settings));
+      // Η **μόνη** απόφαση που μπορεί να κουβαλά κανόνα τακτοποίησης (D28).
       case 'SKIP':
-        return this.dispose(ctx, 'skipped', settings);
+        return this.dispose(
+          ctx,
+          this.skippedPlan(ctx, decision.skippedRuleKey, settings),
+        );
       // Κάθε μήνυμα σημαίνεται — με φάκελο, ετικέτα ή και τα δύο. Το ότι
       // υπάρχει ήδη αντίγραφο στο Desk δεν είναι λόγος να μείνει ασήμαντο.
       case 'CREATE_TICKET':
       case 'APPEND_TO_TICKET':
-        return this.dispose(ctx, 'ticketed', settings);
+        return this.dispose(ctx, this.planFor('ticketed', settings));
       default:
         return assertNever(decision);
     }
@@ -679,74 +730,92 @@ export class ActStage {
    *   (ARCHITECTURE.md). Log `warn` και συνεχίζουμε, ώστε το finalize να
    *   προλάβει να γράψει το status.
    *
-   * Το `markAsRead` τρέχει **μόνο** όταν η μετακίνηση όντως έγινε: υπήρχε ώστε
-   * ένα μήνυμα που **έφυγε** να μην εμφανίζεται αδιάβαστο στον επόμενο
-   * φάκελο. Σε `label` το μήνυμα μένει στο inbox και πρέπει να φαίνεται
-   * αδιάβαστο — αλλιώς χάνει ακριβώς την ορατότητα για την οποία δεν
-   * μετακινήθηκε (D24). Αποτυχία του δεν ακυρώνει τη μετακίνηση.
+   * Το `markAsRead` τρέχει, στην προεπιλεγμένη διαδρομή, **μόνο** όταν η
+   * μετακίνηση όντως έγινε: υπήρχε ώστε ένα μήνυμα που **έφυγε** να μην
+   * εμφανίζεται αδιάβαστο στον επόμενο φάκελο. Σε `label` το μήνυμα μένει στο
+   * inbox και πρέπει να φαίνεται αδιάβαστο — αλλιώς χάνει ακριβώς την
+   * ορατότητα για την οποία δεν μετακινήθηκε (D24). Αποτυχία του δεν ακυρώνει
+   * τη μετακίνηση. Ένας **κανόνας** (D28) μπορεί να το ζητήσει ρητά και για
+   * σκέτη ετικέτα — δες {@link MarkAsReadPolicy}.
+   *
+   * Η μέθοδος δεν διαβάζει ρυθμίσεις: παίρνει έτοιμο {@link DispositionPlan},
+   * ώστε η ίδια λογική να εξυπηρετεί και τις δύο πηγές στόχων.
    */
   private async dispose(
     ctx: PipelineContext,
-    outcome: DispositionOutcome,
-    settings: ActStageSettings,
+    plan: DispositionPlan,
   ): Promise<DispositionResult> {
-    const disposition = this.dispositionFor(outcome, settings);
     const applied: DispositionAction[] = [];
-    const warnings: ActWarning[] = [];
+    const warnings: ActWarning[] = [...(plan.warnings ?? [])];
     let folderId: string | undefined;
     let labelId: string | undefined;
+    /** Εφαρμόστηκε **κάθε** σκέλος που ζήτησε το disposition; (D28) */
+    let complete = true;
 
     // ── Πρώτα η ετικέτα (δες σχόλιο μεθόδου για το γιατί η σειρά μετράει) ──
-    if (dispositionUsesLabel(disposition)) {
-      const id = this.targetId(outcome, 'label', settings);
+    if (dispositionUsesLabel(plan.disposition)) {
+      const id = plan.labelId;
 
       if (id === null) {
         this.logger.error(
-          `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένη ετικέτα ${outcome} — ` +
+          `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένη ετικέτα ${plan.name} — ` +
             'το μήνυμα μένει ασήμαντο, ορατό σε άνθρωπο.',
         );
         warnings.push('LABEL_NOT_CONFIGURED');
+        complete = false;
       } else {
         try {
           await this.mail.applyLabel(ctx.summary.messageId, id);
-          this.log(ctx, `μπήκε η ετικέτα ${outcome} (${id})`);
+          this.log(ctx, `μπήκε η ετικέτα ${plan.name} (${id})`);
           applied.push('label');
           labelId = id;
         } catch (error) {
           this.logger.warn(
-            `[${ctx.zohoMessageId}] Η ετικέτα ${outcome} δεν μπήκε ` +
+            `[${ctx.zohoMessageId}] Η ετικέτα ${plan.name} δεν μπήκε ` +
               `(${describe(error)}) — το status δεν αλλάζει.`,
           );
           warnings.push('LABEL_FAILED');
+          complete = false;
         }
       }
     }
 
     // ── Μετά η μετακίνηση, και το markAsRead μόνο αν αυτή πέτυχε ──
-    if (dispositionUsesFolder(disposition)) {
-      const id = this.targetId(outcome, 'folder', settings);
+    if (dispositionUsesFolder(plan.disposition)) {
+      const id = plan.folderId;
 
       if (id === null) {
         this.logger.error(
-          `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένος φάκελος ${outcome} — ` +
+          `[${ctx.zohoMessageId}] Δεν υπάρχει ρυθμισμένος φάκελος ${plan.name} — ` +
             'το μήνυμα παραμένει στο inbox, ορατό σε άνθρωπο.',
         );
         warnings.push('FOLDER_NOT_CONFIGURED');
+        complete = false;
       } else {
         try {
           await this.mail.moveToFolder(ctx.summary.messageId, id);
-          this.log(ctx, `το μήνυμα μετακινήθηκε σε ${outcome} (${id})`);
+          this.log(ctx, `το μήνυμα μετακινήθηκε σε ${plan.name} (${id})`);
           applied.push('move');
           folderId = id;
-          warnings.push(...(await this.markAsRead(ctx, outcome)));
+
+          if (plan.markAsRead === 'after-move') {
+            warnings.push(...(await this.markAsRead(ctx, plan.name)));
+          }
         } catch (error) {
           this.logger.warn(
-            `[${ctx.zohoMessageId}] Η μετακίνηση στον φάκελο ${outcome} απέτυχε ` +
+            `[${ctx.zohoMessageId}] Η μετακίνηση στον φάκελο ${plan.name} απέτυχε ` +
               `(${describe(error)}) — το status δεν αλλάζει.`,
           );
           warnings.push('MOVE_FAILED');
+          complete = false;
         }
       }
+    }
+
+    // Ο κανόνας που ζήτησε ρητά σήμανση: μόνο με **όλα** τα σκέλη του
+    // εκτελεσμένα — μήνυμα που έμεινε στο inbox μένει και αδιάβαστο (D28).
+    if (plan.markAsRead === 'when-complete' && complete) {
+      warnings.push(...(await this.markAsRead(ctx, plan.name)));
     }
 
     return {
@@ -757,10 +826,14 @@ export class ActStage {
     };
   }
 
-  /** Μόνο μετά από **επιτυχή** μετακίνηση — ποτέ σε σκέτη ετικέτα (D24). */
+  /**
+   * Η σήμανση διαβασμένου. **Ποτέ** δεν αποφασίζει από μόνη της αν πρέπει να
+   * τρέξει — αυτό το κρίνει ο καλών με βάση το {@link MarkAsReadPolicy} του
+   * plan (D24 για την προεπιλογή, D28 για τους κανόνες).
+   */
   private async markAsRead(
     ctx: PipelineContext,
-    outcome: DispositionOutcome,
+    name: string,
   ): Promise<ActWarning[]> {
     try {
       await this.mail.markAsRead(ctx.summary.messageId);
@@ -768,9 +841,85 @@ export class ActStage {
     } catch (error) {
       this.logger.warn(
         `[${ctx.zohoMessageId}] Η σήμανση ως διαβασμένο απέτυχε ` +
-          `(${describe(error)}) — η μετακίνηση στον φάκελο ${outcome} έγινε κανονικά.`,
+          `(${describe(error)}) — η έκβαση ${name} εκτελέστηκε κανονικά.`,
       );
       return ['MARK_READ_FAILED'];
+    }
+  }
+
+  /**
+   * Οι στόχοι μιας έκβασης όπως τους λένε οι ρυθμίσεις (D24) — η διαδρομή που
+   * ίσχυε πριν το D28 και ισχύει ακόμη για κάθε μήνυμα χωρίς κανόνα.
+   */
+  private planFor(
+    outcome: DispositionOutcome,
+    settings: ActStageSettings,
+  ): DispositionPlan {
+    return {
+      name: outcome,
+      disposition: this.dispositionFor(outcome, settings),
+      folderId: this.targetId(outcome, 'folder', settings),
+      labelId: this.targetId(outcome, 'label', settings),
+      markAsRead: 'after-move',
+    };
+  }
+
+  /**
+   * Η έκβαση ενός SKIP: του **κανόνα** του όταν κουβαλά κλειδί που υπάρχει στο
+   * ίδιο snapshot (D17), αλλιώς η προεπιλεγμένη των skipped.
+   *
+   * Κλειδί που δεν βρίσκεται δεν είναι λόγος εξαίρεσης ούτε `NEEDS_REVIEW`
+   * (D28): το μήνυμα σωστά δεν έγινε ticket, και λάθος συρτάρι διορθώνεται με
+   * ένα κλικ. Μένει warning + log, ώστε η αστοχία της ρύθμισης να φαίνεται.
+   */
+  private skippedPlan(
+    ctx: PipelineContext,
+    key: string | undefined,
+    settings: ActStageSettings,
+  ): DispositionPlan {
+    const fallback = this.planFor('skipped', settings);
+
+    if (typeof key !== 'string' || key.trim() === '') {
+      return fallback;
+    }
+
+    const rule = this.findSkippedRule(settings, key);
+
+    if (rule === undefined) {
+      this.logger.error(
+        `[${ctx.zohoMessageId}] Ο κανόνας τακτοποίησης "${key}" δεν υπάρχει ` +
+          'στις ρυθμίσεις — ισχύει η προεπιλεγμένη έκβαση των skipped.',
+      );
+      return { ...fallback, warnings: ['SKIPPED_RULE_NOT_FOUND'] };
+    }
+
+    return {
+      // Το `key` είναι slug ρύθμισης, ποτέ περιεχόμενο email — επιτρέπεται στα
+      // logs, και είναι ακριβώς αυτό που ζητά η ιχνηλασιμότητα του D28.
+      name: `skipped/${rule.key}`,
+      disposition: ruleDisposition(rule),
+      folderId: trimmedOrNull(rule.folderId),
+      labelId: trimmedOrNull(rule.labelId),
+      markAsRead: rule.markAsRead === true ? 'when-complete' : 'never',
+    };
+  }
+
+  /**
+   * Ο κανόνας με αυτό το `key`, ή `undefined`. Η ανάγνωση είναι αμυντική με
+   * το ίδιο σκεπτικό που ισχύει σε όλο το stage: φθαρμένο snapshot δεν ρίχνει
+   * την έκβαση, οδηγεί στην προεπιλογή.
+   */
+  private findSkippedRule(
+    settings: ActStageSettings,
+    key: string,
+  ): SkippedRule | undefined {
+    try {
+      const rules = settings.zohoMailSkippedRules;
+      return Array.isArray(rules)
+        ? rules.find((rule) => rule?.key === key)
+        : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -986,6 +1135,22 @@ function localPart(email: string): string {
   const at = email.indexOf('@');
   const local = at > 0 ? email.slice(0, at) : email;
   return local !== '' ? local : email;
+}
+
+/**
+ * Το disposition ενός κανόνα, με **fail-safe στο `move`** — ίδιο συμβόλαιο με
+ * το `dispositionOf()` των ρυθμίσεων. Το zod το επικυρώνει ήδη (D28), αλλά
+ * κανόνας γραμμένος στο χέρι στη βάση δεν επιτρέπεται να αφήσει μήνυμα χωρίς
+ * καμία σήμανση.
+ */
+function ruleDisposition(rule: SkippedRule): Disposition {
+  const value: unknown = rule.disposition;
+  return value === 'label' || value === 'both' ? value : 'move';
+}
+
+/** Κενό ή whitespace id μετρά ως **απόν**: ποτέ κλήση στο Zoho με κενό στόχο. */
+function trimmedOrNull(value: string | undefined): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
 /** Ποτέ το μήνυμα του σφάλματος: μπορεί να κουβαλά δεδομένα του μηνύματος. */

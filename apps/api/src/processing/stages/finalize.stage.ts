@@ -72,6 +72,11 @@ export class FinalizeStage {
       // γράφεται ρητό `null` αντί να μείνει ό,τι είχε προηγούμενη απόπειρα.
       decision:
         decision.kind === 'CREATE_TICKET' ? decision.classification : null,
+      // D28 — ό,τι **αποφασίστηκε**, πριν και ανεξάρτητα από την έκβαση: το
+      // «γιατί αυτό το email πήγε εκεί» απαντιέται από τη Mongo, όχι από τα
+      // logs. Ρητό `null` παντού αλλού, με το ίδιο σκεπτικό του `decision`.
+      skippedRuleKey:
+        decision.kind === 'SKIP' ? (decision.skippedRuleKey ?? null) : null,
       deskTicketId: actResult.deskTicketId ?? null,
       shadowMode,
       lastError: null,

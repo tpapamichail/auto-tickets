@@ -41,6 +41,12 @@ export interface StatusPatch {
    */
   zohoThreadId?: string | null;
   decision?: ClassificationResult | null;
+  /**
+   * Το `key` του κανόνα τακτοποίησης που οδήγησε την έκβαση ενός SKIPPED
+   * (D28). Ρητό `null` σε κάθε άλλη έκβαση — ίδιο μοτίβο με το `decision`,
+   * ώστε μια επανάληψη να μην κληρονομεί το κλειδί προηγούμενης απόπειρας.
+   */
+  skippedRuleKey?: string | null;
   deskTicketId?: string | null;
   lastError?: string | null;
   /**

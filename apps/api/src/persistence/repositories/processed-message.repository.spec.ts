@@ -127,6 +127,49 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
   });
 
   /**
+   * D28 — η ιχνηλασιμότητα της τακτοποίησης ζει στη Mongo, όχι στα logs: το
+   * κλειδί του κανόνα γράφεται όπως το `decision`, και **καθαρίζεται** ρητά
+   * ώστε μια επανάληψη να μην κληρονομεί ό,τι έγραψε η προηγούμενη.
+   */
+  describe('markStatus — κλειδί κανόνα τακτοποίησης', () => {
+    it('γράφει το κλειδί του κανόνα στο SKIPPED μήνυμα', async () => {
+      await repository.claim(claimInput());
+
+      await repository.markStatus('msg-1', {
+        status: 'SKIPPED',
+        decisionPath: 'LLM',
+        skippedRuleKey: 'ads',
+      });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.skippedRuleKey).toBe('ads');
+    });
+
+    it('σβήνει το κλειδί όταν η νέα έκβαση δεν έχει κανόνα', async () => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', {
+        status: 'SKIPPED',
+        skippedRuleKey: 'ads',
+      });
+
+      await repository.markStatus('msg-1', {
+        status: 'TICKETED',
+        skippedRuleKey: null,
+      });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.skippedRuleKey).toBeNull();
+    });
+
+    it('δεν προσθέτει το πεδίο σε μήνυμα που δεν πέρασε ποτέ από κανόνα', async () => {
+      await repository.claim(claimInput());
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.skippedRuleKey).toBeUndefined();
+    });
+  });
+
+  /**
    * Το δίχτυ του παραγωγικού σεναρίου: μια δεύτερη προσπάθεια δεν επιτρέπεται
    * να σβήσει με `SKIPPED` ένα μήνυμα που έχει ήδη σταλεί σε ανθρώπινη κρίση.
    */

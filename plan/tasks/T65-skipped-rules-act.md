@@ -23,6 +23,8 @@
   + `.spec.ts`
 - `packages/shared/src/message.ts` (προαιρετικό `skippedRuleKey` στο wire
   type του μηνύματος)
+- `apps/api/src/processing/stages/llm.stage.ts` + `.spec.ts` (**μόνο** το
+  κενό του replay — δες §5)
 
 **Μην αγγίξεις** `classification/`, `settings.schema.ts`, `decide.stage.ts`,
 `apps/web/`, τους Zoho clients.
@@ -80,6 +82,24 @@ shadow mode πριν φτάσει σε οποιαδήποτε λογική κα�
   μετά» δεν αλλάζει.
 - `packages/shared/src/message.ts`: το προαιρετικό πεδίο στο wire type,
   ώστε μελλοντικό UI να το διαβάζει χωρίς νέα αλλαγή συμβολαίου.
+
+### 5. Το replay του llm stage βλέπει και τους κανόνες
+
+Εύρημα του T64: το `replayStoredClassification()` του `llm.stage.ts` χτίζει
+το schema επικύρωσης **μόνο** από τα τμήματα:
+
+```ts
+const parsed = buildClassificationSchema(departments).safeParse(stored);
+```
+
+Με ορισμένους κανόνες, η αποθηκευμένη ταξινόμηση κουβαλά
+`skippedRule`/`skippedRuleConfidence` και το `strictObject` την απορρίπτει →
+κάθε retry ξαναρωτά το μοντέλο. Fail-open, αλλά ακυρώνει την εγγύηση «μία
+ταξινόμηση ανά μήνυμα» για τα rule-configured περιβάλλοντα.
+
+Διόρθωση: διάβασε το `zohoMailSkippedRules` από το snapshot με τον ίδιο
+αμυντικό τρόπο που διαβάζονται τα departments εκεί, και πέρασέ το ως 2η
+παράμετρος στο `buildClassificationSchema`. Τίποτα άλλο στο αρχείο.
 
 ## Acceptance
 

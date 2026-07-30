@@ -129,6 +129,8 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
       status: 'TICKETED',
       decisionPath: 'LLM',
       decision: CLASSIFICATION,
+      // Ρητό `null`: ό,τι δεν είναι SKIP με κανόνα καθαρίζει το πεδίο (D28).
+      skippedRuleKey: null,
       deskTicketId: 'ticket-99',
       shadowMode: false,
       lastError: null,
@@ -171,6 +173,72 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
       deskTicketId: null,
     });
   });
+
+  /**
+   * D28 — το «γιατί αυτό το email πήγε εκεί» απαντιέται από τη Mongo, όχι από
+   * τα logs. Γράφεται ό,τι **αποφασίστηκε**, πριν και ανεξάρτητα από το αν η
+   * έκβαση πέτυχε.
+   */
+  it('γράφει το κλειδί του κανόνα τακτοποίησης όταν το SKIP το κουβαλά', async () => {
+    const harness = createHarness();
+
+    await harness.execute(
+      context(),
+      outcome({
+        kind: 'SKIP',
+        reason: 'NOT_SUPPORT_REQUEST',
+        skippedRuleKey: 'ads',
+      }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'SKIPPED',
+      skippedRuleKey: 'ads',
+    });
+  });
+
+  it('γράφει το κλειδί ακόμη κι όταν η έκβαση δεν εκτελέστηκε καθόλου', async () => {
+    const harness = createHarness({
+      applied: [],
+      warnings: ['FOLDER_NOT_CONFIGURED'],
+    });
+
+    await harness.execute(
+      context(),
+      outcome({
+        kind: 'SKIP',
+        reason: 'NOT_SUPPORT_REQUEST',
+        skippedRuleKey: 'ads',
+      }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      skippedRuleKey: 'ads',
+    });
+  });
+
+  /** Ρητό `null`, ώστε replay να μην κληρονομεί κλειδί προηγούμενης απόπειρας. */
+  it.each([
+    ['SKIP χωρίς κανόνα', { kind: 'SKIP', reason: 'AUTO_SUBMITTED' }],
+    [
+      'CREATE_TICKET',
+      { kind: 'CREATE_TICKET', classification: CLASSIFICATION },
+    ],
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+  ] as const)(
+    'καθαρίζει το κλειδί με ρητό null σε %s',
+    async (_case, decision) => {
+      const harness = createHarness();
+
+      await harness.execute(context(), outcome(decision), { executed: true });
+
+      expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+        skippedRuleKey: null,
+      });
+    },
+  );
 
   it('γράφει NEEDS_REVIEW για απόφαση ανθρώπινης κρίσης', async () => {
     const harness = createHarness();
