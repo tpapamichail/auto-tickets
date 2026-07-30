@@ -177,6 +177,47 @@ describe('SettingsGroup', () => {
     );
   });
 
+  it('η λίστα κανόνων τακτοποίησης ζητά ταυτόχρονα φακέλους και ετικέτες για τον ίδιο λογαριασμό (D28)', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'zohoMailSkippedRules',
+          label: 'Κανόνες τακτοποίησης όσων παραλείφθηκαν',
+          control: { type: 'skipped-rule-list' },
+          required: false,
+        }),
+      ],
+      { zohoMailAccountId: 'acc-skipped-rules' },
+    );
+
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/mail/folders', {
+      query: { accountId: 'acc-skipped-rules' },
+    });
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/mail/labels', {
+      query: { accountId: 'acc-skipped-rules' },
+    });
+  });
+
+  it('χωρίς επιλεγμένο λογαριασμό η λίστα κανόνων δεν ζητά ούτε φακέλους ούτε ετικέτες', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'zohoMailSkippedRules',
+          label: 'Κανόνες τακτοποίησης όσων παραλείφθηκαν',
+          control: { type: 'skipped-rule-list' },
+          required: false,
+        }),
+      ],
+      {},
+    );
+
+    expect(mock).not.toHaveBeenCalled();
+  });
+
   it('η αλλαγή ενός πεδίου φτάνει προς τα πάνω με το κλειδί του', async () => {
     stubFetch(() => Promise.resolve([]));
 

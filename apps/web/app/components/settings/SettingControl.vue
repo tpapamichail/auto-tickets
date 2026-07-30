@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import type { DepartmentMapping, SettingsFormField } from '@auto-tickets/shared';
+import type {
+  DepartmentMapping,
+  SettingsFormField,
+  SkippedRule,
+} from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import DepartmentMappingList from '~/components/settings/DepartmentMappingList.vue';
+import SkippedRuleList from '~/components/settings/SkippedRuleList.vue';
 import StringListInput from '~/components/settings/StringListInput.vue';
 import { discoverySourceOf, type DiscoveryEntry } from '~/stores/discovery';
+
+const IDLE_DISCOVERY: DiscoveryEntry = { status: 'idle', options: [], error: null };
 
 /**
  * Ένα πεδίο της φόρμας, **παραγόμενο** από το schema (T26/T31).
@@ -23,9 +30,19 @@ const props = defineProps<{
   modelValue?: unknown;
   errors?: string[];
   discovery: DiscoveryEntry;
+  /**
+   * Δεύτερη λίστα discovery — μόνο το `skipped-rule-list` (D28) τη χρειάζεται:
+   * κάθε γραμμή διαλέγει φάκελο *και* ετικέτα ανάλογα με το disposition της,
+   * άρα το `discovery` (φάκελοι) δεν αρκεί μόνο του.
+   */
+  labelDiscovery?: DiscoveryEntry;
 }>();
 
-const emit = defineEmits<{ 'update:modelValue': [unknown]; refresh: [] }>();
+const emit = defineEmits<{
+  'update:modelValue': [unknown];
+  refresh: [];
+  'refresh-label': [];
+}>();
 
 const control = computed(() => props.field.control);
 
@@ -97,6 +114,14 @@ const departmentsValue = computed(() =>
   Array.isArray(props.modelValue)
     ? (props.modelValue as DepartmentMapping[])
     : [],
+);
+
+const skippedRulesValue = computed(() =>
+  Array.isArray(props.modelValue) ? (props.modelValue as SkippedRule[]) : [],
+);
+
+const effectiveLabelDiscovery = computed(
+  () => props.labelDiscovery ?? IDLE_DISCOVERY,
 );
 
 const numberValue = computed(() =>
@@ -177,6 +202,17 @@ function update(value: unknown): void {
         data-testid="control-department-mapping-list"
         @update:model-value="update($event)"
         @refresh="emit('refresh')"
+      />
+
+      <SkippedRuleList
+        v-else-if="control.type === 'skipped-rule-list'"
+        :model-value="skippedRulesValue"
+        :folder-discovery="discovery"
+        :label-discovery="effectiveLabelDiscovery"
+        data-testid="control-skipped-rule-list"
+        @update:model-value="update($event)"
+        @refresh-folders="emit('refresh')"
+        @refresh-labels="emit('refresh-label')"
       />
 
       <!--

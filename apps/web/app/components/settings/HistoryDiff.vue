@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import { formatJson } from '~/utils/format';
 import {
   diffDepartmentMappings,
+  diffSkippedRules,
   diffStringList,
   formatSettingValue,
   shapeOf,
@@ -48,6 +49,9 @@ const stringListDiff = computed(() =>
 const departmentDiff = computed(() =>
   diffDepartmentMappings(props.change.from, props.change.to),
 );
+const skippedRuleDiff = computed(() =>
+  diffSkippedRules(props.change.from, props.change.to),
+);
 
 const fromDisplay = computed(() =>
   formatSettingValue(props.change.from, shape.value, props.control),
@@ -63,6 +67,20 @@ function departmentBadge(status: 'added' | 'removed' | 'changed'): {
   switch (status) {
     case 'added':
       return { color: 'success', label: 'νέο τμήμα' };
+    case 'removed':
+      return { color: 'error', label: 'διαγράφηκε' };
+    default:
+      return { color: 'warning', label: 'άλλαξαν πεδία' };
+  }
+}
+
+function skippedRuleBadge(status: 'added' | 'removed' | 'changed'): {
+  color: 'success' | 'error' | 'warning';
+  label: string;
+} {
+  switch (status) {
+    case 'added':
+      return { color: 'success', label: 'νέος κανόνας' };
     case 'removed':
       return { color: 'error', label: 'διαγράφηκε' };
     default:
@@ -143,6 +161,41 @@ function departmentBadge(status: 'added' | 'removed' | 'changed'): {
         data-testid="department-diff-empty"
       >
         Καμία αλλαγή στα τμήματα.
+      </p>
+    </template>
+
+    <template v-else-if="shape === 'skipped-rule-list'">
+      <ul class="space-y-1">
+        <li
+          v-for="entry in skippedRuleDiff"
+          :key="entry.key"
+          class="flex flex-wrap items-center gap-x-2 gap-y-0.5"
+          data-testid="skipped-rule-diff-row"
+        >
+          <UBadge
+            :color="skippedRuleBadge(entry.status).color"
+            :label="skippedRuleBadge(entry.status).label"
+            size="sm"
+            variant="subtle"
+          />
+          <span class="font-medium">{{ entry.label }}</span>
+          <span class="text-xs text-muted">({{ entry.key }})</span>
+          <ul
+            v-if="entry.fieldChanges.length > 0"
+            class="w-full ms-1 list-disc ps-5 text-xs text-muted"
+          >
+            <li v-for="fieldChange in entry.fieldChanges" :key="fieldChange.field">
+              {{ fieldChange.field }}: {{ fieldChange.from }} → {{ fieldChange.to }}
+            </li>
+          </ul>
+        </li>
+      </ul>
+      <p
+        v-if="skippedRuleDiff.length === 0"
+        class="text-muted"
+        data-testid="skipped-rule-diff-empty"
+      >
+        Καμία αλλαγή στους κανόνες τακτοποίησης.
       </p>
     </template>
 
