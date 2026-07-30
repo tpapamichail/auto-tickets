@@ -44,6 +44,68 @@ const DOMAIN_OR_URL_PATTERN =
 /** Ελληνικό block Unicode (μονοτονικό + πολυτονικό). */
 const GREEK_LETTER_PATTERN = /[Ͱ-Ͽἀ-῿]/u;
 
+/* ───────── δομημένος κώδικας και μονοπάτια — όχι τυχαίες τιμές (T61) ─────── */
+
+/**
+ * Ο entropy scanner υπάρχει για **τυχαίες** συμβολοσειρές. Ο δομημένος κώδικας
+ * έχει ψηλή εντροπία επειδή ανακατεύει πεζά, κεφαλαία, ψηφία και σύμβολα — αλλά
+ * δεν είναι τυχαίος και δεν είναι μυστικό. Ένα σκέτο PHP stack trace
+ * (`…/class-wc-order.php(1200): WC_Order->get_items('line_item')`) είναι από τα
+ * συχνότερα αιτήματα web hosting, και πριν το T61 σβηνόταν ολόκληρο.
+ *
+ * Το τίμημα είναι ρητό (D25, γνωστό κενό 15): ένα base64 μυστικό που περιέχει
+ * `/` δεν πιάνεται πια από τη στρώση 1β. Το `/` ανήκει και στο αλφάβητο του
+ * base64. Η στρώση 1 (προθέματα providers, JWT, connection strings) και η 1α
+ * (λέξη-κλειδί δίπλα) δεν εξαρτώνται από την εντροπία και μένουν αμετάβλητες.
+ */
+const PATH_SEPARATOR_PATTERN = /\//;
+
+/** Γνωστές καταλήξεις αρχείων, ≥2 χαρακτήρων ώστε να μη ταιριάζουν κατά τύχη. */
+const CODE_FILE_EXTENSION_PATTERN =
+  /\.(?:php\d?|jsx?|tsx?|mjs|cjs|py|rb|pl|cgi|sh|bash|sql|log|txt|csv|ya?ml|json|xml|html?|css|scss|less|ini|conf|cnf|htaccess|env|twig|tpl|blade|inc|java|go|rs|vue|zip|tar|gz)\b/i;
+
+/** PHP/C++ member access (`->`) ή static call (`::`). */
+const MEMBER_ACCESS_PATTERN = /->|::/;
+
+/**
+ * Κλήση συνάρτησης ή δεικτοδότηση: το `(` απαιτείται **κολλημένο σε
+ * αναγνωριστικό** (`get_items('line_item')`, `wp-db.php(2056)`). Έτσι ένα
+ * μυστικό απλώς μέσα σε παρενθέσεις —`(Xk9#…zA1)`— δεν περνά ως «κώδικας».
+ */
+const FUNCTION_CALL_PATTERN = /[A-Za-z0-9_]\([^()]*\)/;
+
+function isCodeOrPath(token: string): boolean {
+  if (PATH_SEPARATOR_PATTERN.test(token)) return true;
+  if (CODE_FILE_EXTENSION_PATTERN.test(token)) return true;
+  if (MEMBER_ACCESS_PATTERN.test(token)) return true;
+  return FUNCTION_CALL_PATTERN.test(token);
+}
+
+/* ────────────────────── περιβάλλουσα στίξη (T61 §3β) ────────────────────── */
+
+/**
+ * Στίξη που περιβάλλει ένα token μέσα σε πρόταση χωρίς να του ανήκει. Πριν το
+ * T61 το allowlist ελεγχόταν πάνω στο ολόκληρο whitespace-delimited token,
+ * οπότε το `(3f8a…f0a1)` σβηνόταν ως μυστικό ενώ το ίδιο SHA με κενά γύρω του
+ * περνούσε καθαρό.
+ */
+const PUNCTUATION_CLASS = String.raw`[()\[\]{}<>,.;:!?"']`;
+const LEADING_PUNCTUATION = new RegExp(String.raw`^${PUNCTUATION_CLASS}+`);
+const TRAILING_PUNCTUATION = new RegExp(String.raw`${PUNCTUATION_CLASS}+$`);
+
+interface TrimmedToken {
+  /** Θέση του καθαρού token **μέσα στο** token εισόδου. */
+  readonly offset: number;
+  readonly value: string;
+}
+
+function trimSurroundingPunctuation(token: string): TrimmedToken {
+  const offset = LEADING_PUNCTUATION.exec(token)?.[0].length ?? 0;
+  const rest = token.slice(offset);
+  const trailing = TRAILING_PUNCTUATION.exec(rest)?.[0].length ?? 0;
+  return { offset, value: rest.slice(0, rest.length - trailing) };
+}
+
 function countCategories(token: string): number {
   let categories = 0;
   if (/[a-z]/.test(token)) categories += 1;
@@ -66,6 +128,7 @@ function countCategories(token: string): number {
  */
 function isAllowlisted(token: string): boolean {
   if (GREEK_LETTER_PATTERN.test(token)) return true;
+  if (isCodeOrPath(token)) return true;
   if (UUID_PATTERN.test(token)) return true;
   if (SHA_LONG_PATTERN.test(token)) return true;
   if (SHA_SHORT_PATTERN.test(token)) return true;
@@ -88,9 +151,46 @@ function isAllowlisted(token: string): boolean {
  * κατηγορίες (lower/upper/digit/symbol). Ο στόχος είναι λίγα false positives
  * — προτιμάμε να μη σβήσουμε κάτι παρά να σβήσουμε κάτι αθώο.
  */
-export function isHighEntropySecret(token: string): boolean {
-  if (isAllowlisted(token)) return false;
+function looksRandom(token: string): boolean {
   if (token.length < MIN_SECRET_LENGTH) return false;
   if (shannonEntropy(token) <= ENTROPY_THRESHOLD) return false;
   return countCategories(token) >= MIN_CATEGORIES;
+}
+
+/** Πού μέσα στο token βρίσκεται το μυστικό, χωρίς την περιβάλλουσα στίξη. */
+export interface EntropySecretSpan {
+  readonly offset: number;
+  readonly length: number;
+}
+
+/**
+ * Το μοναδικό σημείο απόφασης της στρώσης 1β: επιστρέφει το **span** του
+ * μυστικού μέσα στο token, ή `null` αν το token δεν είναι μυστικό.
+ *
+ * Η σειρά έχει σημασία:
+ *
+ * 1. Το allowlist ρωτιέται **και** για το ακέραιο token **και** για το token
+ *    χωρίς στίξη. Το πρώτο κρατά σχήματα όπου η στίξη είναι μέρος τους
+ *    (message-id `<…@…>`), το δεύτερο διορθώνει το κενό 14 του D25
+ *    (`(3f8a…f0a1)` και `3f8a…f0a1).`).
+ * 2. Αν το token χωρίς στίξη μοιάζει τυχαίο, το span καλύπτει **μόνο** αυτό —
+ *    η στίξη μένει στο κείμενο.
+ * 3. Αλλιώς κρίνεται το ακέραιο token. Το `!` είναι νόμιμος χαρακτήρας
+ *    κωδικού: χωρίς αυτό το βήμα, ένα `Xk9$…Zs1!` των 20 χαρακτήρων θα έπεφτε
+ *    στους 19 και θα ξέφευγε τελείως. Το κόψιμο της στίξης δεν επιτρέπεται να
+ *    **χάνει** μυστικά, μόνο να μη σβήνει αθώα.
+ */
+export function findEntropySecret(token: string): EntropySecretSpan | null {
+  const trimmed = trimSurroundingPunctuation(token);
+  if (isAllowlisted(token) || isAllowlisted(trimmed.value)) return null;
+  if (looksRandom(trimmed.value)) {
+    return { offset: trimmed.offset, length: trimmed.value.length };
+  }
+  if (looksRandom(token)) return { offset: 0, length: token.length };
+  return null;
+}
+
+/** Predicate μορφή του `findEntropySecret()` — «είναι μυστικό αυτό το token;». */
+export function isHighEntropySecret(token: string): boolean {
+  return findEntropySecret(token) !== null;
 }

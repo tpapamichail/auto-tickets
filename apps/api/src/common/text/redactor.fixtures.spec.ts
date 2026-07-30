@@ -252,31 +252,32 @@ const FIXTURE_PHP_FATAL: RedactionFixture = {
   // επίτηδες — δες το σχόλιο στο `expected`.
   secrets: [],
   expected: {
-    // ΕΥΡΗΜΑ (αναφέρθηκε, δεν διορθώθηκε): ένα σκέτο stack trace **μπλοκάρει**.
-    // Τα tokens των frames (`…/class-wc-order.php(1200): WC_Order->get_items…`)
-    // περνούν τον entropy scanner (≥20 χαρακτήρες, 3 κατηγορίες, εντροπία
-    // ~4.5) και τρία διαφορετικά αρκούν για `MULTIPLE_SECRETS`. Δηλαδή ένα
-    // απολύτως αθώο email σφάλματος δεν φτάνει ποτέ στο LLM.
+    // ΤΟ ΚΕΝΤΡΙΚΟ ΚΡΙΤΗΡΙΟ ΤΟΥ T61. Πριν, το fixture έδινε
+    // `blocked / MULTIPLE_SECRETS` με έξι entropy hits και ένα `password`:
     //
-    // ΔΕΥΤΕΡΟ ΕΥΡΗΜΑ στο ίδιο fixture: ένα από τα hits είναι `password` και
-    // δείχνει στο **δικό μας** marker συμπίεσης — «log/κώδικα **παραλείφθηκαν**».
-    // Το `κωδικ[οα]\p{L}{0,2}` δεν ξεχωρίζει το `κωδικός` (password) από το
-    // `κώδικα` (code), οπότε οτιδήποτε ακολουθεί τη λέξη «κώδικα» σβήνεται.
-    verdict: 'blocked',
-    reason: 'MULTIPLE_SECRETS',
-    // Έξι entropy hits (τρία μονοπάτια frame + τρεις φορές η ίδια κλήση) και
-    // ένα `password` που **δεν** υπάρχει στο email: το τελευταίο είναι η ουρά
-    // του δικού μας marker `[… 33 γραμμές log/κώδικα παραλείφθηκαν]`, γιατί το
-    // `PASSWORD_KEYWORD` (`κωδικ[οα]\p{L}{0,2}`) ταιριάζει και στο **κώδικα**.
-    // ΕΥΡΗΜΑ, αναφέρθηκε — δες το σχόλιο του `verdict`.
-    hitTypes: [
-      'entropy',
-      'entropy',
-      'entropy',
-      'entropy',
-      'entropy',
-      'entropy',
-      'password',
+    // - Τα tokens των frames (`…/class-wc-order.php(1200):`,
+    //   `WC_Order->get_items('line_item')`) περνούσαν τον entropy scanner
+    //   (≥20 χαρακτήρες, 3 κατηγορίες, εντροπία ~4.5) και τρία διαφορετικά
+    //   αρκούσαν για `MULTIPLE_SECRETS`. Πλέον αναγνωρίζονται ως δομημένος
+    //   κώδικας/μονοπάτι (T61 §1β) και, ακόμη κι αν περνούσαν, το `entropy`
+    //   δεν μετράει πια στο `MULTIPLE_SECRETS` (T61 §1α).
+    // - Το `password` hit έδειχνε στον **δικό μας** marker συμπίεσης
+    //   («log/κώδικα **παραλείφθηκαν**»), γιατί το `κωδικ[οα]\p{L}{0,2}` δεν
+    //   ξεχώριζε το `κωδικός` από το `κώδικα`. Πλέον η λέξη-κλειδί είναι
+    //   `κωδικο\p{L}{0,2}` (T61 §3α).
+    //
+    // Με τα δύο ευρήματα διορθωμένα δεν μένει **κανένα** hit: το αθώο email
+    // σφάλματος φτάνει ακέραιο στο LLM. Δεν μπαίνει `unchanged: true` — αυτό
+    // το πεδίο σημαίνει «negative fixture» και το πλήθος τους ελέγχεται
+    // ξεχωριστά· τα μηδέν hits αποδεικνύουν ήδη ότι δεν σβήστηκε τίποτα.
+    verdict: 'safe',
+    hitTypes: [],
+    textContains: [
+      'λευκη σελιδα σε καθε προσπαθεια checkout',
+      'PHP Fatal error',
+      "WC_Order->get_items('line_item')",
+      'log/κώδικα παραλείφθηκαν]',
+      'Μπορειτε να αυξησετε το memory_limit;',
     ],
   },
 };
@@ -447,15 +448,20 @@ const FIXTURE_GREEK_COMPOUNDS: RedactionFixture = {
 };
 
 const FIXTURE_UUID_AND_SHA: RedactionFixture = {
-  name: '11 — negative: UUID και git SHA σε context commit',
+  name: '11 — negative: UUID και git SHA σε context commit, με στίξη γύρω',
   subject: 'Το deploy απετυχε',
   body: [
     'Καλησπερα,',
     '',
     'το deploy απετυχε και δεν καταλαβαινω γιατι. Το request id που μου εδωσε',
-    `το panel ειναι ${REQUEST_UUID} και το commit που`,
-    `δοκιμασα ειναι ${COMMIT_SHA_SHORT} ή αναλυτικα ${COMMIT_SHA} αν σας`,
-    'βοηθαει. Μπορειτε να δειτε τα logs;',
+    // Η στίξη γύρω από το token είναι το κρίσιμο σημείο (T61 §3β): πριν, το
+    // allowlist της εντροπίας ήταν αγκυρωμένο στο ολόκληρο whitespace-delimited
+    // token, οπότε το `(3f8a…f0a1)` σβηνόταν ως `[SECRET_1]` ενώ το ίδιο SHA
+    // με κενά γύρω του περνούσε καθαρό.
+    `το panel ειναι (${REQUEST_UUID}) και το commit που`,
+    `δοκιμασα ειναι ${COMMIT_SHA_SHORT}, ή αναλυτικα ${COMMIT_SHA}.`,
+    `Το προηγουμενο deploy ηταν [${COMMIT_SHA_SHORT}] αν σας βοηθαει.`,
+    'Μπορειτε να δειτε τα logs;',
     '',
     'Ευχαριστω',
   ].join('\n'),
@@ -464,7 +470,11 @@ const FIXTURE_UUID_AND_SHA: RedactionFixture = {
     verdict: 'safe',
     hitTypes: [],
     unchanged: true,
-    textContains: [REQUEST_UUID, COMMIT_SHA, COMMIT_SHA_SHORT],
+    textContains: [
+      `(${REQUEST_UUID})`,
+      `${COMMIT_SHA}.`,
+      `[${COMMIT_SHA_SHORT}]`,
+    ],
   },
 };
 
@@ -517,6 +527,38 @@ const FIXTURE_PRIVATE_KEY: RedactionFixture = {
   },
 };
 
+/**
+ * T61 §2 — κωδικός σε τρέχοντα λόγο, **χωρίς** `:` ή `=`. Ζωντανή επαλήθευση
+ * πριν το T61: `'ο κωδικός μου είναι hunter2'` → `safe`, αναλλοίωτο. Το ίδιο
+ * fixture κρατά και τα δύο σκέλη μαζί: η δεύτερη πρόταση («τον κωδικό **μου**
+ * γιατί…») δεν επιτρέπεται να λογοκριθεί — αλλιώς η λίστα των συνδετικών είναι
+ * πολύ ευρεία και καταπίνει μισή πρόταση.
+ */
+const FIXTURE_PROSE_PASSWORD: RedactionFixture = {
+  name: '14 — κωδικός σε τρέχοντα λόγο, χωρίς διαχωριστικό',
+  subject: 'Δεν μπαινω στο webmail',
+  body: [
+    'Καλημερα σας,',
+    '',
+    'δεν μπορω να μπω στο webmail απο το πρωι. Ο κωδικος μου ειναι hunter2',
+    'και τον εβαλα σωστα δεκα φορες. Θελω να αλλαξω τον κωδικο μου γιατι',
+    'μπορει να τον εχει δει καποιος.',
+    '',
+    'Ευχαριστω,',
+    'Μαρια',
+  ].join('\n'),
+  secrets: ['hunter2'],
+  expected: {
+    verdict: 'degraded',
+    hitTypes: ['password'],
+    textContains: [
+      'δεν μπορω να μπω στο webmail',
+      'Θελω να αλλαξω τον κωδικο μου γιατι',
+      'μπορει να τον εχει δει καποιος.',
+    ],
+  },
+};
+
 const fixtures: readonly RedactionFixture[] = [
   FIXTURE_CPANEL_CREDENTIALS,
   FIXTURE_WP_CONFIG,
@@ -531,6 +573,7 @@ const fixtures: readonly RedactionFixture[] = [
   FIXTURE_UUID_AND_SHA,
   FIXTURE_SQL_DUMP,
   FIXTURE_PRIVATE_KEY,
+  FIXTURE_PROSE_PASSWORD,
 ];
 
 /* ─────────────────────────── εκτέλεση fixture ──────────────────────────── */

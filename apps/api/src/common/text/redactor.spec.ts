@@ -799,6 +799,176 @@ describe('redact — στρώση 2: τα predicates κρίνουν, όχι το
   });
 });
 
+/* ─────────────────────────────── T61 ──────────────────────────────────── */
+
+/**
+ * Τρία διακριτά tokens υψηλής εντροπίας, χωρίς λέξη-κλειδί δίπλα και χωρίς
+ * σχήμα κώδικα: 20 χαρακτήρες, τέσσερις κατηγορίες, καμία κατάληξη αρχείου.
+ */
+const ENTROPY_TOKENS = [
+  'Xk9#mQ2$vLp8&nR4!zA1',
+  'Zb4%wQ7^mLd3&Rt8*Vn2',
+  'Qm8$Ht5&Rp2*Wk9%Nd4^',
+] as const;
+
+/** Το σκέτο stack trace του fixture 04, στη μορφή που φτάνει στον redactor. */
+const PHP_STACK_TRACE = [
+  '[2026-07-29 13:41:02] PHP Fatal error:  Allowed memory size of 268435456 bytes exhausted in /home/pointergr/public_html/wp-includes/wp-db.php on line 2056',
+  'Stack trace:',
+  "#0 /home/pointergr/public_html/wp-content/plugins/woocommerce/includes/class-wc-order.php(1200): WC_Order->get_items('line_item')",
+  "#1 /home/pointergr/public_html/wp-content/plugins/woocommerce/includes/class-wc-order.php(1201): WC_Order->get_items('shipping')",
+  "#2 /home/pointergr/public_html/wp-content/plugins/woocommerce/includes/class-wc-order.php(1202): WC_Order->get_items('fee')",
+  '#3 {main}',
+].join('\n');
+
+describe('redact — T61: το entropy λογοκρίνει αλλά δεν μπλοκάρει μόνο του', () => {
+  it('δεν μπλοκάρει τρία διακριτά tokens εντροπίας — η απόφαση αποκλεισμού δεν στηρίζεται στο πιο αδύναμο σήμα', () => {
+    const result = redact(
+      `Δοκίμασα με ${ENTROPY_TOKENS[0]} μετά με ${ENTROPY_TOKENS[1]} και τέλος με ${ENTROPY_TOKENS[2]} χωρίς αποτέλεσμα.`,
+    );
+
+    expect(result.verdict).toBe('degraded');
+    expect(blockReasonOf(result)).toBeNull();
+  });
+
+  it('συνεχίζει να σβήνει και τα τρία — η στρώση 1β δεν χαλάρωσε', () => {
+    const result = redact(
+      `Δοκίμασα με ${ENTROPY_TOKENS[0]} μετά με ${ENTROPY_TOKENS[1]} και τέλος με ${ENTROPY_TOKENS[2]} χωρίς αποτέλεσμα.`,
+    );
+
+    for (const token of ENTROPY_TOKENS) {
+      expect(textOf(result)).not.toContain(token);
+    }
+    expect(result.hits.map((hit) => hit.type)).toEqual([
+      'entropy',
+      'entropy',
+      'entropy',
+    ]);
+  });
+
+  it('μπλοκάρει ακόμα όταν τα τρία διακριτά μυστικά έχουν λέξη-κλειδί ή πρόθεμα provider', () => {
+    const result = redact(
+      `password: alpha111!\nΤο κλειδί ${AWS_KEY} και το token ghp_abcdefghijklmnopqrstuvwx`,
+    );
+
+    expect(blockReasonOf(result)).toBe('MULTIPLE_SECRETS');
+  });
+
+  it('το PRIVATE_KEY μπλοκάρει ανεξάρτητα από την εντροπία', () => {
+    const result = redact(`Το κλειδί:\n${KEY_BLOCK}`);
+
+    expect(blockReasonOf(result)).toBe('PRIVATE_KEY');
+  });
+
+  it('το STRUCTURED_DUMP μπλοκάρει ανεξάρτητα από την εντροπία', () => {
+    const result = redact('Το dump:\nINSERT INTO wp_options VALUES (1);');
+
+    expect(blockReasonOf(result)).toBe('STRUCTURED_DUMP');
+  });
+
+  it('αφήνει ακέραιο ένα σκέτο PHP stack trace — παλινδρόμηση της Φάσης 12', () => {
+    const result = redact(PHP_STACK_TRACE);
+
+    expect(result.verdict).toBe('safe');
+    expect(textOf(result)).toBe(PHP_STACK_TRACE);
+  });
+});
+
+describe('redact — T61: γειτονική στίξη γύρω από allowlisted token', () => {
+  const COMMIT_SHA = '3f8a1c2d4e5b6a7980c1d2e3f4a5b6c7d8e9f0a1';
+  const REQUEST_UUID = '550e8400-e29b-41d4-a716-446655440000';
+
+  it.each([
+    ['παρένθεση', `Το commit (${COMMIT_SHA}) απέτυχε.`],
+    ['τελεία', `Το commit είναι ${COMMIT_SHA}.`],
+    ['παρένθεση και τελεία', `Δες το commit (${COMMIT_SHA}).`],
+    ['αγκύλες', `Το request id [${REQUEST_UUID}] δεν βρέθηκε.`],
+  ])('δεν αγγίζει git SHA ή UUID με στίξη γύρω (%s)', (_label, text) => {
+    expect(textOf(redact(text))).toBe(text);
+    expect(redact(text).hits).toEqual([]);
+  });
+
+  it('σβήνει μυστικό σε παρένθεση χωρίς να καταπιεί τις παρενθέσεις', () => {
+    const result = redact(`Το token (${ENTROPY_TOKENS[0]}) έληξε.`);
+
+    expect(textOf(result)).toBe('Το token ([SECRET_1]) έληξε.');
+  });
+});
+
+describe('redact — T61: κωδικός σε τρέχοντα λόγο', () => {
+  it.each([
+    ['μου είναι', 'Καλημέρα, ο κωδικός μου είναι hunter2 ευχαριστώ.'],
+    ['είναι', 'Ο κωδικός είναι hunter2 και δεν δουλεύει.'],
+    ['μου', 'Ο κωδικός μου hunter2 δεν δουλεύει.'],
+    ['is', 'My cPanel password is hunter2 thanks.'],
+  ])('σβήνει την τιμή μετά από τη συνδετική ακολουθία «%s»', (_label, text) => {
+    const result = redact(text);
+
+    expect(textOf(result)).toBe(text.replace('hunter2', '[SECRET_1]'));
+    expect(result.hits.map((hit) => hit.type)).toEqual(['password']);
+  });
+
+  it('σβήνει και μετά από «συνθηματικό»', () => {
+    expect(textOf(redact('Το συνθηματικό μου είναι hunter2.'))).toBe(
+      'Το συνθηματικό μου είναι [SECRET_1]',
+    );
+  });
+
+  it.each([
+    ['αίτημα αλλαγής', 'θέλω να αλλάξω τον κωδικό μου γιατί τον ξέχασα'],
+    ['παράπονο', 'ο κωδικός είναι λάθος και δεν μπορώ να μπω'],
+    ['αγγλικό αίτημα', 'reset my password and send me a link'],
+  ])('δεν λογοκρίνει τίποτα σε πρόταση χωρίς τιμή (%s)', (_label, text) => {
+    const result = redact(text);
+
+    expect(textOf(result)).toBe(text);
+    expect(result.hits).toEqual([]);
+  });
+
+  it('η λέξη μετά τη συνδετική ακολουθία κρίνεται με looksLikeSecret', () => {
+    // «λάθος»: χωρίς ψηφίο, χωρίς σύμβολο, κάτω από 10 χαρακτήρες.
+    const text = 'ο κωδικός μου είναι λάθος';
+
+    expect(textOf(redact(text))).toBe(text);
+    expect(redact(text).hits).toEqual([]);
+  });
+});
+
+describe('redact — T61: το «κώδικας» δεν είναι «κωδικός»', () => {
+  it('δεν λογοκρίνει τον δικό μας marker συμπίεσης', () => {
+    const text =
+      'Στο error_log βλέπω:\n[… 33 γραμμές log/κώδικα παραλείφθηκαν]';
+
+    expect(textOf(redact(text))).toBe(text);
+    expect(redact(text).hits).toEqual([]);
+  });
+
+  it.each([
+    ['κώδικα', 'Στείλτε μου τον κώδικα παρακολούθησης abc123 για το site.'],
+    ['κώδικας', 'Ο κώδικας παρακολούθησης abc123 δεν φαίνεται στη σελίδα.'],
+    ['κώδικες', 'Οι κώδικες παρακολούθησης abc123 λείπουν.'],
+  ])('δεν λογοκρινεί ό,τι ακολουθεί τη λέξη «%s» (code)', (_label, text) => {
+    const result = redact(text);
+
+    expect(textOf(result)).toBe(text);
+    expect(result.hits).toEqual([]);
+  });
+
+  it.each([
+    ['κωδικός', 'Ο κωδικός: abc123'],
+    ['κωδικό', 'Στείλε μου τον κωδικό: abc123'],
+    ['κωδικού', 'Η αλλαγή κωδικού: abc123'],
+    ['κωδικοί', 'Οι κωδικοί: abc123'],
+    ['κωδικούς', 'Άλλαξα τους κωδικούς: abc123'],
+    ['ΚΩΔΙΚΟΣ κεφαλαία', 'ΚΩΔΙΚΟΣ: abc123'],
+  ])('συνεχίζει να λογοκρίνει τον κωδικό στην πτώση «%s»', (_label, text) => {
+    const result = redact(text);
+
+    expect(textOf(result)).toBe(text.replace('abc123', '[SECRET_1]'));
+    expect(result.hits.map((hit) => hit.type)).toEqual(['password']);
+  });
+});
+
 describe('redact — greedy candidate που ξεπερνά το IBAN', () => {
   it('κρατά το μακρύτερο πρόθεμα που περνά το checksum όταν ακολουθεί αγγλική λέξη', () => {
     const result = redact(`${IBAN_DE} thanks`);

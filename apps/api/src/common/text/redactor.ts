@@ -1,4 +1,4 @@
-import { isHighEntropySecret } from './entropy';
+import { findEntropySecret } from './entropy';
 import {
   isGreekMobile,
   isValidAfm,
@@ -181,21 +181,56 @@ function findSecretBlocks(text: string): Span[] {
  * εφαρμόζονται πάνω στο folded κείμενο. Οι ελληνικές δέχονται λίγες καταλήξεις
  * (`κωδικός`, `κωδικό`, `κωδικού`, `συνθηματικό`…) με φραγμένο μήκος, ώστε το
  * μοτίβο να μη «γλιστράει» σε άσχετη λέξη.
+ *
+ * **`κωδικο…` και όχι `κωδικ[οα]…` (T61 §3α).** Το `fold()` αφαιρεί τον τόνο,
+ * άρα το `κωδικός` (password) και το `κώδικας` (code) διακρίνονται **μόνο** στην
+ * κατάληξη. Το `κωδικός` κλίνεται αποκλειστικά σε `-ός/-ού/-ό/-οί/-ούς` — καμία
+ * πτώση του δεν αρχίζει από `κωδικα-` — ενώ το `κώδικας` δίνει `κώδικα(ς)` και
+ * `κώδικες`. Άρα το `κωδικο` κρατά **κάθε** μορφή που έπιανε και το προηγούμενο
+ * μοτίβο και χάνει μόνο τη λέξη «κώδικα», που σβήνει ό,τι ακολουθεί χωρίς λόγο
+ * — ακόμη και τον δικό μας marker `[… 33 γραμμές log/κώδικα παραλείφθηκαν]`.
+ * Το `συνθηματικ[οα]` μένει ως έχει: το `συνθηματικά` (πληθυντικός) **είναι**
+ * μορφή του ίδιου ουσιαστικού.
  */
-const PASSWORD_KEYWORD = String.raw`(?:passwords?|passwd|pwd|pass|κωδικ[οα]\p{L}{0,2}|συνθηματικ[οα]\p{L}{0,2})`;
+const PASSWORD_KEYWORD = String.raw`(?:passwords?|passwd|pwd|pass|κωδικο\p{L}{0,2}|συνθηματικ[οα]\p{L}{0,2})`;
 
 /**
- * Λέξη-κλειδί κωδικού, προαιρετικό `:`/`=`, και ό,τι ακολουθεί ως το τέλος
- * γραμμής. Τα lookaround φράγματα κρατούν το match σε ολόκληρη λέξη.
+ * **Κλειστή και ρητή** λίστα συνδετικών ακολουθιών ανάμεσα στη λέξη-κλειδί και
+ * την τιμή, για κωδικό σε τρέχοντα λόγο: «ο κωδικός **μου είναι** hunter2»
+ * (T61 §2). Γραμμένες folded, όπως όλες οι ελληνικές λέξεις-κλειδιά.
  *
- * Ανάμεσα στη λέξη-κλειδί και το `:` χωρούν ως δύο ακόμη λέξεις («ο κωδικός
- * **του panel**: …», «κωδικός **πρόσβασης**: …»), αλλά **μόνο** όταν υπάρχει
- * διαχωριστικό. Έτσι δεν καταπίνεται μια πρόταση σαν «ο κωδικός σας θα σταλεί
- * στο email: …», όπου το `:` απέχει πολύ περισσότερο.
+ * Δεν είναι `\p{L}+{0,3}` επίτηδες: ένα ανοιχτό μοτίβο θα κατάπινε μισή πρόταση
+ * και θα στερούσε context από το LLM. Η ακολουθία `μου[ \t]+ειναι` μπαίνει
+ * **πρώτη** — η εναλλαγή είναι διατεταγμένη, και με το `μου` πρώτο η τιμή θα
+ * γινόταν η λέξη «ειναι».
+ *
+ * Το αγγλικό «my … is» καλύπτεται από το `is`: το `my` προηγείται της
+ * λέξης-κλειδιού («my cPanel password is …»), άρα βρίσκεται έξω από το match.
+ */
+const PASSWORD_CONNECTIVE = String.raw`(?:μου[ \t]+ειναι|ειναι|μου|is)`;
+
+/**
+ * Λέξη-κλειδί κωδικού και η τιμή της, σε **τρεις διατεταγμένους** κλάδους:
+ *
+ * 1. **Με διαχωριστικό** `:`/`=` — η τιμή είναι ό,τι ακολουθεί ως το τέλος
+ *    γραμμής. Ανάμεσα στη λέξη-κλειδί και το `:` χωρούν ως δύο ακόμη λέξεις
+ *    («ο κωδικός **του panel**: …»), ώστε να μην καταπίνεται μια πρόταση σαν
+ *    «ο κωδικός σας θα σταλεί στο email: …», όπου το `:` απέχει πολύ.
+ * 2. **Με συνδετική ακολουθία** — η τιμή είναι **μία** λέξη και κρίνεται από τη
+ *    `looksLikeSecret()`. Ο κλάδος δοκιμάζεται **μετά** τον πρώτο, ώστε ένα
+ *    «ο κωδικός μου είναι: hunter2» να πάρει τον κλάδο του διαχωριστικού και να
+ *    μη λογοκριθεί η λέξη «είναι:» ως τιμή.
+ * 3. **Χωρίς τίποτα** — η συμπεριφορά του T04: ό,τι ακολουθεί ως το τέλος
+ *    γραμμής, που περνά μόνο αν είναι μία μόνο λέξη (δες `looksLikeSecret`).
+ *
+ * Τα lookaround φράγματα κρατούν το match σε ολόκληρη λέξη. Μία μόνο εναλλαγή
+ * ανά θέση, άρα ποτέ δύο spans για την ίδια λέξη-κλειδί.
  */
 const PASSWORD_PATTERN = new RegExp(
   String.raw`(?<![\p{L}\p{N}])${PASSWORD_KEYWORD}(?![\p{L}\p{N}])` +
-    String.raw`(?:(?:[ \t]+\p{L}+){0,2}[ \t]*([:=]))?[ \t]*(\S[^\n\r]*)`,
+    String.raw`(?:(?:(?:[ \t]+\p{L}+){0,2}[ \t]*([:=]))[ \t]*(\S[^\n\r]*)` +
+    String.raw`|[ \t]+${PASSWORD_CONNECTIVE}[ \t]+(\S+)` +
+    String.raw`|[ \t]*(\S[^\n\r]*))`,
   'giu',
 );
 
@@ -217,7 +252,9 @@ function looksLikeSecret(value: string): boolean {
 function findPasswords(folded: string): Span[] {
   const spans: Span[] = [];
   for (const match of folded.matchAll(PASSWORD_PATTERN)) {
-    const [whole, delimiter, value] = match;
+    const [whole, delimiter, delimited, connected, bare] = match;
+    // Ένας μόνο κλάδος ταιριάζει ανά match — δες `PASSWORD_PATTERN`.
+    const value = delimiter === undefined ? (connected ?? bare) : delimited;
     if (value === undefined) continue;
     if (delimiter === undefined && !looksLikeSecret(value)) continue;
 
@@ -234,17 +271,23 @@ function findPasswords(folded: string): Span[] {
 
 /**
  * Tokenize σε whitespace πάνω στο **αρχικό** κείμενο και ρώτα το
- * `isHighEntropySecret()` του T57 ανά token. Είναι το πιο αδύναμο σήμα της
- * στοίβας — γι' αυτό είναι τελευταίο στο `PRIORITY`.
+ * `findEntropySecret()` του T57 ανά token. Είναι το πιο αδύναμο σήμα της
+ * στοίβας — γι' αυτό είναι τελευταίο στο `PRIORITY` και γι' αυτό **δεν**
+ * μετράει στο `MULTIPLE_SECRETS` (T61 §1α).
+ *
+ * Το span έρχεται από το `entropy.ts` και μπορεί να είναι **στενότερο** από το
+ * token: η περιβάλλουσα στίξη δεν ανήκει στο μυστικό (T61 §3β). Το `offset`
+ * είναι σχετικό με το token, το `index` του hit πάντα πάνω στο κείμενο εισόδου.
  */
 function findEntropyTokens(text: string): Span[] {
   const spans: Span[] = [];
   for (const match of text.matchAll(/\S+/gu)) {
-    if (!isHighEntropySecret(match[0])) continue;
+    const found = findEntropySecret(match[0]);
+    if (found === null) continue;
     spans.push({
       type: 'entropy',
-      index: match.index,
-      length: match[0].length,
+      index: match.index + found.offset,
+      length: found.length,
     });
   }
   return spans;
@@ -544,12 +587,20 @@ const BASE64_RUN_PATTERN = new RegExp(
   String.raw`[A-Za-z0-9+/]{${BASE64_BLOB_MAX_CHARS + 1},}`,
 );
 
-/** Οι τύποι που μετρούν ως «μυστικό» στο `MULTIPLE_SECRETS`. */
-const SECRET_TYPES: readonly RedactionType[] = [
-  'password',
-  'secret',
-  'entropy',
-];
+/**
+ * Οι τύποι που μετρούν ως «μυστικό» στο `MULTIPLE_SECRETS`.
+ *
+ * **Το `entropy` δεν είναι εδώ (T61 §1α)** — και είναι αρχή, όχι βολή: μια
+ * απόφαση **αποκλεισμού** δεν στηρίζεται στο πιο αδύναμο heuristic που έχουμε.
+ * Το entropy είναι εικασία πάνω σε κατανομή χαρακτήρων· το `sk-ant-…` και το
+ * `define('DB_PASSWORD',…)` είναι βεβαιότητες. Τα entropy hits **συνεχίζουν να
+ * λογοκρίνονται κανονικά** (στρώση 1β) — απλώς δεν στέλνουν από μόνα τους ένα
+ * αθώο stack trace σε ανθρώπινο review.
+ *
+ * Τα `PRIVATE_KEY` και `STRUCTURED_DUMP` δεν εξαρτώνται από αυτή τη λίστα: ένα
+ * key block και ένα SQL dump μπλοκάρουν όπως πριν, σε οποιοδήποτε μήκος.
+ */
+const SECRET_TYPES: readonly RedactionType[] = ['password', 'secret'];
 
 function distinctSecretCount(text: string, spans: readonly Span[]): number {
   const values = new Set<string>();

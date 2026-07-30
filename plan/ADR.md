@@ -207,13 +207,17 @@ CommonJS για χάρη του Nest.
   φέρει zohoMessageId ως correlation id.
 - Το redaction είναι security boundary, σε τέσσερις στρώσεις με δεσμευτική σειρά
   (D25): μυστικά χωρίς λέξη-κλειδί (private keys, provider tokens, JWT,
-  connection strings, wp-config, .my.cnf), κωδικοί με λέξη-κλειδί δίπλα,
-  εντροπία (>=20 χαρακτήρες, >3.5 bits/char, με allowlist), και ελληνικά
+  connection strings, wp-config, .my.cnf), κωδικοί με λέξη-κλειδί δίπλα (με
+  διαχωριστικό, ή με κλειστή λίστα συνδετικών: μου είναι, είναι, μου, is),
+  εντροπία (>=20 χαρακτήρες, >3.5 bits/char, με allowlist που εξαιρεί UUID, git
+  SHA, message-id, domain/URL, δομημένο κώδικα ή μονοπάτι, και κάθε token με
+  ελληνικό γράμμα, αγνοώντας την περιβάλλουσα στίξη), και ελληνικά
   αναγνωριστικά με checksum (IBAN mod-97, Luhn, ΑΦΜ, ΑΜΚΑ, ταυτότητα με
   ομόγραφα). Η σειρά κωδικοποιείται στο PRIORITY του resolveOverlaps και ορίζει
   ποιο span επιβιώνει σε επικάλυψη. Fail-closed: το RedactionResult είναι
   discriminated union και σε blocked το text είναι σταθερά null — PRIVATE_KEY,
-  MULTIPLE_SECRETS (3 διακριτά), STRUCTURED_DUMP, MOSTLY_SENSITIVE, SCAN_ERROR.
+  MULTIPLE_SECRETS (3 διακριτά password/secret — η εντροπία λογοκρίνει αλλά δεν
+  μπλοκάρει μόνη της), STRUCTURED_DUMP, MOSTLY_SENSITIVE, SCAN_ERROR.
   Το blocked σημαίνει NEEDS_REVIEW/CONTENT_BLOCKED_SENSITIVE χωρίς καμία κλήση
   στο LLM, ούτε για το θέμα· το bodyText συνεχίζει να πάει πλήρες στο Desk.
   Καμία τιμή δεν επιστρέφεται στα hits (μόνο τύπος, θέση, μήκος) και δεν
@@ -295,16 +299,18 @@ CommonJS για χάρη του Nest.
   το scope ZohoMail.tags.READ, ζωντανά επιβεβαιωμένο πάνω στον λογαριασμό
   thomas@pointer.gr. Το σχήμα της απάντησης είχε επίσης λάθος στην τεκμηρίωση
   (το όνομα είναι displayName, όχι labelName) — διορθώθηκε.
-- Το redaction πληρώνεται σε false positives και σε παραδεδεγμένα κενά (D25). Η
-  στρώση εντροπίας μπλοκάρει αθώα emails: ένα σκέτο PHP stack trace δίνει τρία
-  διακριτά «μυστικά» και καταλήγει MULTIPLE_SECRETS, δηλαδή ανθρώπινο review.
-  Στην άλλη κατεύθυνση, δεκατέσσερα κενά είναι γραμμένα ρητά για τον φάκελο
-  συμμόρφωσης — το redactedInput του audit είναι μόνιμο χωρίς TTL, ονόματα και
-  domains πελατών δεν αφαιρούνται, τα συνημμένα δεν σαρώνονται καθόλου, ένας
-  κωδικός σε τρέχοντα λόγο κάτω από το κατώφλι εντροπίας περνά, και κάθε token
-  με ελληνικό γράμμα εξαιρείται από τη στρώση εντροπίας. Το acceptance είναι
-  fixtures αληθινών emails (redactor.fixtures.spec.ts), όχι tests που
-  επιβεβαιώνουν τα δικά μας regex.
+- Το redaction πληρώνεται σε false positives και σε παραδεδεγμένα κενά (D25).
+  Τρία false positives τα βρήκαν τα fixtures του T60 και διορθώθηκαν στο T61: το
+  σκέτο PHP stack trace που κατέληγε MULTIPLE_SECRETS, η λέξη κώδικα που
+  σβηνόταν ως κωδικός, και το allowlist εντροπίας που το ακύρωνε μια παρένθεση.
+  Το τίμημα της πρώτης διόρθωσης είναι νέο κενό: ένα base64 μυστικό που περιέχει
+  / περνά τη στρώση εντροπίας. Δεκαπέντε κενά συνολικά είναι γραμμένα ρητά για
+  τον φάκελο συμμόρφωσης — το redactedInput του audit είναι μόνιμο χωρίς TTL,
+  ονόματα και domains πελατών δεν αφαιρούνται, τα συνημμένα δεν σαρώνονται
+  καθόλου, ένας κωδικός σε τρέχοντα λόγο χωρίς λέξη-κλειδί και κάτω από το
+  κατώφλι εντροπίας περνά, και κάθε token με ελληνικό γράμμα εξαιρείται από τη
+  στρώση εντροπίας. Το acceptance είναι fixtures αληθινών emails
+  (redactor.fixtures.spec.ts), όχι tests που επιβεβαιώνουν τα δικά μας regex.
 
 ## PHILOSOPHY
 

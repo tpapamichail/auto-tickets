@@ -1,4 +1,8 @@
-import { shannonEntropy, isHighEntropySecret } from './entropy';
+import {
+  shannonEntropy,
+  isHighEntropySecret,
+  findEntropySecret,
+} from './entropy';
 
 describe('shannonEntropy', () => {
   it('επιστρέφει 0 για κενό string', () => {
@@ -99,5 +103,118 @@ describe('isHighEntropySecret', () => {
   it('δεν πετάει σε κενό string', () => {
     expect(() => isHighEntropySecret('')).not.toThrow();
     expect(isHighEntropySecret('')).toBe(false);
+  });
+});
+
+/**
+ * T61 §1β — ο entropy scanner υπάρχει για **τυχαίες** συμβολοσειρές. Ο
+ * δομημένος κώδικας έχει ψηλή εντροπία επειδή ανακατεύει πεζά, κεφαλαία, ψηφία
+ * και σύμβολα, αλλά δεν είναι τυχαίος και δεν είναι μυστικό.
+ */
+describe('isHighEntropySecret — δομημένος κώδικας και μονοπάτια', () => {
+  it('επιστρέφει false για stack frame με absolute path', () => {
+    expect(
+      isHighEntropySecret(
+        '/home/pointergr/public_html/wp-content/plugins/woocommerce/includes/class-wc-order.php(1200):',
+      ),
+    ).toBe(false);
+  });
+
+  it('επιστρέφει false για relative path', () => {
+    expect(isHighEntropySecret('wp-content/plugins/Woo2Commerce/loader')).toBe(
+      false,
+    );
+  });
+
+  it('επιστρέφει false για PHP member access', () => {
+    expect(isHighEntropySecret("WC_Order->get_items('line_item')")).toBe(false);
+  });
+
+  it('επιστρέφει false για static call με ::', () => {
+    expect(isHighEntropySecret('WC_Order_Factory::get_order_1234')).toBe(false);
+  });
+
+  it('επιστρέφει false για κλήση συνάρτησης με παρενθέσεις', () => {
+    expect(isHighEntropySecret("update_option('wc_setting_9182')")).toBe(false);
+  });
+
+  // Τα tokens γράφονται με `_` και όχι με `-`: ένα `a-b-1234.php` περνά ήδη ως
+  // domain (`DOMAIN_OR_URL_PATTERN`), οπότε δεν θα δοκίμαζε την κατάληξη.
+  it.each([
+    ['php', 'wp_settings_1234567890.php'],
+    ['js', 'admin_Bar_1234567890.min.js'],
+    ['ts', 'order_Factory_1234567890.ts'],
+    ['py', 'migrate_Tenants_1234567890.py'],
+    ['sql', 'backup_Pointer_1234567890.sql'],
+    ['log', 'error_2026_07_Pointer1234.log'],
+  ])('επιστρέφει false για αρχείο με κατάληξη .%s', (_ext, token) => {
+    expect(isHighEntropySecret(token)).toBe(false);
+  });
+
+  it('εξακολουθεί να πιάνει μυστικό με παύλες και υπογράμμιση', () => {
+    expect(isHighEntropySecret('Xk9-mQ2_vLp8-nR4_zA1x')).toBe(true);
+  });
+
+  it('εξακολουθεί να πιάνει μυστικό με τελεία μέσα του', () => {
+    expect(isHighEntropySecret('Xk9.mQ2$vLp8&nR4!zA1')).toBe(true);
+  });
+});
+
+/**
+ * T61 §3β — το allowlist ελεγχόταν πάνω σε ολόκληρο το whitespace-delimited
+ * token, οπότε ένα git SHA σε παρένθεση σβηνόταν ενώ το ίδιο SHA με κενά γύρω
+ * του περνούσε καθαρό.
+ */
+describe('isHighEntropySecret — γειτονική στίξη', () => {
+  it('επιστρέφει false για git SHA σε παρένθεση', () => {
+    expect(
+      isHighEntropySecret('(3f8a1c2d4e5b6a7980c1d2e3f4a5b6c7d8e9f0a1)'),
+    ).toBe(false);
+  });
+
+  it('επιστρέφει false για git SHA με κλείσιμο παρένθεσης και τελεία', () => {
+    expect(
+      isHighEntropySecret('3f8a1c2d4e5b6a7980c1d2e3f4a5b6c7d8e9f0a1).'),
+    ).toBe(false);
+  });
+
+  it('επιστρέφει false για UUID σε αγκύλες', () => {
+    expect(isHighEntropySecret('[550e8400-e29b-41d4-a716-446655440000]')).toBe(
+      false,
+    );
+  });
+
+  it('επιστρέφει false για URL μέσα σε παρένθεση', () => {
+    expect(isHighEntropySecret('(https://pointer.example/deploy/logs)')).toBe(
+      false,
+    );
+  });
+
+  it('εξακολουθεί να πιάνει μυστικό μέσα σε παρένθεση', () => {
+    expect(isHighEntropySecret('(Xk9#mQ2$vLp8&nR4!zA1),')).toBe(true);
+  });
+});
+
+describe('findEntropySecret — το span αγνοεί τη στίξη', () => {
+  it('επιστρέφει null για token που δεν είναι μυστικό', () => {
+    expect(
+      findEntropySecret('(3f8a1c2d4e5b6a7980c1d2e3f4a5b6c7d8e9f0a1)'),
+    ).toBe(null);
+  });
+
+  it('δίνει span που καλύπτει μόνο το token χωρίς την περιβάλλουσα στίξη', () => {
+    expect(findEntropySecret('(Xk9#mQ2$vLp8&nR4!zA1),')).toEqual({
+      offset: 1,
+      length: 20,
+    });
+  });
+
+  it('κρατά ολόκληρο το token όταν η στίξη ανήκει στο μυστικό', () => {
+    // Το `!` είναι νόμιμος χαρακτήρας κωδικού: αν το κόψιμο της στίξης ρίχνει
+    // το token κάτω από το ελάχιστο μήκος, κρίνεται το **ακέραιο** token.
+    expect(findEntropySecret('Xk9$mQ2vLp7#Rt4wZs1!')).toEqual({
+      offset: 0,
+      length: 20,
+    });
   });
 });
