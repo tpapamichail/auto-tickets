@@ -515,9 +515,9 @@ describe('zohoMailSkippedRules — κανόνες τακτοποίησης SKIPP
       markAsRead: false,
     };
 
-    expect(settingsSchema.parse(withRules([rule])).zohoMailSkippedRules).toEqual([
-      rule,
-    ]);
+    expect(
+      settingsSchema.parse(withRules([rule])).zohoMailSkippedRules,
+    ).toEqual([rule]);
   });
 
   it('δέχεται κανόνα label με labelId', () => {

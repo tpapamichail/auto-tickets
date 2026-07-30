@@ -287,6 +287,8 @@ export interface ProcessedMessageListItem {
   readonly deskTicketId: string | null;
   readonly attempts: number;
   readonly shadowMode: boolean;
+  /** Ο κανόνας τακτοποίησης που εφαρμόστηκε σε SKIPPED (D28) — αλλιώς `null`. */
+  readonly skippedRuleKey: string | null;
   /** `null` όταν δεν υπάρχει απόφαση ακόμη. */
   readonly decision: MessageDecisionSummary | null;
   /** ISO. */
