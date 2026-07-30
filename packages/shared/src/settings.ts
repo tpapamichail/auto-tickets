@@ -52,6 +52,7 @@ export interface SimpleControl {
     | 'boolean'
     | 'string-list'
     | 'department-mapping-list'
+    | 'skipped-rule-list'
     | 'account-select'
     | 'folder-select'
     | 'label-select'
@@ -95,6 +96,8 @@ export type SettingKey =
   | 'zohoMailSkippedDisposition'
   | 'zohoMailSkippedFolderId'
   | 'zohoMailSkippedLabelId'
+  // Κανόνες τακτοποίησης SKIPPED, σημασιολογικό ταίριασμα από το LLM (D28).
+  | 'zohoMailSkippedRules'
   | 'zohoVerifyFoldersOnBoot'
   // ── Zoho Desk ────────────────────────────────────────────────
   | 'zohoDeskOrgId'
@@ -111,6 +114,7 @@ export type SettingKey =
   | 'llmSupportConfidenceThreshold'
   | 'llmNotSupportConfidenceThreshold'
   | 'llmDepartmentConfidenceThreshold'
+  | 'llmSkippedRuleConfidenceThreshold'
   | 'llmCircuitBreakerFailures'
   | 'llmCircuitBreakerCooldownMs'
   // ── Συλλογή μηνυμάτων ────────────────────────────────────────
@@ -169,6 +173,25 @@ export interface DepartmentMapping {
   readonly description: string;
   /** Το ID του department στο Zoho Desk. */
   readonly zohoDepartmentId: string;
+}
+
+/**
+ * Κανόνας τακτοποίησης SKIPPED μηνυμάτων (D28): το LLM επιλέγει ποιος κανόνας
+ * ταιριάζει και το μήνυμα παίρνει την έκβαση του κανόνα αντί για την
+ * προεπιλεγμένη έκβαση των SKIPPED (D24).
+ *
+ * Το `key` είναι σταθερό slug — αυτό βλέπει το LLM, ποτέ Zoho ID (ίδιο μοτίβο
+ * με το `DepartmentMapping`). Η τιμή `'none'` είναι δεσμευμένη: σημαίνει
+ * «κανένας κανόνας δεν ταιριάζει» στο enum που βλέπει το μοντέλο.
+ */
+export interface SkippedRule {
+  readonly key: string;
+  readonly label: string;
+  readonly description: string;
+  readonly disposition: Disposition;
+  readonly folderId?: string;
+  readonly labelId?: string;
+  readonly markAsRead: boolean;
 }
 
 /**

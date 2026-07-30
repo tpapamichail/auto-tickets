@@ -9,7 +9,7 @@ import {
   readSettingsFromEnv,
   settingsSchema,
 } from './settings.schema';
-import type { DepartmentMapping } from './settings.schema';
+import type { DepartmentMapping, SkippedRule } from './settings.schema';
 
 /** Πλήρες, έγκυρο σετ λειτουργικών ρυθμίσεων — η βάση κάθε test. */
 function validSettings(): Record<string, unknown> {
@@ -457,6 +457,253 @@ describe('disposition ανά έκβαση (D24)', () => {
     expect(issues).toEqual([]);
     expect(values.zohoMailReviewDisposition).toBe('label');
     expect(values.zohoMailReviewLabelId).toBe('LBL-7');
+  });
+});
+
+/**
+ * T63/D28: κανόνες τακτοποίησης των SKIPPED. Ίδιο μοτίβο με τα τμήματα (D20) —
+ * δεδομένα, όχι κώδικας — αλλά με ένα επιπλέον σημασιολογικό refine ανά
+ * κανόνα: η έκβασή του πρέπει να έχει ό,τι το δικό της disposition ζητά.
+ */
+describe('zohoMailSkippedRules — κανόνες τακτοποίησης SKIPPED (D28)', () => {
+  const ADS: SkippedRule = {
+    key: 'ads',
+    label: 'Διαφημιστικά',
+    description: 'Newsletters και προωθητικό υλικό χωρίς αίτημα υποστήριξης.',
+    disposition: 'both',
+    folderId: 'F-ads',
+    labelId: 'LBL-ads',
+    markAsRead: true,
+  };
+  const SCHEDULING: SkippedRule = {
+    key: 'scheduling',
+    label: 'Προγραμματισμός',
+    description: 'Ενημερώσεις συντήρησης χωρίς ανάγκη απάντησης.',
+    disposition: 'label',
+    labelId: 'LBL-sched',
+    markAsRead: false,
+  };
+
+  const withRules = (rules: unknown) => ({
+    ...validSettings(),
+    zohoMailSkippedRules: rules,
+  });
+
+  const messages = (rules: unknown): string[] =>
+    messagesFor(withRules(rules), 'zohoMailSkippedRules');
+
+  it('η απουσία του κλειδιού δίνει κενή λίστα, όχι undefined', () => {
+    const result = settingsSchema.parse(validSettings());
+
+    expect(result.zohoMailSkippedRules).toEqual([]);
+    expect(SETTINGS_DEFAULTS.zohoMailSkippedRules).toEqual([]);
+  });
+
+  it('δέχεται ρητή κενή λίστα', () => {
+    expect(settingsSchema.parse(withRules([])).zohoMailSkippedRules).toEqual(
+      [],
+    );
+  });
+
+  it('δέχεται κανόνα move με folderId', () => {
+    const rule: SkippedRule = {
+      key: 'ads',
+      label: 'Διαφημιστικά',
+      description: 'Newsletters.',
+      disposition: 'move',
+      folderId: 'F-ads',
+      markAsRead: false,
+    };
+
+    expect(settingsSchema.parse(withRules([rule])).zohoMailSkippedRules).toEqual([
+      rule,
+    ]);
+  });
+
+  it('δέχεται κανόνα label με labelId', () => {
+    expect(
+      settingsSchema.parse(withRules([SCHEDULING])).zohoMailSkippedRules,
+    ).toEqual([SCHEDULING]);
+  });
+
+  it('δέχεται κανόνα both με φάκελο και ετικέτα', () => {
+    expect(settingsSchema.parse(withRules([ADS])).zohoMailSkippedRules).toEqual(
+      [ADS],
+    );
+  });
+
+  it('δέχεται markAsRead ρητά true και ρητά false', () => {
+    const trueRule = settingsSchema.parse(withRules([ADS]))
+      .zohoMailSkippedRules[0];
+    expect(trueRule.markAsRead).toBe(true);
+
+    const falseRule = settingsSchema.parse(withRules([SCHEDULING]))
+      .zohoMailSkippedRules[0];
+    expect(falseRule.markAsRead).toBe(false);
+  });
+
+  it('markAsRead απόν γίνεται false', () => {
+    const rule: Record<string, unknown> = { ...SCHEDULING };
+    delete rule.markAsRead;
+
+    expect(
+      settingsSchema.parse(withRules([rule])).zohoMailSkippedRules[0]
+        .markAsRead,
+    ).toBe(false);
+  });
+
+  it('move χωρίς folderId απορρίπτεται με μήνυμα που ονομάζει key και πεδίο', () => {
+    const rule = {
+      key: 'promo',
+      label: 'Προωθητικά',
+      description: 'desc',
+      disposition: 'move',
+    };
+
+    const [message] = messages([rule]);
+    expect(message).toContain('promo');
+    expect(message).toContain('folderId');
+  });
+
+  it('label χωρίς labelId απορρίπτεται με μήνυμα που ονομάζει key και πεδίο', () => {
+    const rule = {
+      key: 'promo',
+      label: 'Προωθητικά',
+      description: 'desc',
+      disposition: 'label',
+    };
+
+    const [message] = messages([rule]);
+    expect(message).toContain('promo');
+    expect(message).toContain('labelId');
+  });
+
+  it('both με μόνο folderId ζητά το labelId που λείπει', () => {
+    const rule = {
+      key: 'promo',
+      label: 'Προωθητικά',
+      description: 'desc',
+      disposition: 'both',
+      folderId: 'F-1',
+    };
+
+    expect(messages([rule])[0]).toContain('labelId');
+  });
+
+  it('both με μόνο labelId ζητά το folderId που λείπει', () => {
+    const rule = {
+      key: 'promo',
+      label: 'Προωθητικά',
+      description: 'desc',
+      disposition: 'both',
+      labelId: 'L-1',
+    };
+
+    expect(messages([rule])[0]).toContain('folderId');
+  });
+
+  it('whitespace-only folderId μετρά ως απόν', () => {
+    const rule = {
+      key: 'promo',
+      label: 'Προωθητικά',
+      description: 'desc',
+      disposition: 'move',
+      folderId: '   ',
+    };
+
+    expect(messages([rule])[0]).toContain('folderId');
+  });
+
+  it('whitespace-only labelId μετρά ως απόν', () => {
+    const rule = {
+      key: 'promo',
+      label: 'Προωθητικά',
+      description: 'desc',
+      disposition: 'label',
+      labelId: '   ',
+    };
+
+    expect(messages([rule])[0]).toContain('labelId');
+  });
+
+  it("απορρίπτει key: 'none' με ρητό μήνυμα", () => {
+    const rule = { ...SCHEDULING, key: 'none' };
+
+    expect(messages([rule])[0]).toMatch(/none/);
+  });
+
+  it('απορρίπτει διπλό key', () => {
+    const duplicate = { ...SCHEDULING, key: 'ads' };
+
+    expect(messages([ADS, duplicate])).toEqual([
+      'τα key των κανόνων πρέπει να είναι μοναδικά',
+    ]);
+  });
+
+  it('απορρίπτει πάνω από 20 κανόνες', () => {
+    const many = Array.from({ length: 21 }, (_value, index) => ({
+      ...SCHEDULING,
+      key: `rule-${index}`,
+    }));
+
+    expect(messages(many)).toEqual([
+      'δεν μπορούν να οριστούν πάνω από 20 κανόνες',
+    ]);
+  });
+
+  it('δεν είναι υποχρεωτική ρύθμιση', () => {
+    expect(REQUIRED_SETTINGS).not.toContain('zohoMailSkippedRules');
+    expect(SETTINGS_DEFINITION.zohoMailSkippedRules.required).toBe(false);
+  });
+
+  it('διαβάζει έγκυρο JSON από το env (D17)', () => {
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_MAIL_SKIPPED_RULES: JSON.stringify([ADS]),
+    });
+
+    expect(issues).toEqual([]);
+    expect(values.zohoMailSkippedRules).toEqual([ADS]);
+  });
+
+  it('άκυρο JSON στο env γίνεται issue, όχι exception', () => {
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_MAIL_SKIPPED_RULES: '{όχι JSON',
+      POLL_MAX_PAGES: '7',
+    });
+
+    expect(values).toEqual({ pollMaxPages: 7 });
+    expect(issues).toEqual([
+      {
+        setting: 'zohoMailSkippedRules',
+        env: 'ZOHO_MAIL_SKIPPED_RULES',
+        message: 'πρέπει να είναι λίστα από κανόνες τακτοποίησης',
+      },
+    ]);
+  });
+});
+
+/** D28: το κατώφλι του ταιριάσματος κανόνα, ίδιο μοτίβο με τα υπάρχοντα. */
+describe('llmSkippedRuleConfidenceThreshold (D28)', () => {
+  it('έχει default 0.7', () => {
+    expect(SETTINGS_DEFAULTS.llmSkippedRuleConfidenceThreshold).toBe(0.7);
+    expect(
+      settingsSchema.parse(validSettings()).llmSkippedRuleConfidenceThreshold,
+    ).toBe(0.7);
+  });
+
+  it('απορρίπτει τιμή εκτός 0–1 με ελληνικό μήνυμα', () => {
+    expect(
+      messagesFor(
+        { ...validSettings(), llmSkippedRuleConfidenceThreshold: 1.2 },
+        'llmSkippedRuleConfidenceThreshold',
+      ),
+    ).toEqual(['πρέπει να είναι μεταξύ 0 και 1']);
+  });
+
+  it('δεν είναι υποχρεωτική ρύθμιση', () => {
+    expect(REQUIRED_SETTINGS).not.toContain(
+      'llmSkippedRuleConfidenceThreshold',
+    );
   });
 });
 
