@@ -216,10 +216,12 @@ const PASSWORD_CONNECTIVE = String.raw`(?:μου[ \t]+ειναι|ειναι|μο
  *    γραμμής. Ανάμεσα στη λέξη-κλειδί και το `:` χωρούν ως δύο ακόμη λέξεις
  *    («ο κωδικός **του panel**: …»), ώστε να μην καταπίνεται μια πρόταση σαν
  *    «ο κωδικός σας θα σταλεί στο email: …», όπου το `:` απέχει πολύ.
- * 2. **Με συνδετική ακολουθία** — η τιμή είναι **μία** λέξη και κρίνεται από τη
- *    `looksLikeSecret()`. Ο κλάδος δοκιμάζεται **μετά** τον πρώτο, ώστε ένα
- *    «ο κωδικός μου είναι: hunter2» να πάρει τον κλάδο του διαχωριστικού και να
- *    μη λογοκριθεί η λέξη «είναι:» ως τιμή.
+ * 2. **Με συνδετική ακολουθία** — η τιμή είναι **μία** λέξη και κρίνεται από
+ *    την αυστηρότερη `looksLikeSecretAfterConnective()` (T62), όχι την
+ *    `looksLikeSecret()` των άλλων δύο κλάδων — το συνδετικό είναι το πιο
+ *    αδύναμο σήμα από τα τρία. Ο κλάδος δοκιμάζεται **μετά** τον πρώτο, ώστε
+ *    ένα «ο κωδικός μου είναι: hunter2» να πάρει τον κλάδο του διαχωριστικού
+ *    και να μη λογοκριθεί η λέξη «είναι:» ως τιμή.
  * 3. **Χωρίς τίποτα** — η συμπεριφορά του T04: ό,τι ακολουθεί ως το τέλος
  *    γραμμής, που περνά μόνο αν είναι μία μόνο λέξη (δες `looksLikeSecret`).
  *
@@ -249,6 +251,32 @@ function looksLikeSecret(value: string): boolean {
   );
 }
 
+/**
+ * T62 — predicate **αυστηρότερο** από `looksLikeSecret`, μόνο για τον κλάδο
+ * του συνδετικού («ο κωδικός **μου είναι** …»). Δεν ισχύει εκεί το σκέλος
+ * «≥10 χαρακτήρες»: ένας πραγματικός κωδικός σχεδόν πάντα έχει ψηφίο ή
+ * σύμβολο — το επιβάλλουν τα ίδια τα panel (cPanel, Plesk, WordPress). Μια
+ * ελληνική λέξη σε τρέχοντα λόγο («λανθασμένος», «ξεχασμένος») δεν έχει ούτε
+ * το ένα ούτε το άλλο, απλώς είναι μεγάλη.
+ *
+ * Ξεχωριστό predicate και όχι flag πάνω στην `looksLikeSecret`: οι άλλοι δύο
+ * κλάδοι (διαχωριστικός, σκέτος) έχουν ισχυρότερο σήμα από το συνδετικό και
+ * **δεν** αλλάζουν — δύο ονόματα που λένε τι κάνουν διαβάζονται καλύτερα από
+ * ένα με σημαία.
+ *
+ * Η στίξη τέλους πρότασης **κολλητή στο τέλος** της τιμής (π.χ. το κόμμα σε
+ * «λανθασμένος,» — ο κλάδος συλλαμβάνει `\S+`, άρα την καταπίνει) δεν μετράει
+ * ως «σύμβολο»: αλλιώς θα περνούσε ακριβώς το over-redaction που διορθώνει
+ * αυτό το task. Ψηφίο σε οποιαδήποτε θέση παραμένει αρκετό από μόνο του.
+ */
+function looksLikeSecretAfterConnective(value: string): boolean {
+  if (/\s/.test(value)) return false;
+  if (value.length < 4) return false;
+  if (/[\p{N}]/u.test(value)) return true;
+  const withoutTrailingPunctuation = value.replace(/[.,;:!?…»)\]]+$/u, '');
+  return /[^\p{L}\p{N}]/u.test(withoutTrailingPunctuation);
+}
+
 function findPasswords(folded: string): Span[] {
   const spans: Span[] = [];
   for (const match of folded.matchAll(PASSWORD_PATTERN)) {
@@ -256,7 +284,9 @@ function findPasswords(folded: string): Span[] {
     // Ένας μόνο κλάδος ταιριάζει ανά match — δες `PASSWORD_PATTERN`.
     const value = delimiter === undefined ? (connected ?? bare) : delimited;
     if (value === undefined) continue;
-    if (delimiter === undefined && !looksLikeSecret(value)) continue;
+    if (connected !== undefined) {
+      if (!looksLikeSecretAfterConnective(connected)) continue;
+    } else if (delimiter === undefined && !looksLikeSecret(value)) continue;
 
     spans.push({
       type: 'password',
