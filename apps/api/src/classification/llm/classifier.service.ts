@@ -119,6 +119,16 @@ export class LlmClassifierService {
     // context, όχι από δεύτερη ανάγνωση του `SettingsService`.
     const settingsVersion = settingsVersionOf(ctx);
 
+    if (ctx?.redactionBlock !== undefined) {
+      // Κανένα audit: δεν υπήρξε ούτε input προς το LLM ούτε κλήση. Ο λόγος
+      // είναι τιμή enum, ποτέ περιεχόμενο — δες `BlockReason`.
+      this.logger.warn(
+        `[${zohoMessageId}] Ο redactor μπλόκαρε το κείμενο (${ctx.redactionBlock}) — ` +
+          'NEEDS_REVIEW χωρίς κλήση στο LLM.',
+      );
+      return needsReview('CONTENT_BLOCKED_SENSITIVE', ctx.redactionBlock);
+    }
+
     if (typeof redactedText !== 'string') {
       // Κανένα audit: δεν υπήρξε ούτε input προς το LLM ούτε κλήση — δεν
       // υπάρχει τίποτα να καταγραφεί στο ιστορικό κλήσεων.
@@ -133,6 +143,19 @@ export class LlmClassifierService {
         `[${zohoMessageId}] Το redacted κείμενο είναι κενό — NEEDS_REVIEW χωρίς κλήση στο LLM.`,
       );
       return needsReview('CONTENT_EMPTY');
+    }
+
+    const redactedSubject = ctx?.redactedSubject;
+
+    if (typeof redactedSubject !== 'string') {
+      // Το σώμα λογοκρίθηκε αλλά το θέμα λείπει: bug του `normalize` stage. Το
+      // `summary.subject` **δεν** μπαίνει ως fallback — είναι αυτούσιο header
+      // και θα έστελνε στο LLM ό,τι ακριβώς κλείνει το T59.
+      this.logger.warn(
+        `[${zohoMessageId}] Υπάρχει redacted σώμα χωρίς redacted θέμα — ` +
+          'NEEDS_REVIEW χωρίς κλήση στο LLM.',
+      );
+      return needsReview('CONTENT_UNAVAILABLE', 'missing_redacted_subject');
     }
 
     if (this.breaker.isOpen()) {
@@ -157,7 +180,10 @@ export class LlmClassifierService {
     const prompt = buildClassificationPrompt(
       {
         from: ctx.summary.fromAddress,
-        subject: ctx.summary.subject,
+        // Μόνο το redacted θέμα — ποτέ το `ctx.summary.subject`, που είναι
+        // αυτούσιο header. Το `escapeDelimiterLike` του `prompt.ts` είναι άμυνα
+        // σε prompt injection, **όχι** redaction.
+        subject: redactedSubject,
         // Μόνο το redacted κείμενο — ποτέ το `ctx.bodyText`.
         body: redactedText,
       },

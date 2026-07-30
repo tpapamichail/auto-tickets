@@ -10,7 +10,7 @@
     "redaction": {
       "hitTypes": [],
       "textContains": ["482910375"],
-      "textNotContains": ["[REDACTED]"]
+      "textNotContains": ["[AFM_1]"]
     }
   }
 }

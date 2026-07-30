@@ -9,7 +9,7 @@
     "redaction": {
       "hitTypes": ["card", "cvv"],
       "textNotContains": ["4111", "CVV: 123"],
-      "textContains": ["την κάρτα [REDACTED]", "CVV: [REDACTED]"]
+      "textContains": ["την κάρτα [CARD_1]", "CVV: [CVV_1]"]
     }
   }
 }

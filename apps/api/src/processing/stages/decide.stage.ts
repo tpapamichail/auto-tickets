@@ -37,6 +37,10 @@ export interface DecisionOutcome {
  *
  * Για τον ίδιο λόγο λείπει και το `LOW_DEPARTMENT_CONFIDENCE` (D20): το
  * μοντέλο απάντησε κανονικά και δίστασε ως προς το τμήμα — `decisionPath: 'LLM'`.
+ *
+ * Το `CONTENT_BLOCKED_SENSITIVE` (T59) ανήκει εδώ με το ίδιο σκεπτικό των
+ * `CONTENT_UNAVAILABLE` / `CONTENT_EMPTY`: ο redactor έκρινε fail-closed ότι το
+ * κείμενο δεν επιτρέπεται να φύγει, άρα **δεν υπήρξε ποτέ κλήση** στο μοντέλο.
  */
 export const FALLBACK_REASONS: readonly NeedsReviewReason[] = [
   'LLM_UNAVAILABLE',
@@ -44,6 +48,7 @@ export const FALLBACK_REASONS: readonly NeedsReviewReason[] = [
   'LLM_INVALID_OUTPUT',
   'CONTENT_UNAVAILABLE',
   'CONTENT_EMPTY',
+  'CONTENT_BLOCKED_SENSITIVE',
 ];
 
 /**

@@ -9,7 +9,7 @@
     "redaction": {
       "hitTypes": ["iban"],
       "textNotContains": ["GR96 0810", "4567 890"],
-      "textContains": ["τιμολόγιο 2026-114", "[REDACTED]"]
+      "textContains": ["τιμολόγιο 2026-114", "[IBAN_1]"]
     }
   }
 }

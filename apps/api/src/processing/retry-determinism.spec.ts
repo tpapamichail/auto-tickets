@@ -159,6 +159,9 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
       execute: (ctx: PipelineContext) => {
         ctx.bodyText = 'Ποιες ώρες είστε ανοιχτά;';
         ctx.redactedText = 'Ποιες ώρες είστε ανοιχτά;';
+        // Το θέμα λογοκρίνεται και αυτό (T59): χωρίς `redactedSubject` ο
+        // classifier γυρίζει CONTENT_UNAVAILABLE χωρίς να ρωτήσει το μοντέλο.
+        ctx.redactedSubject = 'Ωράριο λειτουργίας';
       },
     } as unknown as NormalizeStage;
 

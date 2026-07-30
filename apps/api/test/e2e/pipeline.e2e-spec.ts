@@ -410,8 +410,8 @@ describe('Pipeline (e2e — πραγματική Mongo, mocked Zoho και LLM)'
 
       // Δύο **διαφορετικά** strings: ο agent βλέπει τα πάντα, το μοντέλο όχι.
       expect(sentToDesk).not.toBe(sentToLlm);
-      expect(sentToLlm).toContain('[REDACTED]');
-      expect(sentToDesk).not.toContain('[REDACTED]');
+      expect(sentToLlm).toContain('[SECRET_1]');
+      expect(sentToDesk).not.toContain('[SECRET_1]');
       expect(stored.status).toBe('TICKETED');
       expect(stored.deskTicketId).toBe('ticket-new');
       expect(stored.shadowMode).toBe(false);

@@ -10,7 +10,7 @@ import {
 } from '@auto-tickets/shared';
 
 import { Classification } from '../classification/llm/classification.schema';
-import { RedactionHit } from '../common/text/redactor';
+import { BlockReason, RedactionHit } from '../common/text/redactor';
 import type { SettingsSnapshot } from '../config/settings.types';
 
 /**
@@ -86,6 +86,7 @@ export type { SkipReason };
  * | `CONTENT_UNAVAILABLE` | το σώμα/headers του email δεν ανακτήθηκαν |
  * | `CONTENT_EMPTY` | μετά το normalize δεν έμεινε κείμενο για ταξινόμηση |
  * | `CONTAINS_CREDENTIALS` | δεσμευμένο για policy που θα απαιτεί ανθρώπινο μάτι (D6: σήμερα μόνο tag) |
+ * | `CONTENT_BLOCKED_SENSITIVE` | ο redactor έκρινε fail-closed ότι το κείμενο δεν φεύγει (T59) — `ctx.redactionBlock` |
  */
 export { NEEDS_REVIEW_REASONS };
 
@@ -151,9 +152,18 @@ export type { DecisionKind };
  * σημείο η pipeline μπορεί να τερματίσει νωρίς (π.χ. rule #1 → `SKIP` χωρίς
  * να ζητηθεί ποτέ σώμα από το LLM).
  *
- * Κρίσιμη διάκριση: `bodyText` είναι το **πλήρες** κείμενο και πηγαίνει στο
- * Desk· `redactedText` είναι αυτό που —και μόνο αυτό— φεύγει προς το LLM.
- * Δεν επιτρέπεται ποτέ το ανάποδο.
+ * Κρίσιμη διάκριση — τρία πεδία κειμένου και **μία απαγόρευση**:
+ *
+ * - `bodyText`: το **πλήρες** κείμενο, πηγαίνει στο Desk. Τίθεται **πάντα**,
+ *   ακόμη και όταν η λογοκρισία μπλόκαρε το μήνυμα: ο agent πρέπει να δει τα
+ *   πάντα.
+ * - `redactedText`: το λογοκριμένο σώμα. Μόνο αυτό φεύγει προς το LLM.
+ * - `redactedSubject`: το λογοκριμένο θέμα. Μόνο αυτό φεύγει προς το LLM —
+ *   **ποτέ** το `summary.subject`, που είναι αυτούσιο header.
+ *
+ * Η απαγόρευση: όταν το `redactionBlock` είναι ορισμένο, **κανένα** κείμενο δεν
+ * επιτρέπεται να φύγει προς το LLM, και τα δύο redacted πεδία μένουν
+ * `undefined`. Δεν επιτρέπεται ποτέ το ανάποδο.
  */
 export interface PipelineContext {
   zohoMessageId: string;
@@ -183,7 +193,16 @@ export interface PipelineContext {
   bodyText?: string;
   /** Κείμενο μετά τον redactor — **μόνο** αυτό πάει στο LLM. */
   redactedText?: string;
-  redactionHits?: RedactionHit[];
+  /** Redacted θέμα — **μόνο** αυτό πάει στο LLM, ποτέ το `summary.subject`. */
+  redactedSubject?: string;
+  /**
+   * Όταν τίθεται, το κείμενο **δεν** επιτρέπεται να φύγει προς το LLM: ο
+   * redactor έκρινε fail-closed (private key, πολλά μυστικά, dump, κείμενο κατά
+   * βάση ευαίσθητο, ή αστοχία scanning). Ο classifier το ελέγχει **πρώτο**.
+   */
+  redactionBlock?: BlockReason;
+  /** Τύπος και θέση των λογοκριμένων τιμών του **σώματος** — ποτέ η τιμή. */
+  redactionHits?: readonly RedactionHit[];
   decision?: Decision;
   decisionPath?: DecisionPath;
 }

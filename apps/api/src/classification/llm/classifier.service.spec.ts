@@ -31,7 +31,14 @@ const NO_DEPARTMENTS: DepartmentMapping[] = [];
 
 /** Κείμενο που **δεν** επιτρέπεται ποτέ να φύγει προς το LLM. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
-const REDACTED_BODY = 'Ο κωδικός μου είναι [REDACTED] και η κάρτα [REDACTED]';
+const REDACTED_BODY = 'Ο κωδικός μου είναι [SECRET_1] και η κάρτα [CARD_1]';
+
+/**
+ * Το θέμα είναι header και είναι **εξίσου** απαγορευμένο: το `summary.subject`
+ * μένει αυτούσιο, στο prompt φεύγει μόνο το `redactedSubject` (T59).
+ */
+const RAW_SUBJECT = 'Re: κωδικός cPanel: hunter2';
+const REDACTED_SUBJECT = 'Re: κωδικός cPanel: [SECRET_1]';
 
 const VALID_CLASSIFICATION: Classification = {
   isSupportRequest: true,
@@ -67,12 +74,13 @@ function context(overrides: Partial<PipelineContext> = {}): PipelineContext {
       messageId: 'msg-1',
       folderId: 'folder-1',
       fromAddress: 'pelatis@example.com',
-      subject: 'Δεν μπαίνω στο cPanel',
+      subject: RAW_SUBJECT,
       receivedTime: new Date('2026-01-01T10:00:00.000Z'),
     },
     threadId: 'thr-1',
     bodyText: RAW_BODY,
     redactedText: REDACTED_BODY,
+    redactedSubject: REDACTED_SUBJECT,
     settings: { version: SETTINGS_VERSION } as unknown as SettingsSnapshot,
     ...overrides,
   };
@@ -927,5 +935,69 @@ describe('LlmClassifierService — δεν πετάει ποτέ', () => {
     const decision = await service.classify(null as unknown as PipelineContext);
 
     expect(DECISION_KINDS).toContain(decision.kind);
+  });
+});
+
+describe('LlmClassifierService — fail-closed λογοκρισία (T59)', () => {
+  it('δεν καλεί το LLM όταν ο redactor μπλόκαρε το μήνυμα', async () => {
+    const { service, complete, append } = await createHarness();
+
+    const decision = await service.classify(
+      context({
+        redactionBlock: 'PRIVATE_KEY',
+        redactedText: undefined,
+        redactedSubject: undefined,
+      }),
+    );
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'CONTENT_BLOCKED_SENSITIVE',
+      detail: 'PRIVATE_KEY',
+    });
+    expect(complete).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it('ελέγχει το redactionBlock πριν από κάθε άλλο έλεγχο εισόδου', async () => {
+    const { service, complete } = await createHarness();
+
+    // Και redacted κείμενο **και** block: το block κερδίζει, καμία κλήση.
+    const decision = await service.classify(
+      context({ redactionBlock: 'MOSTLY_SENSITIVE' }),
+    );
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'CONTENT_BLOCKED_SENSITIVE',
+      detail: 'MOSTLY_SENSITIVE',
+    });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('στέλνει στο prompt το redacted θέμα και ποτέ το summary.subject', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+    expect(payload).toContain('Re: κωδικός cPanel: [SECRET_1]');
+    expect(payload).not.toContain(RAW_SUBJECT);
+    expect(payload).not.toContain('hunter2');
+  });
+
+  it('γυρίζει CONTENT_UNAVAILABLE όταν λείπει το redacted θέμα ενώ υπάρχει σώμα', async () => {
+    const { service, complete } = await createHarness();
+
+    const decision = await service.classify(
+      context({ redactedSubject: undefined }),
+    );
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'CONTENT_UNAVAILABLE',
+    });
+    expect(complete).not.toHaveBeenCalled();
   });
 });
