@@ -17,7 +17,10 @@
 
 **Όλα τα T01–T54 είναι `done`** (Φάση 11 κλειστή, 2026-07-29). Το σύστημα είναι
 ολοκληρωμένο άκρη σε άκρη: pipeline, admin API, UI χειριστή, και disposition
-ανά έκβαση — φάκελος ή ετικέτα Zoho Mail (D24). Επόμενη δουλειά = νέα απόφαση
+ανά έκβαση — φάκελος ή ετικέτα Zoho Mail (D24).
+
+**Η Φάση 12 (T57–T60) είναι `done`** (2026-07-30): το redaction ξαναγράφτηκε σε
+τέσσερις στρώσεις με fail-closed έκβαση (D25). Επόμενη δουλειά = νέα απόφαση
 στο `DECISIONS.md` και νέα task files.
 
 ## Γράφημα εξαρτήσεων
@@ -142,6 +145,26 @@ T49/T50 αλλά αγγίζουν διαφορετικά apps (`apps/api/src/pro
 τέλος και των τεσσάρων· το T54 (`apps/web`) παράλληλα μαζί του, αφού το T53
 αγγίζει μόνο `plan`, `docs` και `scripts`.
 
+### Φάση 12 — redaction σε στρώσεις, fail-closed (D25)
+
+```mermaid
+graph TD
+  T57[T57 checksums, ομόγραφα, entropy] --> T59[T59 ενοποίηση + fail-closed]
+  T58[T58 secret scanner + log collapse] --> T59
+  T59 --> T60[T60 fixtures, D25, ADR sync]
+```
+
+T57 και T58 δεν έχουν κοινά αρχεία (νέα `common/text/*` utils το ένα, νέος
+scanner + `log-collapser.ts` το άλλο) — παράλληλα. Το T59 τα ενώνει μέσα στον
+`redactor.ts` και αλλάζει το `RedactionResult` σε discriminated union, οπότε
+αγγίζει και τους καταναλωτές (`normalize.stage.ts`, `classifier.service.ts`,
+`pipeline.types.ts`). Το T60 είναι μόνο fixtures και τεκμηρίωση.
+
+> **Όλα τα τέσσερα έγιναν σε ένα branch** (`feature/T57-pii-redaction-layers`).
+> Τα T57/T58 **δεν** έχουν πράσινα tests σε απομόνωση: το T59 αλλάζει τον τύπο
+> επιστροφής του `redact()`, άρα τα specs των καταναλωτών μένουν κόκκινα ώσπου
+> να τρέξει. Το πράσινο μετράει στο τέλος της φάσης, όχι ανά task.
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -174,6 +197,9 @@ T49/T50 αλλά αγγίζουν διαφορετικά apps (`apps/api/src/pro
 | **23** | T49, T50 | Ετικέτες Zoho Mail (client/discovery) ↔ ρυθμίσεις disposition — χωρίς κοινά αρχεία |
 | **24** | T51, T52 | Act stage (`apps/api/src/processing`) ↔ UI (`apps/web`) — διαφορετικά apps |
 | **25** | T53, T54 | Τεκμηρίωση/script (`plan`, `docs`, `scripts`) ↔ ελληνικά στο ιστορικό (`apps/web`) |
+| **26** | T57, T58 | Νέα utils checksum/entropy ↔ secret scanner + log collapse — χωρίς κοινά αρχεία |
+| **27** | T59 | Ενοποίηση στρώσεων στον `redactor.ts` — αλλάζει τύπο, αγγίζει καταναλωτές, μόνο του |
+| **28** | T60 | Fixtures αληθινών emails, D25, ADR sync — μετά το πράσινο τέλος της φάσης |
 
 > Τα T29/T30 σχεδιάστηκαν παράλληλα αλλά έτρεξαν σειριακά: δεν έχουν κοινά
 > αρχεία, όμως τρέχουν και τα δύο `pnpm test` στο ίδιο working tree, οπότε
@@ -242,6 +268,10 @@ T49/T50 αλλά αγγίζουν διαφορετικά apps (`apps/api/src/pro
 | T52 | UI: control κλειστών επιλογών και λίστα ετικετών | 11 | T49, T50 |
 | T53 | Τεκμηρίωση, ADR και discover script για τις ετικέτες | 11 | T51, T52 |
 | T54 | Το ιστορικό δείχνει τις επιλογές στα ελληνικά | 11 | T52 |
+| T57 | Checksum validators, ομόγραφα, entropy | 12 | — |
+| T58 | Secret scanner και collapse των log blocks | 12 | — |
+| T59 | Ενοποίηση στρώσεων, placeholders, fail-closed | 12 | T57, T58 |
+| T60 | Fixtures αληθινών emails, D25, ADR sync | 12 | T59 |
 
 ## Ανοιχτά blockers
 

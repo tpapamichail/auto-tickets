@@ -120,6 +120,7 @@ export const NEEDS_REVIEW_REASONS = [
   'CONTENT_UNAVAILABLE',
   'CONTENT_EMPTY',
   'CONTAINS_CREDENTIALS',
+  'CONTENT_BLOCKED_SENSITIVE',
 ] as const;
 
 export type NeedsReviewReason = (typeof NEEDS_REVIEW_REASONS)[number];

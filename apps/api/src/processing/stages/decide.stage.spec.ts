@@ -104,6 +104,7 @@ describe('decide — μετάφραση αποτελέσματος LLM σε απ
     'LLM_INVALID_OUTPUT',
     'CONTENT_UNAVAILABLE',
     'CONTENT_EMPTY',
+    'CONTENT_BLOCKED_SENSITIVE',
   ])('χαρακτηρίζει FALLBACK το %s — το μοντέλο δεν έκρινε ποτέ', (reason) => {
     const decision: Decision = { kind: 'NEEDS_REVIEW', reason };
 

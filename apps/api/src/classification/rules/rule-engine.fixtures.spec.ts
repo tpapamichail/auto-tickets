@@ -9,6 +9,7 @@ import {
 } from '../../../test/fixtures/emails';
 import { normalize } from '../../common/text/normalizer';
 import { redact } from '../../common/text/redactor';
+import type { RedactionResult } from '../../common/text/redactor';
 import type { SettingsSnapshot } from '../../config/settings.types';
 import { ThreadTicketMapRepository } from '../../persistence/repositories/thread-ticket-map.repository';
 import { ThreadTicketMap } from '../../persistence/schemas/thread-ticket-map.schema';
@@ -31,7 +32,9 @@ interface FixtureRun {
   readonly outcome: RuleOutcome | null;
   readonly normalizedText: string;
   readonly wasTruncated: boolean;
-  readonly redactedText: string;
+  /** `null` όταν ο redactor έκρινε fail-closed — κανένα fixture δεν το κάνει. */
+  readonly redactedText: string | null;
+  readonly verdict: RedactionResult['verdict'];
   readonly hitTypes: string[];
 }
 
@@ -80,7 +83,8 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
     threadId: fixture.threadId ?? 'thread-1',
     rawHeaders: parseHeaderBlock(fixture.headers),
     bodyText: normalized.text,
-    redactedText: redacted.text,
+    redactedText: redacted.text ?? undefined,
+    redactedSubject: redact(fixture.subject).text ?? undefined,
     redactionHits: redacted.hits,
     // Ο rule engine δεν διαβάζει ποτέ το `ctx.settings` — τα `blockedDomains`
     // / `dropSenders` του περνάνε ως ξεχωριστή δεύτερη παράμετρος στο
@@ -95,6 +99,7 @@ async function runFixture(fixture: EmailFixture): Promise<FixtureRun> {
     normalizedText: normalized.text,
     wasTruncated: normalized.wasTruncated,
     redactedText: redacted.text,
+    verdict: redacted.verdict,
     hitTypes: redacted.hits.map((hit) => hit.type),
   };
 }
@@ -157,6 +162,10 @@ describe('corpus από emails — normalize → redact → rules', () => {
           return;
         }
 
+        // Κανένα fixture του corpus δεν είναι fail-closed: αν κάποιο γίνει,
+        // πρέπει να φαίνεται εδώ και όχι ως άσχετο σφάλμα τύπου.
+        expect(run.verdict).not.toBe('blocked');
+        expect(run.redactedText).not.toBeNull();
         expect(run.hitTypes).toEqual([...expectation.hitTypes]);
         for (const needle of expectation.textNotContains ?? []) {
           expect(run.redactedText).not.toContain(needle);

@@ -9,7 +9,7 @@
     "redaction": {
       "hitTypes": ["afm"],
       "textNotContains": ["998877665"],
-      "textContains": ["ΑΦΜ: [REDACTED]", "Επωνυμία: Πελάτης ΑΕ"]
+      "textContains": ["ΑΦΜ: [AFM_1]", "Επωνυμία: Πελάτης ΑΕ"]
     }
   }
 }
