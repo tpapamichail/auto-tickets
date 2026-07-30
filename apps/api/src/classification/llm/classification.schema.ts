@@ -6,6 +6,7 @@ import {
   type ClassificationPriority,
   type ClassificationResult,
   type DepartmentMapping,
+  type SkippedRule,
 } from '@auto-tickets/shared';
 
 /**
@@ -59,6 +60,16 @@ export const CLASSIFICATION_LIMITS = {
 
 /** Όνομα του schema στο `response_format.json_schema.name`. */
 export const CLASSIFICATION_SCHEMA_NAME = 'email_classification';
+
+/**
+ * Η δεσμευμένη τιμή του `skippedRule` (D28): «κανένας κανόνας δεν ταιριάζει».
+ *
+ * Είναι τιμή του enum και όχι απουσία πεδίου, γιατί το strict structured
+ * output απαιτεί **όλα** τα πεδία στο `required` — το μοντέλο πρέπει να έχει
+ * τρόπο να πει «κανένας» χωρίς να παραβεί το schema. Το `settings.schema.ts`
+ * απορρίπτει κανόνα με αυτό το `key`, ώστε να μην υπάρχει ποτέ αμφισημία.
+ */
+export const SKIPPED_RULE_NONE = 'none';
 
 const categoryLegend = CLASSIFICATION_CATEGORIES.map(
   (category) => `${category} = ${CATEGORY_DESCRIPTIONS[category]}`,
@@ -133,22 +144,51 @@ const BASE_SCHEMA = z.strictObject(BASE_SHAPE);
  *
  * Το ίδιο ισχύει και για το `department`: μοντέλο που το επιστρέφει ενώ δεν
  * έχουν οριστεί τμήματα, ή με τιμή εκτός enum, πέφτει εδώ. Δεν χρειάζεται
- * δεύτερο δίχτυ αλλού.
+ * δεύτερο δίχτυ αλλού. Το `skippedRule` (D28) ακολουθεί τον ίδιο κανόνα.
+ *
+ * Οι δύο λίστες είναι **ανεξάρτητες** μεταξύ τους: κάθε συνδυασμός κενού και
+ * μη κενού είναι έγκυρη διαμόρφωση, και μόνο ο συνδυασμός «και οι δύο κενές»
+ * δίνει το schema που ίσχυε πριν.
  */
 export function buildClassificationSchema(
   departments: readonly DepartmentMapping[],
+  skippedRules: readonly SkippedRule[] = [],
 ) {
-  if (departments.length === 0) {
+  const hasDepartments = departments.length > 0;
+  const hasRules = skippedRules.length > 0;
+
+  if (!hasDepartments && !hasRules) {
     return BASE_SCHEMA;
   }
 
+  if (hasDepartments && !hasRules) {
+    return z.strictObject({
+      ...BASE_SHAPE,
+      ...departmentShape(departments),
+    });
+  }
+
+  if (!hasDepartments && hasRules) {
+    return z.strictObject({
+      ...BASE_SHAPE,
+      ...skippedRuleShape(skippedRules),
+    });
+  }
+
+  return z.strictObject({
+    ...BASE_SHAPE,
+    ...departmentShape(departments),
+    ...skippedRuleShape(skippedRules),
+  });
+}
+
+function departmentShape(departments: readonly DepartmentMapping[]) {
   const keys = departments.map((department) => department.key);
   const legend = departments
     .map((department) => `${department.key} = ${department.description}`)
     .join(' | ');
 
-  return z.strictObject({
-    ...BASE_SHAPE,
+  return {
     /**
      * Τα `key`, **ποτέ** τα Zoho IDs: ένα ID 18 ψηφίων δεν φέρει νόημα για το
      * μοντέλο και προσκαλεί παραίσθηση. Η αντιστοίχιση key → Zoho department
@@ -168,17 +208,56 @@ export function buildClassificationSchema(
       .describe(
         'Βαθμός βεβαιότητας για την επιλογή τμήματος, δεκαδικός από 0 έως 1.',
       ),
-  });
+  };
 }
 
 /**
- * Υπερσύνολο των δύο διαμορφώσεων: τα πεδία τμήματος είναι **προαιρετικά**
- * στον τύπο ώστε οι καταναλωτές να μεταγλωττίζονται και με κενή λίστα και με
- * ορισμένα τμήματα. Στο runtime η παρουσία τους την κρίνει το schema.
+ * Το ίδιο μοτίβο με τα τμήματα, ένα επίπεδο πιο κάτω: το μοντέλο βλέπει `key`
+ * και `description`, ποτέ folder ή label IDs — η μετάφραση σε έκβαση γίνεται
+ * ντετερμινιστικά στον κώδικά μας, από το ίδιο snapshot (D28).
+ */
+function skippedRuleShape(skippedRules: readonly SkippedRule[]) {
+  const keys = [
+    ...skippedRules.map((rule) => rule.key),
+    // Το `none` **τελευταίο**: η σειρά των κανόνων είναι του διαχειριστή, και η
+    // δεσμευμένη τιμή δεν παρεμβάλλεται σε αυτήν.
+    SKIPPED_RULE_NONE,
+  ];
+  const legend = skippedRules
+    .map((rule) => `${rule.key} = ${rule.description}`)
+    .join(' | ');
+
+  return {
+    skippedRule: z
+      .enum(keys as [string, ...string[]], {
+        error: () => 'δεν ανήκει στους ορισμένους κανόνες τακτοποίησης',
+      })
+      .describe(
+        `Ο κανόνας τακτοποίησης που ταιριάζει σε email που ΔΕΝ είναι αίτημα ` +
+          `υποστήριξης. Σημασία κάθε τιμής: ${legend}. Δώσε ` +
+          `${SKIPPED_RULE_NONE} όταν κανένας κανόνας δεν ταιριάζει ή όταν το ` +
+          `email είναι αίτημα υποστήριξης.`,
+      ),
+    skippedRuleConfidence: z
+      .number()
+      .min(0)
+      .max(1)
+      .describe(
+        'Βαθμός βεβαιότητας για την επιλογή κανόνα τακτοποίησης, δεκαδικός από 0 έως 1.',
+      ),
+  };
+}
+
+/**
+ * Υπερσύνολο όλων των διαμορφώσεων: τα δυναμικά πεδία είναι **προαιρετικά**
+ * στον τύπο ώστε οι καταναλωτές να μεταγλωττίζονται με κάθε συνδυασμό
+ * ρυθμίσεων. Στο runtime την παρουσία τους την κρίνει το schema.
  */
 export type Classification = z.infer<typeof BASE_SCHEMA> & {
   department?: string;
   departmentConfidence?: number;
+  skippedRule?: string;
+  skippedRuleConfidence?: number;
 };
 
 /**
@@ -281,10 +360,13 @@ function deepFreeze<T>(value: T): T {
  */
 export function buildClassificationJsonSchema(
   departments: readonly DepartmentMapping[],
+  skippedRules: readonly SkippedRule[] = [],
 ): StrictJsonSchema {
   return deepFreeze(
     toStrictJsonSchema(
-      z.toJSONSchema(buildClassificationSchema(departments), { io: 'output' }),
+      z.toJSONSchema(buildClassificationSchema(departments, skippedRules), {
+        io: 'output',
+      }),
     ) as StrictJsonSchema,
   );
 }
