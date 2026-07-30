@@ -102,6 +102,7 @@ export type SettingKey =
   | 'zohoDeskDepartments'
   // ── OpenRouter ───────────────────────────────────────────────
   | 'openRouterModel'
+  | 'openRouterTemperature'
   | 'openRouterAppUrl'
   | 'openRouterAppTitle'
   | 'openRouterVerifyModelOnBoot'

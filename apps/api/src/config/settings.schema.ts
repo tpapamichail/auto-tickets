@@ -492,6 +492,24 @@ export const SETTINGS_DEFINITION = {
     required: true,
     restartRequired: false,
   },
+  /**
+   * D27: default 0, όχι το 1.0 του OpenAI-συμβατού endpoint. Η ταξινόμηση ενός
+   * email αφορά απόφαση, όχι δημιουργικό κείμενο — ίδια είσοδος πρέπει να
+   * δίνει ίδια απόφαση. Υψηλότερη τιμή εισάγει τυχαιότητα σε αίτημα πελάτη
+   * που είτε γίνεται ticket είτε όχι.
+   */
+  openRouterTemperature: {
+    ...numberSetting({ default: 0, min: 0, max: 2, step: 0.1, integer: false }),
+    env: 'OPENROUTER_TEMPERATURE',
+    group: 'openRouter',
+    label: 'Θερμοκρασία μοντέλου',
+    help:
+      'Το 0 κάνει την ταξινόμηση αναπαραγώγιμη: ίδιο email δίνει πάντα ίδια ' +
+      'απόφαση. Υψηλότερη τιμή εισάγει τυχαιότητα στη δειγματοληψία του ' +
+      'μοντέλου — το εύρος 0–2 είναι αυτό του OpenAI-συμβατού API.',
+    required: false,
+    restartRequired: false,
+  },
   openRouterAppUrl: {
     schema: optionalUrl(),
     env: 'OPENROUTER_APP_URL',

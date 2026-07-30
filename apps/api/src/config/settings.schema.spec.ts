@@ -581,6 +581,26 @@ describe('SETTINGS_DEFINITION — παράγωγα', () => {
       ),
     ).toEqual(['πρέπει να είναι μεταξύ 0 και 1']);
   });
+
+  /**
+   * D27: default 0 — ίδια είσοδος πρέπει να δίνει ίδια ταξινόμηση. Το εύρος
+   * 0–2 είναι αυτό του OpenAI-συμβατού API του OpenRouter, όχι δική μας επιλογή.
+   */
+  it('η θερμοκρασία του OpenRouter έχει default 0 και εύρος 0–2', () => {
+    expect(SETTINGS_DEFAULTS.openRouterTemperature).toBe(0);
+    expect(
+      messagesFor(
+        { ...validSettings(), openRouterTemperature: 2.5 },
+        'openRouterTemperature',
+      ),
+    ).toEqual(['πρέπει να είναι μεταξύ 0 και 2']);
+    expect(
+      messagesFor(
+        { ...validSettings(), openRouterTemperature: -0.1 },
+        'openRouterTemperature',
+      ),
+    ).toEqual(['πρέπει να είναι μεταξύ 0 και 2']);
+  });
 });
 
 describe('SETTINGS_FORM_SCHEMA', () => {

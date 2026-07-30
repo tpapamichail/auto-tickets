@@ -29,6 +29,7 @@ const SETTINGS_DEFAULTS: Record<string, unknown> = {
   openRouterAppTitle: 'zoho-triage',
   openRouterVerifyModelOnBoot: false,
   openRouterEnablePromptCache: false,
+  openRouterTemperature: 0,
 };
 
 function pick(
@@ -129,6 +130,7 @@ describe('OpenRouterClient — το σώμα και οι κεφαλίδες το
     model: string;
     messages: unknown[];
     response_format: unknown;
+    temperature?: unknown;
   }
 
   function captureRequest(): {
@@ -228,6 +230,60 @@ describe('OpenRouterClient — το σώμα και οι κεφαλίδες το
     const client = await createClient();
 
     await expect(client.complete(PROMPT)).rejects.toThrow(/κενή απάντηση/);
+  });
+});
+
+/**
+ * D27: έξι emails πανομοιότυπα (ίδιο template ειδοποίησης ανανέωσης domain,
+ * διέφεραν μόνο στο domain και στο order id) πήραν αντιφατικές αποφάσεις με
+ * το default temperature 1.0 του API — 5× isSupportRequest:false και 1×
+ * isSupportRequest:true, που άνοιξε λάθος ticket. Το `strict: true` του
+ * structured output εγγυάται μόνο τη μορφή· η αναπαραγωγιμότητα της απόφασης
+ * περνά από εδώ.
+ */
+describe('OpenRouterClient — temperature (D27)', () => {
+  interface ChatRequestBody {
+    temperature?: unknown;
+  }
+
+  function captureTemperature(): { body: () => ChatRequestBody } {
+    let body = {} as ChatRequestBody;
+
+    nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(function (_uri, requestBody) {
+        body = requestBody as unknown as ChatRequestBody;
+        return [200, completionBody()];
+      });
+
+    return { body: () => body };
+  }
+
+  it('στέλνει το temperature της ρύθμισης, όχι το default 1.0 του API', async () => {
+    const captured = captureTemperature();
+
+    const client = await createClient({ openRouterTemperature: 0.4 });
+    await client.complete(PROMPT);
+
+    expect(captured.body().temperature).toBe(0.4);
+  });
+
+  it('στέλνει 0 όταν η ρύθμιση λείπει — ποτέ undefined που θα έφερνε πίσω το 1.0', async () => {
+    const captured = captureTemperature();
+
+    const client = await createClient({ openRouterTemperature: undefined });
+    await client.complete(PROMPT);
+
+    expect(captured.body().temperature).toBe(0);
+  });
+
+  it('στέλνει 0 όταν η ρύθμιση δεν είναι έγκυρος αριθμός', async () => {
+    const captured = captureTemperature();
+
+    const client = await createClient({ openRouterTemperature: 'ναι' });
+    await client.complete(PROMPT);
+
+    expect(captured.body().temperature).toBe(0);
   });
 });
 

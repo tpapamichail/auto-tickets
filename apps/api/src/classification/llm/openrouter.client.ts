@@ -222,6 +222,13 @@ export class OpenRouterClient {
             this.systemMessage(request.system, settings),
             { role: 'user', content: request.user },
           ],
+          // D27: έξι emails πανομοιότυπα (ίδιο template ειδοποίησης ανανέωσης
+          // domain, διέφεραν μόνο στο domain και στο order id) πήραν
+          // αντιφατικές αποφάσεις — 5× isSupportRequest:false και 1×
+          // isSupportRequest:true — με το default temperature 1.0 του API. Το
+          // `strict: true` πιο κάτω εγγυάται τη ΜΟΡΦΗ της απάντησης, όχι το
+          // ΠΕΡΙΕΧΟΜΕΝΟ· η αναπαραγωγιμότητα περνά από εδώ.
+          temperature: temperatureOf(settings),
           response_format: {
             type: 'json_schema',
             json_schema: {
@@ -324,6 +331,17 @@ export class OpenRouterClient {
       ? `HTTP ${status}`
       : ((error as Error).name ?? 'unknown error');
   }
+}
+
+/**
+ * Η θερμοκρασία του D27: `0` όταν η ρύθμιση λείπει ή δεν είναι έγκυρος
+ * αριθμός, ποτέ `undefined`. Ένα `undefined` θα άφηνε το SDK να παραλείψει το
+ * πεδίο, οπότε θα ίσχυε ξανά το default 1.0 του API — ακριβώς η τυχαιότητα
+ * που το D27 προσπαθεί να εξαλείψει.
+ */
+function temperatureOf(settings: SettingsSnapshot): number {
+  const value = settings.openRouterTemperature;
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 /**
