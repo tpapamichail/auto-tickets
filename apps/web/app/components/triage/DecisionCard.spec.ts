@@ -2,7 +2,7 @@ import type {
   ClassificationAuditView,
   ClassificationResult,
   ProcessedMessageDetail,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 

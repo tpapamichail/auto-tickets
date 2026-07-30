@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SettingsFormField, SettingsHistoryEntry } from '@auto-sales/shared';
+import type { SettingsFormField, SettingsHistoryEntry } from '@auto-tickets/shared';
 import { computed, onMounted, ref } from 'vue';
 
 import HistoryDiff from '~/components/settings/HistoryDiff.vue';

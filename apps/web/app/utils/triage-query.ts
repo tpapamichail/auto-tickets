@@ -1,8 +1,8 @@
-import type { DecisionPath, ProcessedMessageStatus } from '@auto-sales/shared';
+import type { DecisionPath, ProcessedMessageStatus } from '@auto-tickets/shared';
 import {
   MESSAGE_LIST_DEFAULT_PAGE_SIZE,
   MESSAGE_LIST_MAX_PAGE_SIZE,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 /**
  * Τα φίλτρα της λίστας triage — **μία δομή, τρεις αναγνώσεις**: το URL, το

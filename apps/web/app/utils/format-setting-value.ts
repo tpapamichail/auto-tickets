@@ -1,4 +1,4 @@
-import type { DepartmentMapping, SettingControl } from '@auto-sales/shared';
+import type { DepartmentMapping, SettingControl } from '@auto-tickets/shared';
 
 import { EMPTY_VALUE, formatJson } from './format';
 

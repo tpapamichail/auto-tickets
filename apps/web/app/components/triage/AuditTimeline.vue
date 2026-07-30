@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ClassificationAuditView } from '@auto-sales/shared';
+import type { ClassificationAuditView } from '@auto-tickets/shared';
 
 import { formatDateTime, formatJson, formatLatency } from '~/utils/format';
 

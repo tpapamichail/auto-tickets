@@ -15,7 +15,7 @@ store με το global banner κατάστασης. Οι σελίδες είνα
 ## Αρχεία
 
 - `apps/web/` ολόκληρο (νέο): `nuxt.config.ts`, `package.json`
-  (name `@auto-sales/web`), `app/` (layouts, pages, stores, components),
+  (name `@auto-tickets/web`), `app/` (layouts, pages, stores, components),
   `server/api/[...path].ts`, `vitest.config.ts`
 - `package.json` (ρίζα): script `dev` = `pnpm -r --parallel dev` — πατά
   στο alias `dev` του api από το T40· επιβεβαίωσε ότι σηκώνονται **και τα
@@ -61,7 +61,7 @@ store με το global banner κατάστασης. Οι σελίδες είνα
 - Unit tests (TDD για ό,τι έχει λογική): health store — μετάβαση στις
   τρεις καταστάσεις με mocked `$fetch`, εξαγωγή των missing keys από το
   503 payload· helper του proxy — χτίζει σωστό target URL και header.
-- `pnpm test:web` πράσινο, `pnpm --filter @auto-sales/web build` περνά.
+- `pnpm test:web` πράσινο, `pnpm --filter @auto-tickets/web build` περνά.
 - `pnpm dev` από τη ρίζα σηκώνει και τα δύο· με το api κάτω, το web
   δείχνει `down` banner αντί για λευκή σελίδα.
 - Το token δεν εμφανίζεται σε κανένα client bundle

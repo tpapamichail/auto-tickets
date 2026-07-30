@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
-import type { ShadowReport, StatsView } from '@auto-sales/shared';
+import type { ShadowReport, StatsView } from '@auto-tickets/shared';
 
 const STATS_ENDPOINT = '/api/admin/stats';
 const SHADOW_REPORT_ENDPOINT = '/api/admin/shadow-report';

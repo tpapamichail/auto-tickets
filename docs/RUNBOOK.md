@@ -12,7 +12,7 @@
 Όλες οι εντολές παρακάτω υποθέτουν αυτά:
 
 ```bash
-cd /path/to/auto-sales
+cd /path/to/auto-tickets
 
 export BASE_URL=http://localhost:3000        # το api
 export UI_URL=http://localhost:3001          # το UI του χειριστή

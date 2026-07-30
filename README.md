@@ -1,4 +1,4 @@
-# auto-sales — Zoho Mail → Zoho Desk AI Triage
+# auto-tickets — Zoho Mail → Zoho Desk AI Triage
 
 Το service σαρώνει τα εισερχόμενα ενός λογαριασμού **Zoho Mail**, κανονικοποιεί
 και αποχαρακτηρίζει (redact) το περιεχόμενο κάθε email, το περνά από έναν
@@ -91,7 +91,7 @@ inbox) ή `both`. Με την προεπιλογή: `NEEDS_REVIEW` → φάκε�
 pnpm monorepo (D21) — δύο apps και ένα κοινό package:
 
 ```
-auto-sales/
+auto-tickets/
   package.json          # root scripts — delegation με --filter
   pnpm-workspace.yaml
   docker-compose.yml    # mongo + redis για τοπική ανάπτυξη

@@ -1,4 +1,4 @@
-import type { SettingFieldError } from '@auto-sales/shared';
+import type { SettingFieldError } from '@auto-tickets/shared';
 
 import {
   SETTINGS_DEFINITION,
@@ -23,7 +23,7 @@ import type { SettingKey, Settings } from '../../config/settings.schema';
 
 /**
  * Το `SettingFieldError` (κλειδί ρύθμισης + μήνυμα) ζει στο
- * `@auto-sales/shared` (T41): ταξιδεύει στο `errors` του `400` και το UI το
+ * `@auto-tickets/shared` (T41): ταξιδεύει στο `errors` του `400` και το UI το
  * δείχνει δίπλα στο αντίστοιχο πεδίο της φόρμας.
  */
 export type { SettingFieldError };

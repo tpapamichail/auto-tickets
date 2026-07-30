@@ -1,4 +1,4 @@
-import type { SettingsFormField } from '@auto-sales/shared';
+import type { SettingsFormField } from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

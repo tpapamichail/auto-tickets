@@ -1,4 +1,4 @@
-import type { ReadinessProblem } from '@auto-sales/shared';
+import type { ReadinessProblem } from '@auto-tickets/shared';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 

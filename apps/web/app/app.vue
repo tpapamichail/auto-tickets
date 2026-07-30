@@ -2,7 +2,7 @@
 useHead({
   htmlAttrs: { lang: 'el' },
   titleTemplate: (title?: string) =>
-    title ? `${title} · auto-sales` : 'auto-sales',
+    title ? `${title} · auto-tickets` : 'auto-tickets',
 });
 </script>
 

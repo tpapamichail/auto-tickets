@@ -1,4 +1,4 @@
-import type { SettingsHistoryView } from '@auto-sales/shared';
+import type { SettingsHistoryView } from '@auto-tickets/shared';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

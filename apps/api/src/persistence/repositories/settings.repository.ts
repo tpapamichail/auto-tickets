@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model } from 'mongoose';
 
-import type { SettingsHistoryEntry as WireSettingsHistoryEntry } from '@auto-sales/shared';
+import type { SettingsHistoryEntry as WireSettingsHistoryEntry } from '@auto-tickets/shared';
 
 import type { SettingSource } from '../../config/settings.types';
 import {
@@ -48,7 +48,7 @@ export interface SaveSettingsInput {
 
 /**
  * Μία εγγραφή ιστορικού όπως τη διαβάζει το repository: **ίδια** με το
- * `SettingsHistoryEntry` του `@auto-sales/shared` (T41), με μόνη διαφορά ότι
+ * `SettingsHistoryEntry` του `@auto-tickets/shared` (T41), με μόνη διαφορά ότι
  * το `changedAt` είναι ακόμη `Date` — γίνεται ISO string στη σειριοποίηση της
  * απάντησης. Γράφεται πάνω στον shared τύπο ώστε ένα νέο πεδίο να μην μπορεί
  * να μπει μόνο στη μία πλευρά.

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProcessedMessageStatus } from '@auto-sales/shared';
+import type { ProcessedMessageStatus } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import { statusMeta } from '~/utils/triage-display';

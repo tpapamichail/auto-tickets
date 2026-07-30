@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type {
   ReadinessProblem,
   ReadinessProblemCode,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { MetricsService } from '../metrics/metrics.service';
@@ -27,7 +27,7 @@ import type {
 } from './settings.types';
 
 /**
- * Το `ReadinessProblem` και ο κωδικός του ζουν στο `@auto-sales/shared` (T41)
+ * Το `ReadinessProblem` και ο κωδικός του ζουν στο `@auto-tickets/shared` (T41)
  * — ταξιδεύουν στο `problems` του `GET /admin/settings` και στο
  * `/health/ready`, άρα τα διαβάζει και το UI.
  *

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SettingControl, SettingsChangeEntry } from '@auto-sales/shared';
+import type { SettingControl, SettingsChangeEntry } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import { formatJson } from '~/utils/format';

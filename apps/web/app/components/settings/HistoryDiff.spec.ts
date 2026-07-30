@@ -1,4 +1,4 @@
-import type { SettingControl, SettingsChangeEntry } from '@auto-sales/shared';
+import type { SettingControl, SettingsChangeEntry } from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 

@@ -1,4 +1,4 @@
-import { PROCESSED_MESSAGE_STATUSES } from '@auto-sales/shared';
+import { PROCESSED_MESSAGE_STATUSES } from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 

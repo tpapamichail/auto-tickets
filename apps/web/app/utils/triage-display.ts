@@ -3,7 +3,7 @@ import type {
   PersistedDecisionPath,
   ProcessedMessageDetail,
   ProcessedMessageStatus,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { formatPercent } from '~/utils/format';
 
@@ -122,7 +122,7 @@ export function destinationFolder(
 /**
  * Τα στάδια της pipeline, όπως τα γράφει το `lastError` (`στάδιο:αιτία`).
  * Αντίγραφο του `PIPELINE_STAGES` του api — δεν εκτίθεται από το
- * `@auto-sales/shared`, οπότε η λίστα μένει κλειστή και **ρητή**: ό,τι δεν
+ * `@auto-tickets/shared`, οπότε η λίστα μένει κλειστή και **ρητή**: ό,τι δεν
  * είναι εδώ δεν σπάει σε στάδιο και αιτία, δείχνεται ολόκληρο.
  */
 const PIPELINE_STAGES = [

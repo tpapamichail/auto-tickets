@@ -552,7 +552,7 @@ job (D17). Γι' αυτό το μήνυμα λέει ότι schema και ρύθ
 Το UI (Φάση 10) ζει στο ίδιο repo με το backend. Δομή:
 
 ```
-auto-sales/
+auto-tickets/
   pnpm-workspace.yaml
   package.json          # root scripts — delegation με --filter
   docker-compose.yml    # υποδομή, μένει στη ρίζα

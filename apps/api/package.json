@@ -1,5 +1,5 @@
 {
-  "name": "@auto-sales/api",
+  "name": "@auto-tickets/api",
   "version": "0.0.1",
   "description": "",
   "author": "",
@@ -22,7 +22,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json"
   },
   "dependencies": {
-    "@auto-sales/shared": "workspace:*",
+    "@auto-tickets/shared": "workspace:*",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",
@@ -79,7 +79,7 @@
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "moduleNameMapper": {
-      "^@auto-sales/shared$": "<rootDir>/../../../packages/shared/src/index.ts"
+      "^@auto-tickets/shared$": "<rootDir>/../../../packages/shared/src/index.ts"
     },
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"

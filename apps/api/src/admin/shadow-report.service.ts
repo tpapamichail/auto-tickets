@@ -6,7 +6,7 @@ import type {
   ShadowReport,
   ShadowReportByDecisionPath,
   ShadowReportTotals,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 import {
@@ -29,7 +29,7 @@ import {
  *     υπάρχουν τέτοιες εγγραφές στο διάστημα.
  */
 /**
- * Τα σχήματα της αναφοράς ζουν στο `@auto-sales/shared` (T41) — το
+ * Τα σχήματα της αναφοράς ζουν στο `@auto-tickets/shared` (T41) — το
  * `GET /admin/shadow-report` τα σερβίρει αυτούσια στο UI.
  */
 export type {

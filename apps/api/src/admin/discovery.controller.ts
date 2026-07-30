@@ -14,7 +14,7 @@ import type {
   MailAccountOption,
   MailFolderOption,
   MailLabelOption,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { ZohoApiError } from '../common/errors/domain-errors';
@@ -33,7 +33,7 @@ export const DISCOVERY_CACHE_TTL_MS = 60_000;
 const STRUCTURED_OUTPUTS_PARAMETER = 'structured_outputs';
 
 /**
- * Οι επιλογές κάθε λίστας ζουν ως τύποι στο `@auto-sales/shared` (T41): το UI
+ * Οι επιλογές κάθε λίστας ζουν ως τύποι στο `@auto-tickets/shared` (T41): το UI
  * χτίζει πάνω τους τα select της φόρμας ρυθμίσεων.
  *
  * Σημείωση για το `DeskOrganizationOption.accessible`: **τρεις** τιμές, όχι

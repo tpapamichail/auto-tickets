@@ -1,4 +1,4 @@
-import type { DecisionPath, StatsView } from '@auto-sales/shared';
+import type { DecisionPath, StatsView } from '@auto-tickets/shared';
 
 /**
  * Οι όψεις των καρτών του dashboard — καθαρή λογική, χωρίς Vue, ώστε να

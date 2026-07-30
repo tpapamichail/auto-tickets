@@ -7,13 +7,13 @@
 
 ## Στόχος
 
-Ένα workspace package `@auto-sales/shared` με τους τύπους που μοιράζονται
+Ένα workspace package `@auto-tickets/shared` με τους τύπους που μοιράζονται
 API και UI (D21), ώστε μια αλλαγή στο συμβόλαιο να σπάει **compile** στο
 `apps/web`, όχι να ανακαλύπτεται στο runtime.
 
 ## Αρχεία
 
-- `packages/shared/package.json` (name `@auto-sales/shared`),
+- `packages/shared/package.json` (name `@auto-tickets/shared`),
   `tsconfig.json`, `src/index.ts` + ένα αρχείο ανά θεματική:
   - `src/message.ts` — `ProcessedMessageStatus`, `DecisionPath`,
     `ClassificationResult` (η wire μορφή), review reasons

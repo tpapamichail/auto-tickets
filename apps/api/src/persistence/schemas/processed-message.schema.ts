@@ -5,11 +5,11 @@ import {
   PROCESSED_MESSAGE_STATUSES,
   type PersistedDecisionPath,
   type ProcessedMessageStatus,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 import { Classification } from '../../classification/llm/classification.schema';
 
 /**
- * Οι δύο τιμές του συμβολαίου έρχονται από το `@auto-sales/shared` (T41) —
+ * Οι δύο τιμές του συμβολαίου έρχονται από το `@auto-tickets/shared` (T41) —
  * ίδια λίστα στο enum της Mongo, στο API και στο UI. Το `DecisionPath` εδώ
  * είναι η **αποθηκευμένη** μορφή: περιλαμβάνει το `null` («δεν έχει ληφθεί
  * ακόμη απόφαση»), σε αντίθεση με το `DecisionPath` της pipeline.

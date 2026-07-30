@@ -2,7 +2,7 @@
 import type {
   SettingGroupDefinition,
   SettingsFormField,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 import { computed, watch } from 'vue';
 
 import SettingControl from '~/components/settings/SettingControl.vue';

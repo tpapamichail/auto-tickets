@@ -8,10 +8,17 @@
 # Γιατί όχι `env_file:` στα services: το `env_file` γεμίζει το περιβάλλον **του
 # container**, όχι το interpolation αυτού του αρχείου — και θα έσπρωχνε ολόκληρο
 # το `.env` (Zoho refresh tokens, OpenRouter key) μέσα σε ένα container Redis.
+#
+# Το `name` δηλώνεται **ρητά**: χωρίς αυτό το compose παράγει το project name από
+# το όνομα του φακέλου, και το prefix των volumes (`<project>_mongo-data`) θα
+# άλλαζε με κάθε μετονομασία ή worktree — δηλαδή σιωπηλά κενή Mongo και χαμένα
+# `oauth_tokens`. Καρφωμένο εδώ, τα δεδομένα δεν εξαρτώνται από το path.
+name: auto-tickets
+
 services:
   redis:
     image: redis:7-alpine
-    container_name: auto-sales-redis
+    container_name: auto-tickets-redis
     restart: unless-stopped
     # Το 6379 στο host το κρατάει ήδη άλλο container → mapping σε 6380.
     ports:
@@ -38,7 +45,7 @@ services:
 
   mongo:
     image: mongo:8
-    container_name: auto-sales-mongo
+    container_name: auto-tickets-mongo
     restart: unless-stopped
     # Χωρίς auth — το MONGO_URI του .env.example δεν έχει credentials.
     # Δεσμεύεται μόνο στο loopback, δεν εκτίθεται στο δίκτυο.

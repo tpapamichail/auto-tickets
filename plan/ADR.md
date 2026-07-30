@@ -13,7 +13,7 @@
 αυτόματα σε κάθε session:
 
 ```
-manage_adr(project='Users-thomaspapamichail-projects-auto-sales', mode='get')
+manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 ```
 
 **Αυτό το αρχείο είναι η πηγή αλήθειας.** Ο συγχρονισμός δεν είναι αυτόματος —

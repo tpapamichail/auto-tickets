@@ -5,7 +5,7 @@ import {
   type DecisionPath,
   type ProcessedMessageStatus,
   type StatsView,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
 

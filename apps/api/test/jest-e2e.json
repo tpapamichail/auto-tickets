@@ -4,7 +4,7 @@
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "moduleNameMapper": {
-    "^@auto-sales/shared$": "<rootDir>/../../../packages/shared/src/index.ts"
+    "^@auto-tickets/shared$": "<rootDir>/../../../packages/shared/src/index.ts"
   },
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"

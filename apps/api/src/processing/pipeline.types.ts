@@ -7,7 +7,7 @@ import {
   type DecisionPath,
   type NeedsReviewReason,
   type SkipReason,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { Classification } from '../classification/llm/classification.schema';
 import { RedactionHit } from '../common/text/redactor';
@@ -42,7 +42,7 @@ export type ClassificationResult = Classification;
  * η Mongo θα απορρίπτει έγκυρες αποφάσεις· το
  * `pipeline.types.spec.ts` το κατοχυρώνει με test.
  *
- * Η λίστα ζει στο `@auto-sales/shared` (T41) — την ίδια βλέπουν το enum της
+ * Η λίστα ζει στο `@auto-tickets/shared` (T41) — την ίδια βλέπουν το enum της
  * Mongo, η αναφορά του shadow report και το UI.
  */
 export { DECISION_PATHS };

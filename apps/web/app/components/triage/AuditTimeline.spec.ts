@@ -1,4 +1,4 @@
-import type { ClassificationAuditView } from '@auto-sales/shared';
+import type { ClassificationAuditView } from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 

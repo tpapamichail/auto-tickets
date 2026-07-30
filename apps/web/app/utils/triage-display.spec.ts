@@ -3,8 +3,8 @@ import type {
   ClassificationResult,
   ProcessedMessageDetail,
   ProcessedMessageStatus,
-} from '@auto-sales/shared';
-import { PROCESSED_MESSAGE_STATUSES } from '@auto-sales/shared';
+} from '@auto-tickets/shared';
+import { PROCESSED_MESSAGE_STATUSES } from '@auto-tickets/shared';
 import { describe, expect, it } from 'vitest';
 
 import {

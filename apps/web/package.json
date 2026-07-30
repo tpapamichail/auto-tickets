@@ -1,7 +1,7 @@
 {
-  "name": "@auto-sales/web",
+  "name": "@auto-tickets/web",
   "version": "0.0.1",
-  "description": "Το UI χειριστή του auto-sales — Nuxt SPA πάνω από το admin API (D22).",
+  "description": "Το UI χειριστή του auto-tickets — Nuxt SPA πάνω από το admin API (D22).",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -16,7 +16,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@auto-sales/shared": "workspace:*",
+    "@auto-tickets/shared": "workspace:*",
     "@nuxt/ui": "^4.10.0",
     "@pinia/nuxt": "^1.0.1",
     "nuxt": "^4.5.1",

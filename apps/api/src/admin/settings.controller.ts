@@ -16,7 +16,7 @@ import type {
   SettingsUnprocessableBody,
   SettingsValidationErrorBody,
   SettingsView,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { SettingsVersionConflictError } from '../common/errors/domain-errors';
@@ -87,7 +87,7 @@ const DEPARTMENT_RELATED_KEYS: readonly SettingKey[] = [
 
 /**
  * Ό,τι επιστρέφουν το `GET` και το `PUT` — ένα σχήμα, μία ανάγνωση στο UI. Ο
- * τύπος ζει στο `@auto-sales/shared` (T41).
+ * τύπος ζει στο `@auto-tickets/shared` (T41).
  */
 export type { SettingsView };
 

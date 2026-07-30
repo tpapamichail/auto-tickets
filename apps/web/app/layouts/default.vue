@@ -26,7 +26,7 @@ onBeforeUnmount(() => health.stop());
   <UDashboardGroup>
     <UDashboardSidebar collapsible resizable>
       <template #header>
-        <span class="font-semibold">auto-sales</span>
+        <span class="font-semibold">auto-tickets</span>
       </template>
 
       <template #default>

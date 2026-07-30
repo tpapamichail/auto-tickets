@@ -13,7 +13,7 @@ import type {
   MessageListView,
   ProcessedMessageDetail,
   StatsView,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { MessagesController } from '../src/admin/messages.controller';
 import { BearerGuard } from '../src/admin/bearer.guard';

@@ -1,4 +1,4 @@
-import type { Disposition, SettingSource } from '@auto-sales/shared';
+import type { Disposition, SettingSource } from '@auto-tickets/shared';
 
 import {
   DISPOSITIONS,
@@ -19,7 +19,7 @@ import {
 
 /**
  * Από ποιο σκαλί της αλυσίδας του D17 ήρθε η τιμή — ο τύπος ζει στο
- * `@auto-sales/shared` (T41), γιατί ταξιδεύει στο `resolvedFrom` του
+ * `@auto-tickets/shared` (T41), γιατί ταξιδεύει στο `resolvedFrom` του
  * `GET /admin/settings`.
  *
  * Το `'default'` σημαίνει «ούτε από τη βάση ούτε από το env» — δηλαδή ισχύει

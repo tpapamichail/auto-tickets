@@ -1,4 +1,4 @@
-import type { SettingsFormField } from '@auto-sales/shared';
+import type { SettingsFormField } from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 import { nextTick } from 'vue';

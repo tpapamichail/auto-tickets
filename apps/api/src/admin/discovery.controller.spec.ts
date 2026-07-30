@@ -2,7 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import type { LlmModelOption } from '@auto-sales/shared';
+import type { LlmModelOption } from '@auto-tickets/shared';
 
 import { OpenRouterClient } from '../classification/llm/openrouter.client';
 import { ZohoApiError } from '../common/errors/domain-errors';

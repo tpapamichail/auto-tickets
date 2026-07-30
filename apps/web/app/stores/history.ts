@@ -1,4 +1,4 @@
-import type { SettingsHistoryEntry, SettingsHistoryView } from '@auto-sales/shared';
+import type { SettingsHistoryEntry, SettingsHistoryView } from '@auto-tickets/shared';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 

@@ -15,7 +15,7 @@ import {
   PROCESSED_MESSAGE_STATUSES,
   STATS_DEFAULT_HOURS,
   STATS_MAX_HOURS,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 import type {
   AdminQueryErrorBody,
   ClassificationAuditView,
@@ -25,7 +25,7 @@ import type {
   ProcessedMessageListItem,
   QueryParamError,
   StatsView,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 import { ClassificationAuditRepository } from '../persistence/repositories/classification-audit.repository';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
@@ -37,7 +37,7 @@ import { StatsService } from './stats.service';
 
 /**
  * Τα enums του συμβολαίου, ως zod. Η λίστα έρχεται από το
- * `@auto-sales/shared` (T41): μία πηγή για Mongo, API και UI.
+ * `@auto-tickets/shared` (T41): μία πηγή για Mongo, API και UI.
  */
 const statusSchema = z.enum(PROCESSED_MESSAGE_STATUSES);
 const decisionPathSchema = z.enum(DECISION_PATHS);
@@ -236,7 +236,7 @@ export function parseStatsQuery(query: Record<string, unknown>): {
   return { hours };
 }
 
-/** ISO ή `null` — ποτέ `Date` στο wire (κανόνας του `@auto-sales/shared`). */
+/** ISO ή `null` — ποτέ `Date` στο wire (κανόνας του `@auto-tickets/shared`). */
 function isoOf(value: Date | undefined | null): string | null {
   return value instanceof Date ? value.toISOString() : null;
 }

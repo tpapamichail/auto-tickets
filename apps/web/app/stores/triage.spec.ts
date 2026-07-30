@@ -2,7 +2,7 @@ import type {
   MessageListView,
   ProcessedMessageDetail,
   ProcessedMessageListItem,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

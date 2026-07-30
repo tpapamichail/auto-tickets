@@ -12,7 +12,7 @@
 ## Monorepo (D21 — Φάση 10)
 
 ```
-auto-sales/
+auto-tickets/
   pnpm-workspace.yaml
   package.json            # root scripts: delegation με --filter
   docker-compose.yml      # mongo + redis, μένει στη ρίζα

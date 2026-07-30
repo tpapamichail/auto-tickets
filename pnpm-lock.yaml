@@ -10,7 +10,7 @@ importers:
 
   apps/api:
     dependencies:
-      '@auto-sales/shared':
+      '@auto-tickets/shared':
         specifier: workspace:*
         version: link:../../packages/shared
       '@nestjs/common':
@@ -149,7 +149,7 @@ importers:
 
   apps/web:
     dependencies:
-      '@auto-sales/shared':
+      '@auto-tickets/shared':
         specifier: workspace:*
         version: link:../../packages/shared
       '@nuxt/ui':

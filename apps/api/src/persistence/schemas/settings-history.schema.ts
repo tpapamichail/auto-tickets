@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, SchemaTypes } from 'mongoose';
-import type { SettingsChangeEntry } from '@auto-sales/shared';
+import type { SettingsChangeEntry } from '@auto-tickets/shared';
 
 export type SettingsHistoryDocument = SettingsHistory & Document;
 
@@ -24,7 +24,7 @@ export type SettingsHistoryDocument = SettingsHistory & Document;
  * την τιμή που ήδη δίνει το `.env` δεν θα γραφόταν ποτέ, και ο χρήστης δεν θα
  * μπορούσε να την κλειδώσει στη βάση.
  *
- * Ο τύπος είναι το `SettingsChangeEntry` του `@auto-sales/shared` (T41): η ίδια
+ * Ο τύπος είναι το `SettingsChangeEntry` του `@auto-tickets/shared` (T41): η ίδια
  * εγγραφή φεύγει αυτούσια στο `GET /admin/settings/history`.
  */
 export type SettingsChange = SettingsChangeEntry;

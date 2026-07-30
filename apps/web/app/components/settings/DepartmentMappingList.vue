@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DepartmentMapping } from '@auto-sales/shared';
+import type { DepartmentMapping } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import type { DiscoveryEntry } from '~/stores/discovery';

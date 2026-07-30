@@ -37,13 +37,13 @@ export function aliases(): Record<string, string> {
     '~': fileURLToPath(new URL('./app', import.meta.url)),
     '@': fileURLToPath(new URL('./app', import.meta.url)),
     /**
-     * Το `@auto-sales/shared` δείχνει στο `dist/`, που υπάρχει μόνο μετά από
+     * Το `@auto-tickets/shared` δείχνει στο `dist/`, που υπάρχει μόνο μετά από
      * build. Τα tests διαβάζουν κατευθείαν την πηγή: ο κύκλος TDD δεν
      * επιτρέπεται να εξαρτάται από build artifact άλλου package — και οι
      * closed λίστες τιμών (statuses, decision paths) είναι **runtime** τιμές,
      * όχι μόνο τύποι.
      */
-    '@auto-sales/shared': fileURLToPath(
+    '@auto-tickets/shared': fileURLToPath(
       new URL('../../packages/shared/src/index.ts', import.meta.url),
     ),
   };

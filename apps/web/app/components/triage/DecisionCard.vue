@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProcessedMessageDetail } from '@auto-sales/shared';
+import type { ProcessedMessageDetail } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import { formatPercent } from '~/utils/format';

@@ -1,4 +1,4 @@
-import type { SettingControl } from '@auto-sales/shared';
+import type { SettingControl } from '@auto-tickets/shared';
 import { describe, expect, it } from 'vitest';
 
 import { EMPTY_VALUE } from './format';

@@ -1,4 +1,4 @@
-import type { DepartmentMapping } from '@auto-sales/shared';
+import type { DepartmentMapping } from '@auto-tickets/shared';
 import { mountSuspended } from '@nuxt/test-utils/runtime';
 import { describe, expect, it } from 'vitest';
 

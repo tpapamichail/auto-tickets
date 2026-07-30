@@ -4,7 +4,7 @@ import type {
   MappedDecision,
   ShadowReportByDecisionPath,
   ShadowReportTotals,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 /**
  * Το `GET /admin/shadow-report` δεν κουβαλά καθόλου flag «shadow mode

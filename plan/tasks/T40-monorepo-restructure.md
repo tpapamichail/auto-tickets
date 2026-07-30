@@ -19,7 +19,7 @@ test-first, αλλά τελειώνει μόνο με όλα τα υπάρχον
 - `pnpm-workspace.yaml` (νέο): `packages: [apps/*, packages/*]`
 - `package.json` (ρίζα): μένει μόνο με scripts delegation και τα devDeps
   που αφορούν τη ρίζα (τίποτα από τα NestJS deps)
-- `apps/api/package.json` (νέο, name `@auto-sales/api`): όλα τα υπάρχοντα
+- `apps/api/package.json` (νέο, name `@auto-tickets/api`): όλα τα υπάρχοντα
   deps/scripts/jest config του backend
 - Μετακίνηση με **`git mv`** (να διατηρηθεί το ιστορικό):
   `src/`, `test/`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`,
@@ -33,7 +33,7 @@ test-first, αλλά τελειώνει μόνο με όλα τα υπάρχον
 2. Root scripts — ίδια ονόματα με σήμερα, ώστε καμία συνήθεια και κανένα
    doc να μη σπάσει άμεσα:
    - `test`, `test:watch`, `test:cov`, `test:e2e`, `lint`, `build`,
-     `start:dev` → `pnpm --filter @auto-sales/api <script>`
+     `start:dev` → `pnpm --filter @auto-tickets/api <script>`
    - Στο `apps/api/package.json` πρόσθεσε alias `"dev": "nest start --watch"`
      (το Nest έχει μόνο `start:dev`): κάθε workspace package αποκτά
      ομοιόμορφο `dev`, ώστε το root `pnpm dev` του T43

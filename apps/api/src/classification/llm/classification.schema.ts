@@ -6,7 +6,7 @@ import {
   type ClassificationPriority,
   type ClassificationResult,
   type DepartmentMapping,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 /**
  * Το συμβόλαιο με το LLM. **Μία πηγή αλήθειας**: το zod object από κάτω
@@ -21,7 +21,7 @@ import {
 
 /**
  * Το taxonomy (D4) και το picklist προτεραιοτήτων (D13) ζουν ως τιμές στο
- * `@auto-sales/shared` (T41): ταξιδεύουν μέσα στο `ClassificationResult`, άρα
+ * `@auto-tickets/shared` (T41): ταξιδεύουν μέσα στο `ClassificationResult`, άρα
  * τα διαβάζει και το UI. Το zod από κάτω τα καταναλώνει — μία λίστα, ένα
  * validation.
  */
@@ -182,7 +182,7 @@ export type Classification = z.infer<typeof BASE_SCHEMA> & {
 };
 
 /**
- * Ο zod-derived τύπος και η wire μορφή του `@auto-sales/shared` είναι το ίδιο
+ * Ο zod-derived τύπος και η wire μορφή του `@auto-tickets/shared` είναι το ίδιο
  * πράγμα — και προς τις δύο κατευθύνσεις. Πηγή αλήθειας μένει το zod εδώ· η
  * assertion φροντίζει ώστε μια αλλαγή του συμβολαίου που δεν περάσει στο
  * shared (ή το ανάποδο) να σπάει **compile**, όχι το UI στο runtime.

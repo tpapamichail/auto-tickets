@@ -1,5 +1,5 @@
 /**
- * `@auto-sales/shared` — το wire contract ανάμεσα στο api και στο UI.
+ * `@auto-tickets/shared` — το wire contract ανάμεσα στο api και στο UI.
  *
  * Μόνο τύποι (και οι closed λίστες τιμών τους). Κανένα zod, καμία εξάρτηση,
  * κανένα runtime validation: αυτά μένουν στο `apps/api`, που παραμένει η πηγή

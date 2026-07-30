@@ -12,10 +12,10 @@ import type {
   SettingsFormField,
   SettingsFormSchema,
   SimpleControl,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 
 /**
- * Οι **τύποι** του συμβολαίου ζουν στο `@auto-sales/shared` (T41): τους
+ * Οι **τύποι** του συμβολαίου ζουν στο `@auto-tickets/shared` (T41): τους
  * διαβάζει και το UI, οπότε μια αλλαγή τους πρέπει να σπάει compile και στις
  * δύο πλευρές. Εδώ μένει η πηγή αλήθειας των **τιμών** — το zod, τα defaults,
  * τα metadata — και οι assertions πιο κάτω κατοχυρώνουν ότι τα δύο συμφωνούν.
@@ -110,7 +110,7 @@ const optionalString = () => z.string('πρέπει να είναι κείμεν
 
 /**
  * Οι τρεις εκβάσεις του D24. Οι **τιμές** ορίζονται εδώ (πηγή αλήθειας) και ο
- * τύπος `Disposition` ζει στο `@auto-sales/shared`, ώστε να τον βλέπει και το
+ * τύπος `Disposition` ζει στο `@auto-tickets/shared`, ώστε να τον βλέπει και το
  * UI· η assertion πιο κάτω σπάει το build αν οι δύο αποκλίνουν.
  */
 export const DISPOSITIONS = ['move', 'label', 'both'] as const;
@@ -163,7 +163,7 @@ const stringList = (defaultValue: readonly string[]) =>
     .default(normalizeStringList(defaultValue));
 
 /**
- * Το `DepartmentMapping` (τύπος στο `@auto-sales/shared`) είναι **δεδομένα,
+ * Το `DepartmentMapping` (τύπος στο `@auto-tickets/shared`) είναι **δεδομένα,
  * όχι κώδικας**: τα τμήματα αλλάζουν χωρίς deploy. Πάνω στη λίστα χτίζεται το
  * enum που βλέπει το μοντέλο (T38) και η δρομολόγηση του ticket (T39).
  */

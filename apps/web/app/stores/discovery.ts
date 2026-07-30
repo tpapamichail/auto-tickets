@@ -7,7 +7,7 @@ import type {
   MailFolderOption,
   MailLabelOption,
   SettingControlType,
-} from '@auto-sales/shared';
+} from '@auto-tickets/shared';
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 

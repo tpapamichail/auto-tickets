@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { DecisionPath, ProcessedMessageStatus } from '@auto-sales/shared';
-import { DECISION_PATHS, PROCESSED_MESSAGE_STATUSES } from '@auto-sales/shared';
+import type { DecisionPath, ProcessedMessageStatus } from '@auto-tickets/shared';
+import { DECISION_PATHS, PROCESSED_MESSAGE_STATUSES } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import { decisionPathLabel, statusMeta } from '~/utils/triage-display';

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DepartmentMapping, SettingsFormField } from '@auto-sales/shared';
+import type { DepartmentMapping, SettingsFormField } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import DepartmentMappingList from '~/components/settings/DepartmentMappingList.vue';

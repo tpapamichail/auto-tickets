@@ -1,4 +1,4 @@
-import type { SettingsFormSchema, SettingsView } from '@auto-sales/shared';
+import type { SettingsFormSchema, SettingsView } from '@auto-tickets/shared';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

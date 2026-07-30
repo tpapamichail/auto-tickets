@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProcessedMessageListItem } from '@auto-sales/shared';
+import type { ProcessedMessageListItem } from '@auto-tickets/shared';
 import type { TableColumn } from '@nuxt/ui';
 import { computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
