@@ -313,6 +313,21 @@ function extractDataBlock(user: string, nonce: string): string {
   return user.slice(start, end);
 }
 
+describe('buildSystemPrompt — σημασιολογία του confidence (D32)', () => {
+  it('διευκρινίζει ότι το confidence αφορά τη βεβαιότητα για την τιμή του isSupportRequest, όχι πιθανότητα να είναι αίτημα', () => {
+    expect(baseSystemPrompt).toMatch(/όχι πιθανότητα/i);
+  });
+
+  it('δίνει ρητό παράδειγμα ότι σιγουριά πως ΔΕΝ είναι αίτημα σημαίνει υψηλό confidence', () => {
+    expect(baseSystemPrompt).toContain('isSupportRequest: false');
+    expect(baseSystemPrompt).toMatch(/confidence: 0\.9\d/);
+  });
+
+  it('λέει ότι χαμηλό confidence σημαίνει μόνο αβεβαιότητα αν είναι ή δεν είναι αίτημα', () => {
+    expect(baseSystemPrompt).toMatch(/δεν ξέρω αν είναι/i);
+  });
+});
+
 describe('buildClassificationSchema — χωρίς ρύθμιση τμημάτων', () => {
   it('δέχεται έγκυρο classification object', () => {
     const result = baseSchema.safeParse(validClassification);
