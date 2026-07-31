@@ -141,6 +141,9 @@ pnpm dev                  # api (:3000) + web (:3001) παράλληλα, watch 
 pnpm build                # -r build: shared → api (nest) → web (nuxt)
 pnpm typecheck            # shared build + tsc --noEmit σε api, vue-tsc σε web
 
+pnpm start:prod           # api από το build (:3000) — cwd apps/api, αλλιώς χάνει το .env
+HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # web (:3001)
+
 pnpm test                 # unit tests του api (jest, rootDir: src, *.spec.ts)
 pnpm test:watch           # watch mode — προτίμησέ το κατά τον κύκλο TDD
 pnpm test -- path/to/x.spec.ts   # ένα αρχείο (σχετικά με apps/api)

@@ -87,6 +87,20 @@ pnpm zoho:discover --create-folders
 pnpm dev
 ```
 
+Χωρίς watch mode, αντί για το βήμα 4:
+
+```bash
+pnpm build
+pnpm start:prod                                            # api → :3000
+HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # web → :3001
+```
+
+Το `PORT` είναι υποχρεωτικό (ο Nitro θα έπιανε αλλιώς την 3000 του api), το
+`HOST` επίσης (χωρίς αυτό το UI ακούει σε όλο το δίκτυο, χωρίς authentication),
+και το
+`pnpm start:prod` πρέπει να μείνει ως έχει: το `.env` του api αναζητείται στο
+cwd, οπότε ένα `node apps/api/dist/main` από τη ρίζα δεν το βρίσκει.
+
 Λεπτομέρειες ανά βήμα (Zoho OAuth, κλειδιά, scopes): [`../README.md`](../README.md).
 
 ### Η ρύθμιση
@@ -1381,12 +1395,12 @@ m 'db.classification_audit.find({ zohoMessageId: "<ID>" }, { sentPrompt: 1, prom
 | Non-goal | Τι σημαίνει στην πράξη |
 |---|---|
 | **Ενέργειες από το UI** | Το web υπάρχει (D22) αλλά είναι **read-only** (D23): δείχνει και ρυθμίζει, δεν επεμβαίνει σε μηνύματα. Κανένα replay, approve ή re-classify — κάθε τέτοια πράξη θέλει δικές της αποφάσεις για idempotency και συνέπεια με τους φακέλους (D16). Η ανθρώπινη δουλειά πάνω σε μήνυμα γίνεται στο **Zoho Desk** και στον φάκελο **Review** του Zoho Mail, εκεί που ήδη δουλεύουν οι agents. |
-| **Authentication στο web** | Καμία οθόνη login, κανένας χρήστης, κανένας ρόλος (D22). Το `ADMIN_BEARER_TOKEN` το βάζει ο Nitro proxy — άρα όποιος φτάνει στη θύρα 3001 έχει πλήρη πρόσβαση στο admin API. Το UI δένει σε `localhost` και **δεν** εκτίθεται στο δίκτυο χωρίς πρώτα απόφαση για authentication. |
+| **Authentication στο web** | Καμία οθόνη login, κανένας χρήστης, κανένας ρόλος (D22). Το `ADMIN_BEARER_TOKEN` το βάζει ο Nitro proxy — άρα όποιος φτάνει στη θύρα 3001 έχει πλήρη πρόσβαση στο admin API. Ο dev server δένει σε `localhost`· το production build δένει σε `0.0.0.0` εκτός αν του δοθεί `HOST=127.0.0.1`. Σε καμία από τις δύο περιπτώσεις δεν εκτίθεται το UI στο δίκτυο χωρίς πρώτα απόφαση για authentication. |
 | **Ζωντανές κλήσεις Zoho ανά προβολή** | Το UI διαβάζει **μόνο** τη Mongo (D23). Τα rate limits του Zoho ανήκουν στην pipeline, όχι σε ένα refresh του browser. Εξαίρεση: το discovery μέσα στη φόρμα ρυθμίσεων, όπου ο άνθρωπος ζητά ρητά φρέσκια λίστα. Το σώμα του email δεν φαίνεται πουθενά — δεν αποθηκεύεται καν. |
 | **Multi-tenancy** | Ένας λογαριασμός Mail, ένα Desk organization, ένα σύνολο credentials ανά instance. Κανένα `tenantId` πουθενά στα schemas. Δεύτερος πελάτης = δεύτερο deployment με δικό του `apps/api/.env`. |
 | **Απαντήσεις σε πελάτες** | Το service **δεν στέλνει ποτέ email**. Δημιουργεί ticket, προσθέτει σχόλιο, μετακινεί μηνύματα σε φακέλους. Η επικοινωνία με τον πελάτη είναι πάντα ανθρώπινη. Τα Mail scopes είναι `READ` + `UPDATE` (μετακίνηση), ποτέ `SEND`. |
 | **Επεξεργασία attachments** | Τα συνημμένα **δεν** κατεβαίνουν, δεν αναλύονται και δεν ανεβαίνουν στο Desk. Το ticket παίρνει tag `has-attachment` ώστε ο agent να ξέρει ότι υπάρχουν και να τα ζητήσει — αλλιώς η πληροφορία θα χανόταν σιωπηλά. |
-| **Docker / K8s deployment** | Το `docker-compose.yml` σηκώνει **μόνο** Mongo και Redis για τοπική ανάπτυξη. Δεν υπάρχει `Dockerfile`, δεν υπάρχουν manifests. Το service τρέχει ως `node apps/api/dist/main` με το `apps/api/.env`. |
+| **Docker / K8s deployment** | Το `docker-compose.yml` σηκώνει **μόνο** Mongo και Redis για τοπική ανάπτυξη. Δεν υπάρχει `Dockerfile`, δεν υπάρχουν manifests. Το service τρέχει ως `pnpm start:prod` — δηλαδή `node dist/main` **με cwd το `apps/api/`**, ώστε να βρεθεί το `apps/api/.env`. Το UI, όταν χρειάζεται, με `PORT=3001 pnpm --filter @auto-tickets/web preview`. |
 | **CI** | Κανένα pipeline, κανένα workflow. Τα `pnpm test`, `pnpm test:e2e`, `pnpm lint`, `pnpm build` τρέχουν τοπικά και είναι η προϋπόθεση για κάθε merge. |
 | **Επιπλέον caching** | Καμία cache πέρα από τα access tokens (in-memory ανά service, με προληπτικό refresh στα 55'). Καμία cache απαντήσεων LLM, καμία cache επαφών Desk. Το prompt caching του OpenRouter είναι πίσω από flag (`OPENROUTER_ENABLE_PROMPT_CACHE`) και **default off**. |
 

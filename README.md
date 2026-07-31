@@ -417,17 +417,41 @@ pnpm dev
 > Ο dev server δένει **επίτηδες** σε `localhost`. Έκθεση στο δίκτυο απαιτεί
 > πρώτα απόφαση για authentication· μέχρι τότε, μόνο τοπικά.
 
-Για production build και τρέξιμο του backend μόνο:
+#### Production build και τρέξιμο (χωρίς watch)
 
 ```bash
-pnpm build
-pnpm start:prod                       # ή: node apps/api/dist/main
+pnpm build                                          # shared → api → web
+
+pnpm start:prod                                     # api  → :3000
+HOST=127.0.0.1 PORT=3001 \
+  pnpm --filter @auto-tickets/web preview           # web  → :3001
 ```
+
+Οι λεπτομέρειες που δεν συγχωρούν:
+
+- **Το `PORT=3001` στο web είναι υποχρεωτικό.** Το `devServer.port` του
+  `nuxt.config.ts` ισχύει μόνο σε `nuxt dev`· ο Nitro του build πέφτει στο
+  default **3000** και συγκρούεται με το api.
+- **Το cwd του api πρέπει να είναι το `apps/api/`.** Το `ConfigModule.forRoot()`
+  δεν ορίζει `envFilePath`, οπότε το `.env` αναζητείται στο cwd — ένα
+  `node apps/api/dist/main` από τη ρίζα σκάει στο boot με «Μη έγκυρες
+  μεταβλητές περιβάλλοντος». Το `pnpm start:prod` κάνει το σωστό μόνο του·
+  σκέτο node σημαίνει `cd apps/api && node dist/main`.
+
+Αντίστοιχα για το web: χρησιμοποίησε `nuxt preview` και όχι απευθείας
+`node apps/web/.output/server/index.mjs` — μόνο το πρώτο φορτώνει το
+`apps/web/.env`. Με το σκέτο node περνάς τα `NUXT_API_BASE_URL` και
+`NUXT_ADMIN_BEARER_TOKEN` μόνος σου στο περιβάλλον, αλλιώς ο proxy στέλνει
+αιτήματα χωρίς token και το UI βλέπει 401.
+
+Το `HOST=127.0.0.1` δεν είναι διακοσμητικό: η προειδοποίηση για το
+authentication ισχύει **αυτούσια** εδώ, και σε αντίθεση με τον dev server ο
+Nitro του build ακούει από μόνος του σε `0.0.0.0` — δηλαδή σε όλο το δίκτυο.
 
 Για **τοπικό** τρέξιμο χωρίς να χτυπηθεί το πραγματικό Zoho Mail:
 
 ```bash
-POLLER_ENABLED=false pnpm dev         # ή: POLLER_ENABLED=false node apps/api/dist/main
+POLLER_ENABLED=false pnpm dev         # ή: POLLER_ENABLED=false pnpm start:prod
 ```
 
 Χωρίς αυτό, και μόνο το boot ξεκινά κύκλο polling προς το πραγματικό API.
@@ -840,7 +864,8 @@ pnpm dev                            # api (:3000) + web (:3001), watch mode
 pnpm build                          # shared (tsc) → api (nest) → web (nuxt)
 pnpm typecheck                      # tsc --noEmit στο api, vue-tsc στο web
 pnpm start:dev                      # μόνο το api, watch mode
-pnpm start:prod                     # μόνο το api: node apps/api/dist/main
+pnpm start:prod                     # το api από το build (:3000) — μετά από pnpm build
+HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # το web (:3001)
 
 pnpm test                           # 1419 unit tests του api (jest, apps/api/src/**/*.spec.ts)
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
