@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D30), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D32), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -69,7 +69,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 pipeline, βλέπει τι αποφασίστηκε, και εξηγεί γιατί ένα email κατέληξε εκεί που
 κατέληξε — χωρίς πρόσβαση στο filesystem και χωρίς restart.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D30, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D32, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
@@ -305,6 +305,13 @@ CommonJS για χάρη του Nest.
   emails πανομοιότυπα πήραν αντιφατικές αποφάσεις με το default 1.0 του API. Το
   strict: true του structured output εγγυάται τη μορφή, όχι το περιεχόμενο· η
   αναπαραγωγιμότητα της ταξινόμησης περνά από το OPENROUTER_TEMPERATURE.
+- Το confidence είναι βεβαιότητα για την απάντηση, όχι πιθανότητα να είναι ticket
+  (D32) — το μοντέλο διάβαζε τη διφορούμενη γραμμή του prompt ανάποδα και έδινε
+  confidence 0.1 σε newsletter που είχε αναγνωρίσει με βεβαιότητα, ρίχνοντάς το
+  σε NEEDS_REVIEW πριν καν εξεταστεί το skippedRule. Το prompt λέει πλέον ρητά
+  ότι σιγουριά πως ΔΕΝ είναι αίτημα σημαίνει υψηλό confidence. Ο κώδικας
+  απόφασης δεν άλλαξε — το κατώφλι έκανε ακριβώς τη δουλειά του. PROMPT_VERSION
+  v4 σε v5: άλλαξε η σημασία πεδίου του συμβολαίου, όχι μόνο η διατύπωση.
 - Καμία δικτυακή κλήση στα unit tests — Zoho Mail/Desk, OpenRouter, Mongo, Redis
   πάντα mocked. Ονόματα tests περιγράφουν συμπεριφορά, όχι υλοποίηση.
 - Τα σχήματα του Zoho επαληθεύονται ζωντανά πριν γραφτεί fixture (D15, D24) — η

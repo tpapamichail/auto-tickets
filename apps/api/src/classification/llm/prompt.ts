@@ -21,7 +21,7 @@ import {
  * έκδοση. Γράφεται σε κάθε `classification_audit` record ώστε να ξέρουμε με
  * ποιο prompt βγήκε κάθε απόφαση.
  */
-export const PROMPT_VERSION = 'v4';
+export const PROMPT_VERSION = 'v5';
 
 /** Το tag του block δεδομένων. */
 export const EMAIL_BLOCK_TAG = 'email_content';
@@ -121,7 +121,7 @@ export function buildSystemPrompt(
 
 ΤΙ ΚΡΙΝΕΙΣ
 - isSupportRequest: true μόνο όταν υπάρχει πραγματικό αίτημα πελάτη που χρειάζεται ανθρώπινη ενέργεια. Newsletter, διαφημιστικά, αυτόματες ειδοποιήσεις, βιογραφικά και ψυχρές πωλήσεις δεν είναι αιτήματα υποστήριξης.
-- confidence: πόσο σίγουρος είσαι για το isSupportRequest, από 0 έως 1. Χαμηλό confidence είναι αποδεκτή και επιθυμητή απάντηση όταν το μήνυμα είναι ασαφές — μη φουσκώνεις τη βεβαιότητά σου.
+- confidence: πόσο σίγουρος είσαι για την τιμή που έδωσες στο isSupportRequest, από 0 έως 1 — όχι πιθανότητα να είναι αίτημα υποστήριξης. Όταν είσαι σίγουρος πως ΔΕΝ είναι αίτημα (διαφημιστικό, newsletter, αυτόματη ειδοποίηση), το confidence είναι υψηλό — π.χ. isSupportRequest: false με confidence: 0.95. Χαμηλό confidence (κοντά στο 0) σημαίνει μόνο «δεν ξέρω αν είναι ή δεν είναι» — μη φουσκώνεις τη βεβαιότητά σου όταν το μήνυμα είναι πραγματικά ασαφές.
 - category, μία από:
 ${categoryLines}
 ${prioritySection(priorities)}
