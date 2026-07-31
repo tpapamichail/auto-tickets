@@ -7,6 +7,16 @@ import { ClassificationAudit } from '../schemas/classification-audit.schema';
 export interface AuditRecord {
   zohoMessageId: string;
   redactedInput: string;
+  /**
+   * T72 — Το **user message** αυτούσιο, όπως στάλθηκε στο μοντέλο: αποστολέας,
+   * λογοκριμένο θέμα, λογοκριμένο σώμα, οριοθέτες με nonce. Κενό όταν δεν έγινε
+   * ποτέ κλήση.
+   *
+   * Το system μέρος **δεν** αποθηκεύεται: χτίζεται αποκλειστικά από ρυθμίσεις,
+   * καμία συμβολοσειρά του email δεν φτάνει ποτέ εκεί, και ταυτοποιείται ήδη
+   * από τα `promptVersion` + `settingsVersion` της ίδιας εγγραφής.
+   */
+  sentPrompt: string;
   /** Κενό όταν δεν υπήρξε ποτέ απάντηση (breaker ανοιχτό, timeout, σφάλμα). */
   rawResponse: string;
   /** `null` όταν η απάντηση δεν πέρασε το `ClassificationSchema` ή δεν ήρθε ποτέ. */

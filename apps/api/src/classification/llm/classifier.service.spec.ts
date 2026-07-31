@@ -20,7 +20,7 @@ import type {
 import { Classification } from './classification.schema';
 import { LlmClassifierService } from './classifier.service';
 import { CompletionResult, OpenRouterClient } from './openrouter.client';
-import { PROMPT_VERSION } from './prompt';
+import { PROMPT_VERSION, closeDelimiter, openDelimiter } from './prompt';
 
 const SUPPORT_THRESHOLD = 0.75;
 const NOT_SUPPORT_THRESHOLD = 0.85;
@@ -167,6 +167,21 @@ async function createHarness(config: ConfigOverrides = {}): Promise<Harness> {
     append,
     recordLlm,
   };
+}
+
+/**
+ * Το `user` που πήρε **πράγματι** το `client.complete`. Το audit οφείλει να
+ * κρατά αυτό ακριβώς — ένα δεύτερο `buildClassificationPrompt` θα παρήγαγε
+ * άλλον nonce και το ιστορικό θα έδειχνε κείμενο που δεν στάλθηκε ποτέ.
+ */
+function userMessageOf(complete: Harness['complete']): string {
+  return (complete.mock.calls[0][0] as { user: string }).user;
+}
+
+/** Ο nonce του μπλοκ δεδομένων, όπως εμφανίζεται μέσα στο ίδιο το κείμενο. */
+function nonceOf(text: string): string {
+  const match = /nonce="([0-9a-f]+)"/.exec(text);
+  return match === null ? '' : match[1];
 }
 
 beforeEach(() => {
@@ -883,6 +898,8 @@ describe('LlmClassifierService — circuit breaker', () => {
     expect(harness.append.mock.calls[0][0]).toEqual({
       zohoMessageId: 'msg-1',
       redactedInput: REDACTED_BODY,
+      // Τίποτα δεν χτίστηκε και τίποτα δεν έφυγε (T72).
+      sentPrompt: '',
       rawResponse: '',
       parsedResult: null,
       model: '',
@@ -969,6 +986,7 @@ describe('LlmClassifierService — audit', () => {
     expect(append.mock.calls[0][0]).toEqual({
       zohoMessageId: 'msg-1',
       redactedInput: REDACTED_BODY,
+      sentPrompt: userMessageOf(complete),
       rawResponse: classificationJson(),
       parsedResult: VALID_CLASSIFICATION,
       model: MODEL,
@@ -1031,6 +1049,91 @@ describe('LlmClassifierService — audit', () => {
     await service.classify(context());
 
     expect(JSON.stringify(append.mock.calls[0][0])).not.toContain('hunter2');
+  });
+});
+
+/**
+ * T72 — Το `redactedInput` κρατά μόνο το λογοκριμένο **σώμα**, ενώ στο μοντέλο
+ * φεύγει ολόκληρο το user message. Χωρίς το `sentPrompt`, ό,τι περνούσε μέσα
+ * από το θέμα ήταν αόρατο σε όποιον ήθελε να επαληθεύσει τη λογοκρισία.
+ */
+describe('LlmClassifierService — audit: το user message αυτούσιο (T72)', () => {
+  it('γράφει sentPrompt με τον αποστολέα, το λογοκριμένο θέμα, το λογοκριμένο σώμα και τους δύο οριοθέτες με τον ίδιο nonce', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    const { sentPrompt } = append.mock.calls[0][0];
+    const nonce = nonceOf(sentPrompt);
+
+    expect(nonce).not.toBe('');
+    expect(sentPrompt).toContain('pelatis@example.com');
+    expect(sentPrompt).toContain(REDACTED_SUBJECT);
+    expect(sentPrompt).toContain(REDACTED_BODY);
+    expect(sentPrompt).toContain(openDelimiter(nonce));
+    expect(sentPrompt).toContain(closeDelimiter(nonce));
+  });
+
+  it('γράφει ως sentPrompt ακριβώς το user που πήρε το client.complete, με τον ίδιο nonce', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    const { sentPrompt } = append.mock.calls[0][0];
+    expect(sentPrompt).toBe(userMessageOf(complete));
+    expect(nonceOf(sentPrompt)).toBe(nonceOf(userMessageOf(complete)));
+  });
+
+  it('δεν βάζει στο sentPrompt καμία αυτούσια τιμή, ούτε από το θέμα ούτε από το σώμα', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion(classificationJson()));
+
+    await service.classify(context());
+
+    const { sentPrompt } = append.mock.calls[0][0];
+    expect(sentPrompt).not.toContain(RAW_SUBJECT);
+    expect(sentPrompt).not.toContain(RAW_BODY);
+    expect(sentPrompt).not.toContain('hunter2');
+    expect(sentPrompt).not.toContain('4111111111111111');
+  });
+
+  it('γράφει sentPrompt και όταν η απάντηση δεν πέρασε το schema', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockResolvedValue(completion('{"isSupportRequest":"ναι"}'));
+
+    await service.classify(context());
+
+    expect(append.mock.calls[0][0].sentPrompt).toBe(userMessageOf(complete));
+  });
+
+  /**
+   * Το κείμενο **έφυγε** στον τρίτο πάροχο ακόμη κι αν δεν ήρθε ποτέ απάντηση —
+   * αυτό ακριβώς θέλει να ελέγξει ο χειριστής.
+   */
+  it('γράφει γεμάτο sentPrompt όταν η κλήση απέτυχε, γιατί το κείμενο είχε ήδη φύγει', async () => {
+    const { service, complete, append } = await createHarness();
+    complete.mockRejectedValue(new Error('boom'));
+
+    await service.classify(context());
+
+    const { sentPrompt } = append.mock.calls[0][0];
+    expect(sentPrompt).toBe(userMessageOf(complete));
+    expect(sentPrompt).toContain(REDACTED_SUBJECT);
+    expect(sentPrompt).toContain(REDACTED_BODY);
+  });
+
+  it('γράφει κενό sentPrompt με τον breaker ανοιχτό — τίποτα δεν χτίστηκε και τίποτα δεν έφυγε', async () => {
+    const harness = await createHarness({ llmCircuitBreakerFailures: 1 });
+    harness.complete.mockRejectedValue(new Error('boom'));
+    await harness.service.classify(context()); // ανοίγει τον breaker
+    harness.append.mockClear();
+
+    await harness.service.classify(context());
+
+    expect(harness.complete).toHaveBeenCalledTimes(1);
+    expect(harness.append.mock.calls[0][0].sentPrompt).toBe('');
   });
 });
 

@@ -375,6 +375,22 @@ describe('Read-only endpoints του admin (e2e)', () => {
   });
 
   describe('GET /admin/messages/:zohoMessageId', () => {
+    /**
+     * Το user message όπως φεύγει στο μοντέλο (T72). Η **πρώτη** εγγραφή μένει
+     * επίτηδες χωρίς το πεδίο: είναι εγγραφή πριν το T72, και οι εγγραφές αυτές
+     * δεν παίρνουν ποτέ migration.
+     */
+    const SENT_PROMPT = [
+      'Ταξινόμησε το παρακάτω εισερχόμενο email.',
+      '',
+      '<email_content nonce="deadbeefdeadbeef">',
+      'Αποστολέας: pelatis@example.com',
+      'Θέμα: Χρέωση [CARD_1]',
+      '',
+      'δεύτερη προσπάθεια',
+      '</email_content nonce="deadbeefdeadbeef">',
+    ].join('\n');
+
     it('επιστρέφει το πλήρες έγγραφο με το audit, νεότερο πρώτο', async () => {
       await seed();
       await audits.collection.insertMany([
@@ -394,6 +410,7 @@ describe('Read-only endpoints του admin (e2e)', () => {
         {
           zohoMessageId: 'msg-review',
           redactedInput: 'δεύτερη προσπάθεια',
+          sentPrompt: SENT_PROMPT,
           rawResponse: '{"category":"billing"}',
           parsedResult: { category: 'billing' },
           model: 'vendor/model-x',
@@ -421,6 +438,51 @@ describe('Read-only endpoints του admin (e2e)', () => {
         'v1',
       ]);
       expect(body.audits[0].createdAt).toBe('2026-07-21T10:00:09.000Z');
+    });
+
+    /**
+     * T72 — Το `sentPrompt` φτάνει στο wire **αυτούσιο**: εκεί μέσα είναι και
+     * το λογοκριμένο θέμα, που μέχρι τώρα ήταν αόρατο σε όποιον ήθελε να
+     * επαληθεύσει τη λογοκρισία. Η παλιότερη εγγραφή γράφτηκε πριν υπάρξει το
+     * πεδίο και απαντά με κενό, χωρίς migration και χωρίς `undefined`.
+     */
+    it('δίνει το sentPrompt αυτούσιο, και κενό για τις εγγραφές πριν το T72', async () => {
+      await seed();
+      await audits.collection.insertMany([
+        {
+          zohoMessageId: 'msg-review',
+          redactedInput: 'πρώτη προσπάθεια',
+          rawResponse: '{}',
+          parsedResult: null,
+          model: '',
+          inputTokens: 0,
+          outputTokens: 0,
+          latencyMs: 5,
+          promptVersion: 'v1',
+          settingsVersion: 2,
+          createdAt: new Date('2026-07-21T10:00:01.000Z'),
+        },
+        {
+          zohoMessageId: 'msg-review',
+          redactedInput: 'δεύτερη προσπάθεια',
+          sentPrompt: SENT_PROMPT,
+          rawResponse: '{"category":"billing"}',
+          parsedResult: { category: 'billing' },
+          model: 'vendor/model-x',
+          inputTokens: 120,
+          outputTokens: 30,
+          latencyMs: 900,
+          promptVersion: 'v2',
+          settingsVersion: 3,
+          createdAt: new Date('2026-07-21T10:00:09.000Z'),
+        },
+      ]);
+
+      const body = (await get('/admin/messages/msg-review').expect(200))
+        .body as ProcessedMessageDetail;
+
+      expect(body.audits[0].sentPrompt).toBe(SENT_PROMPT);
+      expect(body.audits[1].sentPrompt).toBe('');
     });
 
     it('δίνει κενή λίστα audits όταν δεν υπάρχει καμία εγγραφή', async () => {

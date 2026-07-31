@@ -7,6 +7,7 @@ import { Test } from '@nestjs/testing';
 import { AppConfigService } from '../config/app-config.service';
 import { ClassificationAuditRepository } from '../persistence/repositories/classification-audit.repository';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
+import type { ClassificationAudit } from '../persistence/schemas/classification-audit.schema';
 import type { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
 import { BearerGuard } from './bearer.guard';
 import {
@@ -35,6 +36,41 @@ function buildMessage(
     shadowMode: false,
     createdAt: new Date('2026-07-20T10:00:01.000Z'),
     updatedAt: new Date('2026-07-20T10:00:02.000Z'),
+    ...overrides,
+  };
+}
+
+/**
+ * Το user message όπως φεύγει στο μοντέλο (T72): αποστολέας, λογοκριμένο θέμα,
+ * λογοκριμένο σώμα, οριοθέτες με nonce.
+ */
+const SENT_PROMPT = [
+  'Ταξινόμησε το παρακάτω εισερχόμενο email.',
+  '',
+  '<email_content nonce="a1b2c3d4">',
+  'Αποστολέας: pelatis@example.com',
+  'Θέμα: Πρόβλημα με το [SECRET_1]',
+  '',
+  'κείμενο χωρίς ευαίσθητα',
+  '</email_content nonce="a1b2c3d4">',
+].join('\n');
+
+function buildAudit(
+  overrides: Partial<ClassificationAudit> = {},
+): ClassificationAudit {
+  return {
+    zohoMessageId: 'msg-1',
+    redactedInput: 'κείμενο χωρίς ευαίσθητα',
+    sentPrompt: SENT_PROMPT,
+    rawResponse: '{}',
+    parsedResult: { category: 'hosting' },
+    model: 'vendor/model-x',
+    inputTokens: 10,
+    outputTokens: 5,
+    latencyMs: 120,
+    promptVersion: 'v2',
+    settingsVersion: 3,
+    createdAt: new Date('2026-07-20T10:00:03.000Z'),
     ...overrides,
   };
 }
@@ -366,21 +402,7 @@ describe('MessagesController (T42)', () => {
 
     it('επιστρέφει τις εγγραφές audit του μηνύματος με ISO createdAt', async () => {
       findByMessageId.mockResolvedValue(buildMessage());
-      findByZohoMessageId.mockResolvedValue([
-        {
-          zohoMessageId: 'msg-1',
-          redactedInput: 'κείμενο χωρίς ευαίσθητα',
-          rawResponse: '{}',
-          parsedResult: { category: 'hosting' },
-          model: 'vendor/model-x',
-          inputTokens: 10,
-          outputTokens: 5,
-          latencyMs: 120,
-          promptVersion: 'v2',
-          settingsVersion: 3,
-          createdAt: new Date('2026-07-20T10:00:03.000Z'),
-        },
-      ]);
+      findByZohoMessageId.mockResolvedValue([buildAudit()]);
 
       const detail = await controller.detail('msg-1');
 
@@ -388,6 +410,31 @@ describe('MessagesController (T42)', () => {
       expect(detail.audits).toHaveLength(1);
       expect(detail.audits[0].promptVersion).toBe('v2');
       expect(detail.audits[0].createdAt).toBe('2026-07-20T10:00:03.000Z');
+    });
+
+    it('μεταφέρει το sentPrompt αυτούσιο, χωρίς περικοπή ή καθάρισμα (T72)', async () => {
+      findByMessageId.mockResolvedValue(buildMessage());
+      findByZohoMessageId.mockResolvedValue([buildAudit()]);
+
+      const detail = await controller.detail('msg-1');
+
+      expect(detail.audits[0].sentPrompt).toBe(SENT_PROMPT);
+    });
+
+    /**
+     * Οι εγγραφές πριν το T72 δεν έχουν καθόλου το πεδίο — καμία migration. Δεν
+     * επιτρέπεται ούτε να ρίξουν το endpoint ούτε να βγάλουν `undefined` στο
+     * wire.
+     */
+    it('δίνει κενό sentPrompt για εγγραφή που γράφτηκε πριν υπάρξει το πεδίο', async () => {
+      findByMessageId.mockResolvedValue(buildMessage());
+      const legacy = buildAudit();
+      delete (legacy as { sentPrompt?: string }).sentPrompt;
+      findByZohoMessageId.mockResolvedValue([legacy]);
+
+      const detail = await controller.detail('msg-1');
+
+      expect(detail.audits[0].sentPrompt).toBe('');
     });
 
     it('επιστρέφει κενή λίστα audits όταν δεν υπάρχει καμία εγγραφή', async () => {

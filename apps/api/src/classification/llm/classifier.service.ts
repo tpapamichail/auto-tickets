@@ -26,6 +26,16 @@ import { PROMPT_VERSION, buildClassificationPrompt } from './prompt';
 
 /** Ό,τι ξέρουμε για την κλήση όταν έρθει η ώρα να γραφτεί το audit. */
 interface CallOutcome {
+  /**
+   * T72 — Το **user message** αυτούσιο, όπως στάλθηκε στο μοντέλο: αποστολέας,
+   * λογοκριμένο θέμα, λογοκριμένο σώμα, οριοθέτες με nonce. Κενό όταν δεν έγινε
+   * ποτέ κλήση (`NO_CALL`).
+   *
+   * Το system μέρος δεν κρατιέται: χτίζεται αποκλειστικά από ρυθμίσεις — καμία
+   * συμβολοσειρά του email δεν φτάνει ποτέ εκεί (δες `buildSystemPrompt`) — και
+   * ταυτοποιείται ήδη από τα `promptVersion` + `settingsVersion`.
+   */
+  sentPrompt: string;
   rawResponse: string;
   parsedResult: ClassificationResult | null;
   model: string;
@@ -48,6 +58,7 @@ export type LlmClassifierSettings = Pick<
 >;
 
 const NO_CALL: CallOutcome = {
+  sentPrompt: '',
   rawResponse: '',
   parsedResult: null,
   model: '',
@@ -216,7 +227,13 @@ export class LlmClassifierService {
       await this.writeAudit(
         zohoMessageId,
         redactedText,
-        { ...NO_CALL, latencyMs: Date.now() - startedAt },
+        // Το κείμενο **έφυγε** στον τρίτο πάροχο ακόμη κι αν δεν ήρθε ποτέ
+        // απάντηση — αυτό ακριβώς θέλει να ελέγξει ο χειριστής (T72).
+        {
+          ...NO_CALL,
+          sentPrompt: prompt.user,
+          latencyMs: Date.now() - startedAt,
+        },
         settingsVersion,
       );
 
@@ -230,6 +247,11 @@ export class LlmClassifierService {
     }
 
     const outcome: CallOutcome = {
+      // **Το ίδιο αντικείμενο** που δόθηκε στο `client.complete`, ποτέ δεύτερο
+      // χτίσιμο του prompt: μια δεύτερη κλήση στο `buildClassificationPrompt`
+      // θα παρήγαγε άλλον nonce και το audit θα έδειχνε κείμενο που δεν
+      // στάλθηκε ποτέ.
+      sentPrompt: prompt.user,
       rawResponse: asString(completion?.raw),
       parsedResult: null,
       model: asString(completion?.model),
@@ -307,6 +329,7 @@ export class LlmClassifierService {
     const record: AuditRecord = {
       zohoMessageId,
       redactedInput,
+      sentPrompt: outcome.sentPrompt,
       rawResponse: outcome.rawResponse,
       parsedResult: outcome.parsedResult,
       model: outcome.model,
