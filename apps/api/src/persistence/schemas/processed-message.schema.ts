@@ -2,7 +2,11 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, SchemaTypes } from 'mongoose';
 import {
   DECISION_PATHS,
+  OPERATOR_ACTION_OUTCOMES,
+  OPERATOR_ACTION_TYPES,
   PROCESSED_MESSAGE_STATUSES,
+  type OperatorActionOutcome,
+  type OperatorActionType,
   type PersistedDecisionPath,
   type ProcessedMessageStatus,
 } from '@auto-tickets/shared';
@@ -26,6 +30,42 @@ export type DecisionPath = PersistedDecisionPath;
 export type ClassificationResult = Classification;
 
 export type ProcessedMessageDocument = ProcessedMessage & Document;
+
+/**
+ * Μια γραμμή του ίχνους ενεργειών χειριστή (D33), **όπως αποθηκεύεται**.
+ *
+ * Ίδια πεδία με το `OperatorAction` του wire contract, με μία διαφορά: το `at`
+ * είναι `Date` εδώ και ISO string εκεί — κανόνας του `@auto-tickets/shared`,
+ * τίποτα που να μην επιβιώνει από `JSON.stringify` δεν ταξιδεύει.
+ *
+ * `_id: false`: οι γραμμές δεν έχουν ταυτότητα — είναι append-only ιστορικό
+ * που διαβάζεται με τη σειρά του, ποτέ με αναζήτηση.
+ */
+@Schema({ _id: false })
+export class OperatorActionEntry {
+  @Prop({ type: String, required: true, enum: [...OPERATOR_ACTION_TYPES] })
+  action!: OperatorActionType;
+
+  @Prop({ type: Date, required: true })
+  at!: Date;
+
+  /**
+   * Ό,τι ζήτησε ρητά ο χειριστής. `Mixed` για τον ίδιο λόγο με το `decision`:
+   * τα πεδία διαφέρουν ανά ενέργεια και αλλάζουν χωρίς migration.
+   */
+  @Prop({ type: SchemaTypes.Mixed, required: false })
+  params?: Record<string, unknown>;
+
+  @Prop({ type: String, required: true, enum: [...OPERATOR_ACTION_OUTCOMES] })
+  outcome!: OperatorActionOutcome;
+
+  /** Κωδικοί, ποτέ ελεύθερο κείμενο σφάλματος — ποτέ περιεχόμενο email. */
+  @Prop({ type: String, required: false })
+  error?: string;
+}
+
+export const OperatorActionEntrySchema =
+  SchemaFactory.createForClass(OperatorActionEntry);
 
 @Schema({ collection: 'processed_messages', timestamps: true })
 export class ProcessedMessage {
@@ -109,6 +149,21 @@ export class ProcessedMessage {
    */
   @Prop({ type: Boolean, required: false })
   deskWritesEnabled?: boolean;
+
+  /**
+   * Το **ίχνος των ενεργειών χειριστή** (D33) — append-only, μία γραμμή ανά
+   * ενέργεια, με τη σειρά που έγιναν.
+   *
+   * Γράφεται **μέσα στην ίδια ατομική πράξη** με τη μετάβαση status (δες
+   * `applyOperatorAction`): η μετάβαση είναι το κλείδωμα, και ένα ίχνος που
+   * γραφόταν χωριστά θα μπορούσε να καταγράψει ενέργεια που δεν έγινε ποτέ.
+   *
+   * **Χωρίς default**, όπως το `skippedRuleKey` και το `deskWritesEnabled`: τα
+   * υπάρχοντα documents δεν αποκτούν πεδίο και δεν χρειάζονται migration· η
+   * απουσία διαβάζεται ως «καμία ενέργεια χειριστή», που είναι και η αλήθεια.
+   */
+  @Prop({ type: [OperatorActionEntrySchema], required: false })
+  operatorActions?: OperatorActionEntry[];
 
   createdAt?: Date;
   updatedAt?: Date;

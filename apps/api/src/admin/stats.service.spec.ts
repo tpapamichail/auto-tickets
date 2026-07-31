@@ -89,6 +89,8 @@ describe('StatsService (T42)', () => {
       LLM: 0,
       THREAD_MATCH: 0,
       FALLBACK: 0,
+      // D33 — το μονοπάτι του χειριστή συμπληρώνεται κι αυτό με μηδενικό.
+      OPERATOR: 0,
     });
   });
 
@@ -98,7 +100,7 @@ describe('StatsService (T42)', () => {
     expect(stats.total).toBe(0);
     expect(stats.shadow).toBe(0);
     expect(Object.values(stats.byStatus)).toEqual([0, 0, 0, 0, 0, 0, 0]);
-    expect(Object.values(stats.byDecisionPath)).toEqual([0, 0, 0, 0]);
+    expect(Object.values(stats.byDecisionPath)).toEqual([0, 0, 0, 0, 0]);
   });
 
   /**

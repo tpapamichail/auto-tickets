@@ -1,10 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import type {
+  OperatorAction,
+  OperatorActionOutcome,
+  OperatorActionType,
+} from '@auto-tickets/shared';
 
 import {
   ClassificationResult,
   DecisionPath,
+  OperatorActionEntry,
   ProcessedMessage,
   ProcessedMessageDocument,
   ProcessedMessageStatus,
@@ -63,6 +69,52 @@ export interface StatusPatch {
    * μόνο το act stage ξέρει τι ίσχυε τη στιγμή της εκτέλεσης.
    */
   deskWritesEnabled?: boolean;
+}
+
+/**
+ * Μια ενέργεια χειριστή ως **μία ατομική πράξη** (D33): μετάβαση status υπό
+ * συνθήκη, συν το ίχνος της, συν ό,τι άλλο γράφει η ενέργεια.
+ */
+export interface OperatorActionInput {
+  zohoMessageId: string;
+  /**
+   * Το status που **πρέπει** να έχει το μήνυμα για να εκτελεστεί η ενέργεια —
+   * σήμερα πάντα `NEEDS_REVIEW` (D33 v1). Μπαίνει στο φίλτρο του
+   * `findOneAndUpdate`, όχι σε προηγούμενη ανάγνωση: εκεί ακριβώς είναι το
+   * κλείδωμα.
+   */
+  from: ProcessedMessageStatus;
+  to: ProcessedMessageStatus;
+  action: OperatorActionType;
+  /** Ό,τι ζήτησε ρητά ο χειριστής — γράφεται αυτούσιο στο ίχνος. */
+  params?: Record<string, unknown>;
+  /**
+   * Ό,τι άλλο αλλάζει η **ίδια** ενέργεια: `decisionPath: 'OPERATOR'`, το
+   * ticket του approve, το κλειδί που καθαρίζεται. Ξεχωριστό από το status
+   * ώστε να μην μπορεί μια ενέργεια να γράψει status παρακάμπτοντας το `to`.
+   */
+  patch?: Omit<StatusPatch, 'status'>;
+}
+
+/**
+ * Το ίχνος ενός μηνύματος **στη μορφή του wire** (D33): ISO ημερομηνίες, τίποτα
+ * που να μην επιβιώνει από `JSON.stringify`.
+ *
+ * Ζει εδώ και όχι σε controller επειδή το ίδιο ίχνος το επιστρέφουν και οι
+ * τρεις ενέργειες — μία μετάφραση, μία πηγή αλήθειας.
+ */
+export function toOperatorActions(
+  entries: readonly OperatorActionEntry[] | undefined,
+): OperatorAction[] {
+  return (entries ?? []).map((entry) => ({
+    action: entry.action,
+    at: entry.at instanceof Date ? entry.at.toISOString() : String(entry.at),
+    ...(entry.params !== undefined && entry.params !== null
+      ? { params: entry.params }
+      : {}),
+    outcome: entry.outcome,
+    ...(typeof entry.error === 'string' ? { error: entry.error } : {}),
+  }));
 }
 
 /**
@@ -234,6 +286,87 @@ export class ProcessedMessageRepository {
         `η τρέχουσα κατάσταση είναι ${current?.status ?? 'ΑΓΝΩΣΤΗ (δεν υπάρχει εγγραφή)'}. ` +
         'Το μήνυμα μένει ως έχει.',
     );
+  }
+
+  /**
+   * **Η μετάβαση status είναι το κλείδωμα** των ενεργειών χειριστή (D33).
+   *
+   * Ένα `findOneAndUpdate` με το τρέχον status στη **συνθήκη**, που στην ίδια
+   * πράξη κάνει push τη γραμμή του ίχνους. Καμία ανάγνωση πριν το γράψιμο: ένα
+   * read-then-write θα άφηνε παράθυρο ανάμεσα στα δύο, ακριβώς εκεί που δύο
+   * κλικ (ή δύο καρτέλες, ή ένα retry) θα εκτελούσαν την ενέργεια δεύτερη
+   * φορά. Δεν χρειάζεται κατανεμημένο lock — η Mongo δίνει την ατομικότητα και
+   * το status είναι ήδη η πηγή αλήθειας.
+   *
+   * `null` σημαίνει «δεν έγινε τίποτα»: το μήνυμα δεν υπάρχει ή δεν είναι πια
+   * στο status που απαιτεί η ενέργεια. Ο καλών το μεταφράζει σε `409`.
+   *
+   * Η γραμμή του ίχνους γράφεται με `outcome: 'PENDING'`: τη στιγμή της
+   * μετάβασης δεν έχει εκτελεστεί ακόμη ούτε η έκβαση στο Mail ούτε το
+   * enqueue, και ένα ίχνος που ισχυριζόταν επιτυχία πριν την ώρα του θα ήταν
+   * χειρότερο από απουσία ίχνους. Το κλείνει το
+   * {@link completeOperatorAction}.
+   */
+  async applyOperatorAction(
+    input: OperatorActionInput,
+  ): Promise<ProcessedMessage | null> {
+    const entry: OperatorActionEntry = {
+      action: input.action,
+      at: new Date(),
+      ...(input.params !== undefined ? { params: input.params } : {}),
+      outcome: 'PENDING',
+    };
+
+    const updated = await this.model
+      .findOneAndUpdate(
+        { zohoMessageId: input.zohoMessageId, status: input.from },
+        {
+          $set: { ...(input.patch ?? {}), status: input.to },
+          $push: { operatorActions: entry },
+        },
+        { returnDocument: 'after' },
+      )
+      .exec();
+
+    if (updated === null) {
+      await this.warnBlockedTransition(input.zohoMessageId, input.to);
+    }
+
+    return updated;
+  }
+
+  /**
+   * Κλείνει τη γραμμή του ίχνους που άνοιξε το {@link applyOperatorAction}:
+   * τι απέγινε η ενέργεια, και ο κωδικός του σφάλματος αν κάτι δεν πήγε ως το
+   * τέλος.
+   *
+   * **Δεν αγγίζει το status** — και αυτό είναι το συμβόλαιο του finalize
+   * αυτούσιο: η αποτυχία της έκβασης δεν αναιρεί μια απόφαση που έχει ήδη
+   * γραφτεί. Η αποτυχία γίνεται ορατή στο ίχνος, όχι με επαναφορά.
+   *
+   * Ο δείκτης είναι η θέση της γραμμής στο `operatorActions[]` — το ίχνος
+   * είναι append-only, οπότε ο δείκτης που επέστρεψε η μετάβαση παραμένει
+   * έγκυρος.
+   */
+  async completeOperatorAction(
+    zohoMessageId: string,
+    index: number,
+    outcome: OperatorActionOutcome,
+    error?: string,
+  ): Promise<void> {
+    await this.model
+      .updateOne(
+        { zohoMessageId },
+        {
+          $set: {
+            [`operatorActions.${index}.outcome`]: outcome,
+            ...(error !== undefined
+              ? { [`operatorActions.${index}.error`]: error }
+              : {}),
+          },
+        },
+      )
+      .exec();
   }
 
   /**

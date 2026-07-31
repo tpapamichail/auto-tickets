@@ -92,6 +92,7 @@ const DECISION_PATH_LABEL: Record<
   LLM: 'Έκρινε το μοντέλο',
   THREAD_MATCH: 'Ταίριαξε με υπάρχον νήμα συζήτησης',
   FALLBACK: 'Μονοπάτι fallback — το μοντέλο δεν έδωσε αξιοποιήσιμη απάντηση',
+  OPERATOR: 'Αποφάσισε ο χειριστής από το Triage Explorer',
 };
 
 export function decisionPathLabel(path: PersistedDecisionPath): string {

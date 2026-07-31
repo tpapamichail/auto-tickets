@@ -37,6 +37,8 @@ const DECISION_PATH_LABELS: Record<DecisionPath, string> = {
   LLM: 'Μοντέλο',
   THREAD_MATCH: 'Ταίριασμα thread',
   FALLBACK: 'Fallback',
+  // D33 — αποφάσεις που πήρε άνθρωπος από τις ενέργειες του Triage Explorer.
+  OPERATOR: 'Χειριστής',
 };
 
 /**

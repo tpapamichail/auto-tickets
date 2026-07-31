@@ -13,7 +13,13 @@ const STATS_FIXTURE = {
     NEEDS_REVIEW: 2,
     FAILED: 0,
   },
-  byDecisionPath: { RULE: 6, LLM: 4, THREAD_MATCH: 1, FALLBACK: 1 },
+  byDecisionPath: {
+    RULE: 6,
+    LLM: 4,
+    THREAD_MATCH: 1,
+    FALLBACK: 1,
+    OPERATOR: 0,
+  },
   shadow: 12,
 };
 

@@ -1,6 +1,6 @@
 # T81 — Θεμέλιο ενεργειών χειριστή + dismiss
 
-    Status: todo
+    Status: done
     Phase: 16
     depends_on: —
     blocks: T82, T83, T84, T85

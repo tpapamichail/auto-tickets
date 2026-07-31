@@ -10,6 +10,7 @@ import type {
   ClassificationCategory,
   ClassificationResult,
   DecisionPath,
+  OperatorAction,
   PersistedDecisionPath,
   ProcessedMessageStatus,
 } from './message';
@@ -397,6 +398,58 @@ export interface StatsView {
   readonly byDecisionPath: Readonly<Record<DecisionPath, number>>;
   /** Πόσα από τα `total` έτρεξαν με `shadowMode: true`. */
   readonly shadow: number;
+}
+
+// ── POST /admin/messages/:zohoMessageId/actions/* (D33) ────────
+
+/**
+ * Ό,τι επιστρέφει μια **επιτυχημένη** ενέργεια χειριστή — ίδιο σχήμα και για
+ * τις τρεις, ώστε το UI να έχει μία ανάγνωση.
+ *
+ * Επιστρέφεται το **νέο** status μαζί με ολόκληρο το ίχνος: μετά από ενέργεια
+ * το UI χρειάζεται και τα δύο, και μια δεύτερη κλήση στη λεπτομέρεια θα
+ * μπορούσε να διαβάσει ενδιάμεση κατάσταση (π.χ. ένα rerun που πρόλαβε να
+ * τελειώσει).
+ */
+export interface OperatorActionResponse {
+  readonly zohoMessageId: string;
+  readonly status: ProcessedMessageStatus;
+  readonly decisionPath: PersistedDecisionPath;
+  /** Η γραμμή που μόλις γράφτηκε — η τελευταία του `operatorActions`. */
+  readonly action: OperatorAction;
+  /** Ολόκληρο το ίχνος, νεότερη γραμμή τελευταία (append-only). */
+  readonly operatorActions: readonly OperatorAction[];
+}
+
+/**
+ * Γιατί δεν επιτρέπεται η ενέργεια στο τρέχον **σκαλί λειτουργίας** (D29):
+ * κωδικός, όχι κείμενο, γιατί πάνω του αποφασίζει το UI τι να προτείνει.
+ *
+ * Ο guard ζει στο API και όχι στο UI (D33): το UI δείχνει τα κουμπιά ανενεργά
+ * **με εξήγηση**, αλλά το σύνορο είναι εδώ.
+ */
+export type OperatorActionBlockedReason = 'SHADOW_MODE' | 'DESK_WRITES_DISABLED';
+
+/** `422` — το σκαλί λειτουργίας δεν επιτρέπει την ενέργεια. */
+export interface OperatorActionBlockedBody {
+  readonly statusCode: 422;
+  readonly message: string;
+  readonly reason: OperatorActionBlockedReason;
+}
+
+/**
+ * `409` — το status δεν είναι (πια) `NEEDS_REVIEW`.
+ *
+ * Δεύτερο κλικ, δεύτερη καρτέλα, retry: η μετάβαση είναι το κλείδωμα (D33) και
+ * η δεύτερη προσπάθεια δεν εκτελεί τίποτα. Το `currentStatus` λέει στο UI τι
+ * βρήκε, ώστε το μήνυμα να είναι «η κατάσταση άλλαξε στο μεταξύ» και όχι
+ * σφάλμα σαν να φταίει ο χρήστης.
+ */
+export interface OperatorActionConflictBody {
+  readonly statusCode: 409;
+  readonly message: string;
+  readonly currentStatus: ProcessedMessageStatus;
+  readonly requiredStatus: ProcessedMessageStatus;
 }
 
 // ── Σφάλματα query των read endpoints ──────────────────────────
