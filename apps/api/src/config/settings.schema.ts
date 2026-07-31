@@ -88,6 +88,11 @@ export interface SettingDefinition {
   control: SettingControl;
   label: string;
   help?: string;
+  /**
+   * Ετικέτα υποενότητας μέσα στην ομάδα — προαιρετική: ομάδα χωρίς `section`
+   * πουθενά ζωγραφίζεται όπως πριν. Ταξιδεύει αυτούσια στο UI.
+   */
+  section?: string;
   /** `true` μόνο όταν η απουσία της κάνει το σύστημα άχρηστο (D18). */
   required: boolean;
   /** `true` όταν η αλλαγή δεν πιάνει χωρίς restart — το UI το δηλώνει. */
@@ -130,6 +135,16 @@ export const DISPOSITION_OPTIONS = [
 
 const DISPOSITION_MESSAGE =
   'πρέπει να είναι μία από τις τιμές: move, label, both';
+
+/**
+ * Οι ετικέτες των τριών υποενοτήτων της ομάδας `zohoMail` — μία ανά έκβαση του
+ * D24. Σταθερές και όχι inline strings, ώστε τα τρία ή τέσσερα πεδία κάθε
+ * τριάδας να μη μπορούν να αποκλίνουν με ένα τυπογραφικό: το UI ομαδοποιεί με
+ * **ισότητα τιμής**, οπότε ένας διαφορετικός τόνος θα έσπαγε την τριάδα στα δύο.
+ */
+const REVIEW_SECTION = 'Όσα χρειάζονται έλεγχο';
+const TICKETED_SECTION = 'Όσα έγιναν ticket';
+const SKIPPED_SECTION = 'Όσα παραλείφθηκαν';
 
 /**
  * Default `'move'`: κάθε υπάρχον περιβάλλον συμπεριφέρεται ακριβώς όπως πριν
@@ -444,11 +459,18 @@ export const SETTINGS_DEFINITION = {
    * επειδή χαλάρωσε κάποια εγγύηση, αλλά επειδή το «υποχρεωτικό αν» δεν
    * εκφράζεται σε type-level σημαία: ο έλεγχος έγινε σημασιολογικός και ζει
    * στο readiness gate και στο PUT (`missingDispositionTargets`).
+   *
+   * Οι τρεις τριάδες είναι **οπτικά όμοιες** (disposition / φάκελος / ετικέτα)
+   * και μόνο το `section` λέει σε ποια έκβαση ανήκει η καθεμία — γι' αυτό τα
+   * δέκα πεδία των εκβάσεων το δηλώνουν, ενώ ο λογαριασμός, ο φάκελος
+   * εισερχομένων και ο έλεγχος φακέλων στο boot μένουν έξω: είναι η πηγή και
+   * μια γενική ρύθμιση, όχι έκβαση.
    */
   zohoMailReviewDisposition: {
     schema: disposition(),
     env: 'ZOHO_MAIL_REVIEW_DISPOSITION',
     group: 'zohoMail',
+    section: REVIEW_SECTION,
     control: { type: 'choice', options: DISPOSITION_OPTIONS },
     label: 'Τι γίνεται με όσα χρειάζονται έλεγχο',
     help: 'Μετακίνηση σε φάκελο, ετικέτα στη θέση του, ή και τα δύο.',
@@ -459,6 +481,7 @@ export const SETTINGS_DEFINITION = {
     schema: optionalString(),
     env: 'ZOHO_MAIL_REVIEW_FOLDER_ID',
     group: 'zohoMail',
+    section: REVIEW_SECTION,
     control: { type: 'folder-select' },
     label: 'Φάκελος ανθρώπινου ελέγχου',
     help:
@@ -471,6 +494,7 @@ export const SETTINGS_DEFINITION = {
     schema: optionalString(),
     env: 'ZOHO_MAIL_REVIEW_LABEL_ID',
     group: 'zohoMail',
+    section: REVIEW_SECTION,
     control: { type: 'label-select' },
     label: 'Ετικέτα ανθρώπινου ελέγχου',
     help: 'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι label ή both.',
@@ -481,6 +505,7 @@ export const SETTINGS_DEFINITION = {
     schema: disposition(),
     env: 'ZOHO_MAIL_TICKETED_DISPOSITION',
     group: 'zohoMail',
+    section: TICKETED_SECTION,
     control: { type: 'choice', options: DISPOSITION_OPTIONS },
     label: 'Τι γίνεται με όσα έγιναν ticket',
     help: 'Μετακίνηση σε φάκελο, ετικέτα στη θέση του, ή και τα δύο.',
@@ -491,6 +516,7 @@ export const SETTINGS_DEFINITION = {
     schema: optionalString(),
     env: 'ZOHO_MAIL_TICKETED_FOLDER_ID',
     group: 'zohoMail',
+    section: TICKETED_SECTION,
     control: { type: 'folder-select' },
     label: 'Φάκελος όσων έγιναν ticket',
     help:
@@ -503,6 +529,7 @@ export const SETTINGS_DEFINITION = {
     schema: optionalString(),
     env: 'ZOHO_MAIL_TICKETED_LABEL_ID',
     group: 'zohoMail',
+    section: TICKETED_SECTION,
     control: { type: 'label-select' },
     label: 'Ετικέτα όσων έγιναν ticket',
     help: 'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι label ή both.',
@@ -513,6 +540,7 @@ export const SETTINGS_DEFINITION = {
     schema: disposition(),
     env: 'ZOHO_MAIL_SKIPPED_DISPOSITION',
     group: 'zohoMail',
+    section: SKIPPED_SECTION,
     control: { type: 'choice', options: DISPOSITION_OPTIONS },
     label: 'Τι γίνεται με όσα παραλείφθηκαν',
     help: 'Μετακίνηση σε φάκελο, ετικέτα στη θέση του, ή και τα δύο.',
@@ -523,6 +551,7 @@ export const SETTINGS_DEFINITION = {
     schema: optionalString(),
     env: 'ZOHO_MAIL_SKIPPED_FOLDER_ID',
     group: 'zohoMail',
+    section: SKIPPED_SECTION,
     control: { type: 'folder-select' },
     label: 'Φάκελος όσων παραλείφθηκαν',
     help:
@@ -535,6 +564,7 @@ export const SETTINGS_DEFINITION = {
     schema: optionalString(),
     env: 'ZOHO_MAIL_SKIPPED_LABEL_ID',
     group: 'zohoMail',
+    section: SKIPPED_SECTION,
     control: { type: 'label-select' },
     label: 'Ετικέτα όσων παραλείφθηκαν',
     help: 'Χρησιμοποιείται όταν το αντίστοιχο disposition είναι label ή both.',
@@ -550,6 +580,7 @@ export const SETTINGS_DEFINITION = {
     schema: skippedRuleList(),
     env: 'ZOHO_MAIL_SKIPPED_RULES',
     group: 'zohoMail',
+    section: SKIPPED_SECTION,
     control: { type: 'skipped-rule-list' },
     label: 'Κανόνες τακτοποίησης όσων παραλείφθηκαν',
     help:
@@ -958,6 +989,7 @@ function formFieldOf(key: SettingKey): SettingsFormField {
     restartRequired: definition.restartRequired,
   };
   if ('help' in definition) field.help = definition.help;
+  if ('section' in definition) field.section = definition.section;
   const defaultValue = defaultOf(key);
   if (defaultValue !== undefined) field.default = defaultValue;
   return field;

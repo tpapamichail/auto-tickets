@@ -950,6 +950,84 @@ describe('SETTINGS_FORM_SCHEMA', () => {
   });
 });
 
+/**
+ * Οι τρεις εκβάσεις του D24 δίνουν τρεις όμοιες τριάδες πεδίων μέσα στην ίδια
+ * ομάδα. Η υποενότητα είναι η **μόνη** ένδειξη ποια τριάδα βλέπει ο χειριστής:
+ * χωρίς αυτήν, «Φάκελος» και «Ετικέτα» επαναλαμβάνονται τρεις φορές χωρίς
+ * διάκριση. Το UI δεν ξέρει κανένα κλειδί με το όνομά του — η ομαδοποίηση
+ * έρχεται από εδώ.
+ */
+describe('υποενότητες της ομάδας zohoMail (D24)', () => {
+  const sectionOf = (key: string): string | undefined =>
+    SETTINGS_FORM_SCHEMA.fields.find((field) => field.key === key)?.section;
+
+  it.each([
+    'zohoMailReviewDisposition',
+    'zohoMailReviewFolderId',
+    'zohoMailReviewLabelId',
+  ])('βάζει το %s στην υποενότητα «Όσα χρειάζονται έλεγχο»', (key) => {
+    expect(sectionOf(key)).toBe('Όσα χρειάζονται έλεγχο');
+  });
+
+  it.each([
+    'zohoMailTicketedDisposition',
+    'zohoMailTicketedFolderId',
+    'zohoMailTicketedLabelId',
+  ])('βάζει το %s στην υποενότητα «Όσα έγιναν ticket»', (key) => {
+    expect(sectionOf(key)).toBe('Όσα έγιναν ticket');
+  });
+
+  it.each([
+    'zohoMailSkippedDisposition',
+    'zohoMailSkippedFolderId',
+    'zohoMailSkippedLabelId',
+    'zohoMailSkippedRules',
+  ])('βάζει το %s στην υποενότητα «Όσα παραλείφθηκαν»', (key) => {
+    expect(sectionOf(key)).toBe('Όσα παραλείφθηκαν');
+  });
+
+  it.each([
+    'zohoMailAccountId',
+    'zohoMailInboxFolderId',
+    'zohoVerifyFoldersOnBoot',
+  ])(
+    'αφήνει το %s χωρίς υποενότητα — πηγή και γενική ρύθμιση, όχι έκβαση',
+    (key) => {
+      expect(sectionOf(key)).toBeUndefined();
+    },
+  );
+
+  it('κρατά τα πεδία κάθε υποενότητας συνεχόμενα στη σειρά του schema', () => {
+    const sections = SETTINGS_FORM_SCHEMA.fields
+      .filter((field) => field.group === 'zohoMail')
+      .map((field) => field.section);
+
+    expect(sections).toEqual([
+      undefined,
+      undefined,
+      'Όσα χρειάζονται έλεγχο',
+      'Όσα χρειάζονται έλεγχο',
+      'Όσα χρειάζονται έλεγχο',
+      'Όσα έγιναν ticket',
+      'Όσα έγιναν ticket',
+      'Όσα έγιναν ticket',
+      'Όσα παραλείφθηκαν',
+      'Όσα παραλείφθηκαν',
+      'Όσα παραλείφθηκαν',
+      'Όσα παραλείφθηκαν',
+      undefined,
+    ]);
+  });
+
+  it('δεν αγγίζει τις υπόλοιπες ομάδες — καμία τους δεν αποκτά υποενότητες', () => {
+    const elsewhere = SETTINGS_FORM_SCHEMA.fields.filter(
+      (field) => field.group !== 'zohoMail' && field.section !== undefined,
+    );
+
+    expect(elsewhere).toEqual([]);
+  });
+});
+
 describe('readSettingsFromEnv', () => {
   it('διαβάζει και μετατρέπει τους τύπους από strings', () => {
     const { values, issues } = readSettingsFromEnv({

@@ -241,3 +241,188 @@ describe('SettingsGroup', () => {
     ]);
   });
 });
+
+/**
+ * D24: οι τρεις εκβάσεις δίνουν τρεις όμοιες τριάδες πεδίων. Η ομαδοποίηση
+ * έρχεται από το `section` του schema — το component δεν ξέρει κανένα κλειδί
+ * με το όνομά του, ούτε ποιες ομάδες έχουν υποενότητες.
+ */
+describe('SettingsGroup — υποενότητες', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function sections(wrapper: { findAll: (selector: string) => unknown[] }) {
+    return (
+      wrapper.findAll('[data-testid="settings-section"]') as {
+        text: () => string;
+      }[]
+    ).map((heading) => heading.text());
+  }
+
+  const reviewDisposition = () =>
+    field({
+      key: 'zohoMailReviewDisposition',
+      label: 'Τι γίνεται με όσα χρειάζονται έλεγχο',
+      section: 'Όσα χρειάζονται έλεγχο',
+      control: {
+        type: 'choice',
+        options: [{ value: 'move', label: 'Μετακίνηση' }],
+      },
+      required: false,
+    });
+
+  const reviewLabel = () =>
+    field({
+      key: 'zohoMailReviewLabelId',
+      label: 'Ετικέτα ανθρώπινου ελέγχου',
+      section: 'Όσα χρειάζονται έλεγχο',
+      control: { type: 'label-select' },
+      required: false,
+    });
+
+  const ticketedDisposition = () =>
+    field({
+      key: 'zohoMailTicketedDisposition',
+      label: 'Τι γίνεται με όσα έγιναν ticket',
+      section: 'Όσα έγιναν ticket',
+      control: {
+        type: 'choice',
+        options: [{ value: 'move', label: 'Μετακίνηση' }],
+      },
+      required: false,
+    });
+
+  it('δείχνει μία επικεφαλίδα ανά υποενότητα, με τη σειρά του schema', async () => {
+    stubFetch(() => Promise.resolve([]));
+
+    const wrapper = await mount(
+      [
+        field({}),
+        reviewDisposition(),
+        reviewLabel(),
+        ticketedDisposition(),
+      ],
+      {},
+    );
+
+    expect(sections(wrapper)).toEqual([
+      'Όσα χρειάζονται έλεγχο',
+      'Όσα έγιναν ticket',
+    ]);
+  });
+
+  it('ομάδα χωρίς υποενότητες δεν αποκτά καμία επικεφαλίδα', async () => {
+    stubFetch(() => Promise.resolve([]));
+
+    const wrapper = await mount(
+      [
+        field({}),
+        field({
+          key: 'zohoVerifyFoldersOnBoot',
+          label: 'Έλεγχος φακέλων στο boot',
+          control: { type: 'boolean' },
+          required: false,
+        }),
+      ],
+      {},
+    );
+
+    expect(sections(wrapper)).toEqual([]);
+  });
+
+  it('τα πεδία πριν από την πρώτη υποενότητα μένουν χωρίς επικεφαλίδα, πάνω από αυτήν', async () => {
+    stubFetch(() => Promise.resolve([]));
+
+    const wrapper = await mount([field({}), reviewDisposition()], {});
+
+    const text = wrapper.text();
+    expect(text.indexOf('Φάκελος εισερχομένων')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('Φάκελος εισερχομένων')).toBeLessThan(
+      text.indexOf('Όσα χρειάζονται έλεγχο'),
+    );
+  });
+
+  it('κρατά τη σειρά των πεδίων του schema μέσα και ανάμεσα στις υποενότητες', async () => {
+    stubFetch(() => Promise.resolve([]));
+
+    const wrapper = await mount(
+      [
+        field({}),
+        reviewDisposition(),
+        reviewLabel(),
+        ticketedDisposition(),
+      ],
+      {},
+    );
+
+    const text = wrapper.text();
+    const order = [
+      'Φάκελος εισερχομένων',
+      'Όσα χρειάζονται έλεγχο',
+      'Τι γίνεται με όσα χρειάζονται έλεγχο',
+      'Ετικέτα ανθρώπινου ελέγχου',
+      'Όσα έγιναν ticket',
+      'Τι γίνεται με όσα έγιναν ticket',
+    ].map((label) => text.indexOf(label));
+
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order.every((index) => index >= 0)).toBe(true);
+  });
+
+  it('η ίδια υποενότητα που ξαναεμφανίζεται μετά από άλλη ανοίγει δεύτερη επικεφαλίδα', async () => {
+    stubFetch(() => Promise.resolve([]));
+
+    const wrapper = await mount(
+      [reviewDisposition(), ticketedDisposition(), reviewLabel()],
+      {},
+    );
+
+    expect(sections(wrapper)).toEqual([
+      'Όσα χρειάζονται έλεγχο',
+      'Όσα έγιναν ticket',
+      'Όσα χρειάζονται έλεγχο',
+    ]);
+  });
+
+  it('το discovery δουλεύει αναλλοίωτο για πεδίο μέσα σε υποενότητα', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    // Δικός του λογαριασμός: το discovery store επιβιώνει ανάμεσα στα mounts
+    // του ίδιου αρχείου, οπότε ένα ήδη φορτωμένο `acc-1` δεν θα ξαναρωτούσε
+    // (ίδιος λόγος με το `acc-skipped-rules` πιο πάνω).
+    await mount([reviewLabel()], { zohoMailAccountId: 'acc-section' });
+
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/mail/labels', {
+      query: { accountId: 'acc-section' },
+    });
+  });
+
+  it('η αλλαγή πεδίου μέσα σε υποενότητα φτάνει προς τα πάνω με το κλειδί του', async () => {
+    stubFetch(() => Promise.resolve([]));
+
+    const wrapper = await mount(
+      [
+        field({
+          key: 'zohoMailReviewFolderId',
+          label: 'Φάκελος ανθρώπινου ελέγχου',
+          section: 'Όσα χρειάζονται έλεγχο',
+          control: { type: 'folder-select' },
+          required: false,
+        }),
+      ],
+      {},
+    );
+
+    await wrapper.find('input').setValue('folder-9');
+
+    expect(wrapper.emitted('update')?.at(-1)).toEqual([
+      'zohoMailReviewFolderId',
+      'folder-9',
+    ]);
+  });
+});

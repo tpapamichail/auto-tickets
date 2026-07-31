@@ -107,6 +107,42 @@ function refreshLabel(field: SettingsFormField): void {
   }
 }
 
+/**
+ * Μια συστάδα πεδίων που ζωγραφίζονται μαζί: είτε τα ασύνδετα πεδία της ομάδας
+ * (`section: null`), είτε μία υποενότητα με την επικεφαλίδα της.
+ */
+interface FieldBlock {
+  section: string | null;
+  fields: SettingsFormField[];
+}
+
+/**
+ * Τα πεδία σε συστάδες, **χωρίς να αλλάξει η σειρά του schema**: η ομαδοποίηση
+ * είναι διαδοχική, όχι κατά τιμή. Ένα `section` που ξαναεμφανίζεται μετά από
+ * άλλο ανοίγει δεύτερη συστάδα αντί να τραβήξει το πεδίο πίσω στην πρώτη —
+ * αλλιώς το UI θα αναδιέτασσε τη φόρμα και η σειρά δεν θα ήταν πια αυτή που
+ * όρισε το `SETTINGS_DEFINITION`.
+ *
+ * Ομάδα όπου κανένα πεδίο δεν δηλώνει `section` δίνει **μία** συστάδα χωρίς
+ * επικεφαλίδα — δηλαδή ακριβώς ό,τι ζωγραφιζόταν πριν τις υποενότητες.
+ */
+const blocks = computed<FieldBlock[]>(() => {
+  const result: FieldBlock[] = [];
+
+  for (const field of props.fields) {
+    const section = field.section ?? null;
+    const current = result.at(-1);
+
+    if (current !== undefined && current.section === section) {
+      current.fields.push(field);
+    } else {
+      result.push({ section, fields: [field] });
+    }
+  }
+
+  return result;
+});
+
 /** Οι πηγές που χρειάζεται **αυτή** η ομάδα, με τον γονέα τους. */
 const needed = computed(() =>
   props.fields
@@ -133,19 +169,46 @@ watch(
 
 <template>
   <UPageCard :title="group.label" variant="subtle">
-    <div class="divide-y divide-default">
-      <SettingControl
-        v-for="field in fields"
-        :key="field.key"
-        :field="field"
-        :model-value="values[field.key]"
-        :errors="errors[field.key] ?? []"
-        :discovery="entryOf(field)"
-        :label-discovery="labelEntryOf(field)"
-        @update:model-value="emit('update', field.key, $event)"
-        @refresh="refresh(field)"
-        @refresh-label="refreshLabel(field)"
-      />
+    <!--
+      Το `divide-y` μένει **μέσα** στη συστάδα: οι λεπτές γραμμές χωρίζουν
+      πεδία της ίδιας υποενότητας, ενώ οι υποενότητες μεταξύ τους χωρίζονται με
+      κενό, πλαίσιο και επικεφαλίδα. Χωρίς αυτό, οι τρεις όμοιες τριάδες του
+      D24 (έκβαση / φάκελος / ετικέτα) διαβάζονται σαν μία λίστα δεκατριών
+      πεδίων και ο χειριστής δεν ξέρει ποια αφορά τι.
+    -->
+    <div>
+      <section
+        v-for="(block, index) in blocks"
+        :key="`${index}:${block.section ?? ''}`"
+        :class="
+          block.section === null
+            ? undefined
+            : 'mt-4 rounded-lg border border-default bg-elevated px-4 pb-2'
+        "
+      >
+        <h3
+          v-if="block.section !== null"
+          class="pt-3 pb-1 text-sm font-semibold"
+          data-testid="settings-section"
+        >
+          {{ block.section }}
+        </h3>
+
+        <div class="divide-y divide-default">
+          <SettingControl
+            v-for="field in block.fields"
+            :key="field.key"
+            :field="field"
+            :model-value="values[field.key]"
+            :errors="errors[field.key] ?? []"
+            :discovery="entryOf(field)"
+            :label-discovery="labelEntryOf(field)"
+            @update:model-value="emit('update', field.key, $event)"
+            @refresh="refresh(field)"
+            @refresh-label="refreshLabel(field)"
+          />
+        </div>
+      </section>
     </div>
   </UPageCard>
 </template>
