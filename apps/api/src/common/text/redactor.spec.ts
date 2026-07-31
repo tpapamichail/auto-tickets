@@ -1082,6 +1082,41 @@ describe('redact — T62: ο κλάδος του συνδετικού θέλει
   });
 });
 
+describe('redact — T80: στίξη τέλους σε mixed-case κωδικό', () => {
+  it.each([
+    ['θαυμαστικό', 'ο κωδικός μου είναι MyPassword!', 'MyPassword!'],
+    ['τελεία', 'το password μου είναι SecretPass.', 'SecretPass.'],
+  ])(
+    'σβήνει κωδικό με mixed case του οποίου το μόνο σύμβολο είναι στίξη τέλους (%s)',
+    (_label, text, secret) => {
+      const result = redact(text);
+
+      expect(textOf(result)).toBe(text.replace(secret, '[SECRET_1]'));
+      expect(result.hits.map((hit) => hit.type)).toEqual(['password']);
+    },
+  );
+
+  it('συνεχίζει να σβήνει σύμβολο που δεν είναι στίξη τέλους (μη-παλινδρόμηση T62)', () => {
+    const text = 'ο κωδικός μου είναι Sunshine#';
+
+    expect(textOf(redact(text))).toBe('ο κωδικός μου είναι [SECRET_1]');
+  });
+
+  it.each([
+    ['πεζά με θαυμαστικό', 'ο κωδικός είναι λάθος!'],
+    ['κεφαλαίο μόνο στην αρχή', 'ο κωδικός είναι Λάθος!'],
+    ['όλα κεφαλαία, κανένα πεζό', 'ο κωδικός είναι ΛΑΘΟΣ!'],
+  ])(
+    'δεν σβήνει λέξη τρέχοντος λόγου με στίξη τέλους όταν λείπει το mixed case — %s',
+    (_label, text) => {
+      const result = redact(text);
+
+      expect(textOf(result)).toBe(text);
+      expect(result.hits).toEqual([]);
+    },
+  );
+});
+
 describe('redact — T61: το «κώδικας» δεν είναι «κωδικός»', () => {
   it('δεν λογοκρίνει τον δικό μας marker συμπίεσης', () => {
     const text =

@@ -1,6 +1,6 @@
 # T80 — Η στίξη τέλους δεν σβήνει το σύμβολο ενός mixed-case κωδικού
 
-    Status: todo
+    Status: done
     Phase: 12
     depends_on: T62
     blocks: —
