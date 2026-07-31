@@ -357,9 +357,9 @@ describe('zohoDeskPriorities — αντιστοίχιση προτεραιοτή
   });
 
   it('δέχεται ρητή κενή λίστα — «όπως πριν» (D13) είναι έγκυρη επιλογή', () => {
-    expect(
-      settingsSchema.parse(withPriorities([])).zohoDeskPriorities,
-    ).toEqual([]);
+    expect(settingsSchema.parse(withPriorities([])).zohoDeskPriorities).toEqual(
+      [],
+    );
   });
 
   it('απορρίπτει διπλό key με ελληνικό μήνυμα', () => {
@@ -427,9 +427,9 @@ describe('zohoDeskPriorities — αντιστοίχιση προτεραιοτή
   it('δέχεται ελεύθερο κείμενο στο zohoPriority — δεν ξέρουμε το picklist του πελάτη (D31)', () => {
     const custom = { ...URGENT, zohoPriority: 'Κρίσιμο' };
 
-    expect(settingsSchema.parse(withPriorities([custom])).zohoDeskPriorities).toEqual(
-      [custom],
-    );
+    expect(
+      settingsSchema.parse(withPriorities([custom])).zohoDeskPriorities,
+    ).toEqual([custom]);
   });
 
   it('απορρίπτει zohoPriority πάνω από 60 χαρακτήρες', () => {
@@ -1121,9 +1121,7 @@ describe('SETTINGS_FORM_SCHEMA', () => {
     expect(controlOf('zohoDeskDepartments')?.type).toBe(
       'department-mapping-list',
     );
-    expect(controlOf('zohoDeskPriorities')?.type).toBe(
-      'priority-mapping-list',
-    );
+    expect(controlOf('zohoDeskPriorities')?.type).toBe('priority-mapping-list');
     expect(controlOf('shadowMode')?.type).toBe('boolean');
     expect(controlOf('llmDepartmentConfidenceThreshold')).toMatchObject({
       type: 'number',
