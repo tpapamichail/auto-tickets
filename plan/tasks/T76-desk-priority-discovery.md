@@ -39,26 +39,35 @@ client, το discovery controller και το validation του PUT.
 
 ## Τι να κάνεις
 
-### 0. Πρώτα ρώτα το API, μετά γράψε το fixture
+### 0. Το σχήμα, επαληθευμένο ζωντανά
 
-**Δεσμευτικό (D15, και η φιλοσοφία «ρώτα το API, μη διάβασε γι' αυτό»).** Έξι
-λάθη της τεκμηρίωσης του Zoho βρέθηκαν μόνο με ζωντανές κλήσεις και κανένα δεν
-έσκασε. Πριν γράψεις οποιοδήποτε fixture, κάλεσε ζωντανά:
+**Δεσμευτικό (D15, και η φιλοσοφία «ρώτα το API, μη διάβασε γι' αυτό»).** Το
+σχήμα επαληθεύτηκε ζωντανά στις **2026-07-31** πάνω στο demo org `919565358`,
+με `GET {ZOHO_DESK_BASE_URL}/api/v1/organizationFields?module=tickets` και
+header `orgId`. Η ωμή απάντηση για το πεδίο:
 
+```json
+{
+  "allowedValues": [{ "value": "High" }, { "value": "Medium" }, { "value": "Normal" }],
+  "displayLabel": "Priority",
+  "apiName": "priority",
+  "name": "priority",
+  "type": "Picklist",
+  "isCustomField": false,
+  "isMandatory": false,
+  "id": "1320663000000000437",
+  "maxLength": 120
+}
 ```
-GET {ZOHO_DESK_BASE_URL}/api/v1/organizationFields?module=tickets
-```
 
-Το `scripts/zoho-discover.mjs:339-355` το καλεί ήδη και υποθέτει
-`allowedValues[].value ?? .name`. **Επαλήθευσε ποιο από τα δύο είναι** και
-γράψε το fixture από την πραγματική απάντηση. Κατάγραψε στο task ό,τι διαφέρει
-από την υπόθεση.
+**Το κλειδί είναι `value`** — όχι `name`, όχι σκέτο string. Το
+`scripts/zoho-discover.mjs:354` γράφει `v.value ?? v.name ?? String(v)`: το
+πρώτο σκέλος είναι το σωστό, τα υπόλοιπα περιττά. Γράψε το fixture από **αυτή**
+την απάντηση, όχι από την τεκμηρίωση.
 
-Το endpoint θέλει scope `Desk.settings.READ`. **Αν το token δεν το έχει**,
-μην το προσπεράσεις σιωπηλά: γράψε τι απάντησε (401 `INVALID_OAUTHSCOPE` ή
-403), υλοποίησε το μονοπάτι αποτυχίας ώστε να μη μπλοκάρει τίποτα (δες §3),
-και **ανάφερέ το στο κεντρικό session** — το scope προστίθεται από άνθρωπο στο
-Zoho console, όπως έγινε με το `ZohoMail.tags.READ` (D24).
+Το scope `Desk.settings.READ` **υπάρχει** στο τρέχον token και το endpoint
+απαντά κανονικά. Το μονοπάτι αποτυχίας (§3) υλοποιείται παρ' όλα αυτά: αφορά
+άλλο org, ανακληθέν scope ή δίκτυο.
 
 ### 1. `listTicketPriorities(orgId?)` στον Desk client
 
