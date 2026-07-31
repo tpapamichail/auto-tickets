@@ -158,8 +158,17 @@ processed_messages και classification_audit. Καμία κλήση προς Z
 μόνο τα discovery endpoints, on-demand μέσα από τη φόρμα ρυθμίσεων. Η v1 είναι
 read-only: καμία ενέργεια πάνω σε μήνυμα.
 
+Discovery endpoints (η μοναδική εξαίρεση του D23): mail/accounts,
+mail/folders?accountId, mail/labels?accountId, desk/organizations,
+desk/departments?orgId, desk/priorities?orgId (D31 — DeskPriorityOption {value},
+από το organizationFields?module=tickets) και llm/models. Κάθε control της
+φόρμας δένει στο control.type του schema, ποτέ στο κλειδί της ρύθμισης· όταν
+μια λίστα δεν έρθει ή έρθει κενή, το πεδίο πέφτει σε ελεύθερο κείμενο με ορατή
+εξήγηση αντί να κλειδώσει (D19).
+
 packages/shared: οι τύποι του wire contract και τα enums (statuses, decision
-paths, categories, DepartmentMapping, Disposition, DTOs των admin endpoints), workspace
+paths, categories, DepartmentMapping, PriorityMapping, Disposition, DTOs των
+admin endpoints), workspace
 dependency και των δύο apps. Αλλαγή συμβολαίου σπάει compile, όχι runtime. Το
 apps/web κάνει alias στην πηγή (packages/shared/src) επειδή το dist είναι
 CommonJS για χάρη του Nest.
@@ -210,7 +219,19 @@ CommonJS για χάρη του Nest.
   id είναι αδιάκριτο από αποτυχία του Desk.
 - priority ευθυγραμμισμένο με το picklist του Desk (D13) — Normal, Medium, High,
   χωρίς μεταφραστικό στρώμα. Το Low και το Urgent της αρχικής προδιαγραφής θα
-  απορρίπτονταν από το Desk.
+  απορρίπτονταν από το Desk. Από το D31 αυτό είναι η **προεπιλογή**, όχι ο
+  μόνος τρόπος: ισχύει ακριβώς όσο η λίστα zohoDeskPriorities είναι κενή.
+- Η προτεραιότητα είναι δεδομένα ρύθμισης (D31, τρίτη φορά το μοτίβο του D20 και
+  του D28) — λίστα zohoDeskPriorities {key, label, description, zohoPriority}.
+  Το picklist priority παραμετροποιείται ανά οργανισμό, άρα δεν είναι σταθερά
+  του κώδικα. Το μοντέλο βλέπει μόνο τα key με τις περιγραφές τους· η
+  μετάφραση key σε zohoPriority γίνεται στο act (resolvePriority). Κενή λίστα
+  σημαίνει «όπως πριν» (D13 αυτούσιο). key εκτός λίστας δίνει
+  PriorityMismatchError και NEEDS_REVIEW, ποτέ σιωπηλή πτώση σε προεπιλογή. Το
+  zohoPriority επικυρώνεται ζωντανά στο PUT (PRIORITY_NOT_IN_ORG, 422) —
+  σε αντίθεση με τους στόχους του D28, γιατί λάθος τιμή δεν χαλάει σήμανση
+  αλλά απορρίπτει κάθε createTicket. Άγνωστο picklist (κενή απάντηση,
+  unreachable) γράφει warn και το PUT περνά (D19).
 - Κάθε μήνυμα σημαίνεται με disposition ανά έκβαση (D16, αναθεωρημένο από D24) —
   move (φάκελος, προεπιλογή), label (ετικέτα, το μήνυμα μένει), ή both.
   Προεπιλογή move σε TICKETED στο /Ticketed, SKIPPED στο /Skipped, NEEDS_REVIEW
@@ -313,6 +334,15 @@ CommonJS για χάρη του Nest.
   από τη λίστα τμημάτων, οπότε το caching prefix αλλάζει όταν αλλάξει η λίστα —
   δηλαδή όταν το αποφασίσει άνθρωπος, όχι ανά email. Η εγγύηση απομόνωσης μένει:
   η λίστα είναι έμπιστη ρύθμιση σε ξεχωριστή παράμετρο από τα δεδομένα email.
+- Η προτεραιότητα παύει να είναι σταθερά που ελέγχει ο compiler (D31) και γίνεται
+  τιμή που πληκτρολογεί ο χειριστής. Ένα τυπογραφικό στο zohoPriority φράζει τη
+  δημιουργία κάθε ticket — γι' αυτό μπαίνει ζωντανό validation στο PUT και
+  επιλογή από λίστα στη φόρμα. Καλύπτει όμως μόνο τη στιγμή της αποθήκευσης: αν
+  αλλάξει το picklist από το Desk μετά, το app το μαθαίνει στην πρώτη αποτυχία.
+  Και το caching prefix του prompt αποκτά τρίτη πηγή μεταβολής (D20, D28, D31) —
+  πάντα με ανθρώπινη ενέργεια, ποτέ ανά email. Παρελκόμενο: το
+  ClassificationResult.priority γίνεται string, όπως το department του D20 —
+  ένα cast που κρύβει τη διαφορά είναι χειρότερο από πλατύτερο τύπο.
 - Χάνεται το fail-fast στο boot (D18). Η εφαρμογή σηκώνεται αρύθμιστη
   (UNCONFIGURED) αντί να κρασάρει, αλλιώς θα υπήρχε deadlock: δεν θα σηκωνόταν για
   να σερβίρει το UI που θα διόρθωνε τη ρύθμιση που την εμποδίζει να σηκωθεί. Ένα

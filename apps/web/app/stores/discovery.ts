@@ -1,6 +1,7 @@
 import type {
   DeskDepartmentOption,
   DeskOrganizationOption,
+  DeskPriorityOption,
   LlmModelOption,
   LlmModelPricing,
   MailAccountOption,
@@ -12,9 +13,9 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 
 /**
- * Οι έξι λίστες που ανακαλύπτονται ζωντανά (T31, T52) — η **μοναδική** εξαίρεση
- * του D23: εδώ ο άνθρωπος ζητά ρητά φρέσκια λίστα από το Zoho/OpenRouter,
- * μέσα από τη φόρμα ρυθμίσεων.
+ * Οι επτά λίστες που ανακαλύπτονται ζωντανά (T31, T52, T79) — η **μοναδική**
+ * εξαίρεση του D23: εδώ ο άνθρωπος ζητά ρητά φρέσκια λίστα από το
+ * Zoho/OpenRouter, μέσα από τη φόρμα ρυθμίσεων.
  */
 export type DiscoverySource =
   | 'mailAccounts'
@@ -22,6 +23,7 @@ export type DiscoverySource =
   | 'mailLabels'
   | 'deskOrganizations'
   | 'deskDepartments'
+  | 'deskPriorities'
   | 'llmModels';
 
 /** Μια επιλογή του select, ανεξάρτητη από το ποια πηγή τη γέννησε. */
@@ -172,6 +174,21 @@ const SOURCES: Record<DiscoverySource, SourceDefinition> = {
             }
           : { value: department.id, label: department.name },
       ),
+  },
+  /**
+   * Οι επιτρεπτές τιμές του picklist `priority` του org (D31). Καμία `hint`
+   * και κανένα ξεχωριστό `id`: το Desk δεν δίνει ταυτότητα στην επιλογή ενός
+   * picklist — η ίδια η τιμή είναι και το κλειδί και η ετικέτα, και αυτή
+   * ακριβώς η συμβολοσειρά αποθηκεύεται στο `zohoPriority`.
+   */
+  deskPriorities: {
+    path: '/api/admin/discovery/desk/priorities',
+    param: 'orgId',
+    map: (raw) =>
+      (raw as DeskPriorityOption[]).map((priority) => ({
+        value: priority.value,
+        label: priority.value,
+      })),
   },
   /**
    * Ίδιο μοτίβο με τα orgs: όλα ορατά, το ασύμβατο απενεργοποιημένο (D10).

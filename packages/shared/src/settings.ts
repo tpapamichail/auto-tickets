@@ -53,6 +53,7 @@ export interface SimpleControl {
     | 'string-list'
     | 'department-mapping-list'
     | 'skipped-rule-list'
+    | 'priority-mapping-list'
     | 'account-select'
     | 'folder-select'
     | 'label-select'
@@ -103,6 +104,8 @@ export type SettingKey =
   | 'zohoDeskOrgId'
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoDeskDepartments'
+  // Αντιστοίχιση προτεραιοτήτων στο picklist `priority` του Desk (D31).
+  | 'zohoDeskPriorities'
   // ── OpenRouter ───────────────────────────────────────────────
   | 'openRouterModel'
   | 'openRouterTemperature'
@@ -185,6 +188,26 @@ export interface DepartmentMapping {
   readonly description: string;
   /** Το ID του department στο Zoho Desk. */
   readonly zohoDepartmentId: string;
+}
+
+/**
+ * Ένα σκαλί προτεραιότητας, αντιστοιχισμένο στην τιμή του picklist `priority`
+ * του Zoho Desk (D31, αναθεώρηση του D13).
+ *
+ * Το `priority` δεν είναι σταθερά του Desk — είναι picklist που κάθε
+ * οργανισμός παραμετροποιεί, και η μετάβαση demo → production (D14) είναι
+ * ακριβώς η στιγμή που αλλάζει το org. Ίδιο μοτίβο με το `DepartmentMapping`:
+ * το `key` είναι σταθερό slug — αυτό βλέπει το LLM, ποτέ την τιμή του Desk.
+ */
+export interface PriorityMapping {
+  /** Σταθερό slug — αυτό βλέπει το LLM, ποτέ την τιμή του Desk. */
+  readonly key: string;
+  /** Ανθρώπινο όνομα για το UI. */
+  readonly label: string;
+  /** Πότε επιλέγεται αυτή η προτεραιότητα — πάει αυτούσια στο prompt. */
+  readonly description: string;
+  /** Η τιμή του picklist `priority` στο Zoho Desk, αυτούσια. */
+  readonly zohoPriority: string;
 }
 
 /**

@@ -17,12 +17,12 @@ import {
  * Μία κάρτα ανά ομάδα του schema, με τη σειρά του schema.
  *
  * Εδώ —και **μόνο** εδώ— συναντιέται η φόρμα με το discovery: τα πεδία μένουν
- * καθαρά (`SettingControl` δέχεται λίστα, δεν τη ζητά), και οι έξι λίστες
+ * καθαρά (`SettingControl` δέχεται λίστα, δεν τη ζητά), και οι επτά λίστες
  * ζητούνται μία φορά η καθεμία από το store που τις μοιράζεται.
  *
  * Οι λίστες που εξαρτώνται από άλλη ρύθμιση —φάκελοι και ετικέτες από τον
- * λογαριασμό (D24), τμήματα από τον οργανισμό— ξαναζητούνται μόλις αλλάξει
- * ο **γονέας** τους,
+ * λογαριασμό (D24), τμήματα και προτεραιότητες από τον οργανισμό (D20/D31)—
+ * ξαναζητούνται μόλις αλλάξει ο **γονέας** τους,
  * πριν σωθεί τίποτα: αλλιώς ο χρήστης που άλλαξε org θα διάλεγε τμήματα του
  * προηγούμενου.
  */
@@ -38,8 +38,9 @@ const emit = defineEmits<{ update: [string, unknown] }>();
 const discovery = useDiscoveryStore();
 
 /**
- * Ποια πηγή τροφοδοτεί ποιο πεδίο. Η αντιστοίχιση τμημάτων δεν είναι select,
- * αλλά **κάθε γραμμή** της διαλέγει Zoho department — άρα θέλει την ίδια λίστα.
+ * Ποια πηγή τροφοδοτεί ποιο πεδίο. Οι αντιστοιχίσεις τμημάτων και
+ * προτεραιοτήτων δεν είναι select, αλλά **κάθε γραμμή** τους διαλέγει τιμή του
+ * Desk — άρα θέλουν τη λίστα του ίδιου οργανισμού.
  *
  * Η λίστα κανόνων τακτοποίησης (D28) θέλει **δύο** λίστες ταυτόχρονα — κάθε
  * γραμμή διαλέγει φάκελο ή/και ετικέτα ανάλογα με το disposition της. Αυτή η
@@ -50,6 +51,9 @@ const discovery = useDiscoveryStore();
 function sourceOf(field: SettingsFormField): DiscoverySource | null {
   if (field.control.type === 'department-mapping-list') {
     return 'deskDepartments';
+  }
+  if (field.control.type === 'priority-mapping-list') {
+    return 'deskPriorities';
   }
   if (field.control.type === 'skipped-rule-list') {
     return 'mailFolders';
@@ -67,7 +71,7 @@ function paramOf(source: DiscoverySource | null): string | undefined {
   if (source === 'mailFolders' || source === 'mailLabels') {
     return stringOf(props.values.zohoMailAccountId);
   }
-  if (source === 'deskDepartments') {
+  if (source === 'deskDepartments' || source === 'deskPriorities') {
     return stringOf(props.values.zohoDeskOrgId);
   }
   return undefined;

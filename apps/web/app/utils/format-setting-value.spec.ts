@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { EMPTY_VALUE } from './format';
 import {
   diffDepartmentMappings,
+  diffPriorityMappings,
   diffSkippedRules,
   diffStringList,
   formatChoice,
@@ -83,6 +84,23 @@ describe('shapeOf', () => {
     ).toBe('skipped-rule-list');
   });
 
+  it('control.type "priority-mapping-list" δίνει πάντα priority-mapping-list', () => {
+    expect(shapeOf('priority-mapping-list', [])).toBe('priority-mapping-list');
+  });
+
+  it('χωρίς control.type μαντεύει από πίνακα αντικειμένων προτεραιοτήτων', () => {
+    expect(
+      shapeOf(undefined, [
+        {
+          key: 'urgent',
+          label: 'Επείγον',
+          description: '',
+          zohoPriority: 'High',
+        },
+      ]),
+    ).toBe('priority-mapping-list');
+  });
+
   it('χωρίς control.type μαντεύει από πίνακα strings', () => {
     expect(shapeOf(undefined, ['spam.example'])).toBe('string-list');
   });
@@ -156,6 +174,36 @@ describe('formatSettingValue', () => {
       ),
     ).toBe('Πωλήσεις, Υποστήριξη');
     expect(formatSettingValue([], 'department-mapping-list')).toBe(EMPTY_VALUE);
+  });
+
+  /**
+   * D31: η κενή λίστα δεν είναι «καμία προτεραιότητα» αλλά «όπως πριν» — στη
+   * σύνοψη διαβάζεται ως `EMPTY_VALUE`, ίδιο με κάθε άλλη κενή λίστα.
+   */
+  it('priority-mapping-list: τα labels ενωμένα, κενή λίστα → EMPTY_VALUE', () => {
+    expect(
+      formatSettingValue(
+        [
+          {
+            key: 'urgent',
+            label: 'Επείγον',
+            description: '',
+            zohoPriority: 'High',
+          },
+          {
+            key: 'normal',
+            label: 'Κανονικό',
+            description: '',
+            zohoPriority: 'Normal',
+          },
+        ],
+        'priority-mapping-list',
+      ),
+    ).toBe('Επείγον, Κανονικό');
+    expect(formatSettingValue([], 'priority-mapping-list')).toBe(EMPTY_VALUE);
+    expect(formatSettingValue(undefined, 'priority-mapping-list')).toBe(
+      EMPTY_VALUE,
+    );
   });
 
   it('skipped-rule-list: τα labels ενωμένα, κενή λίστα → EMPTY_VALUE', () => {
@@ -282,6 +330,70 @@ describe('diffDepartmentMappings', () => {
 
     expect(result[0]?.fieldChanges).toEqual([
       { field: 'zohoDepartmentId', from: 'd1', to: 'd9' },
+    ]);
+  });
+});
+
+describe('diffPriorityMappings (D31)', () => {
+  const urgent = {
+    key: 'urgent',
+    label: 'Επείγον',
+    description: 'Ο πελάτης έχει σταματήσει να δουλεύει.',
+    zohoPriority: 'High',
+  };
+  const normal = {
+    key: 'normal',
+    label: 'Κανονικό',
+    description: 'Ό,τι δεν είναι επείγον.',
+    zohoPriority: 'Normal',
+  };
+
+  it('νέο key στο "to" που δεν υπήρχε στο "from" γίνεται added', () => {
+    const result = diffPriorityMappings([urgent], [urgent, normal]);
+
+    expect(result).toEqual([
+      { key: 'normal', status: 'added', label: 'Κανονικό', fieldChanges: [] },
+    ]);
+  });
+
+  it('key που έλειπε από το "to" γίνεται removed', () => {
+    const result = diffPriorityMappings([urgent, normal], [urgent]);
+
+    expect(result).toEqual([
+      { key: 'normal', status: 'removed', label: 'Κανονικό', fieldChanges: [] },
+    ]);
+  });
+
+  it('μετονομασία label με ίδιο key γίνεται changed, όχι remove+add', () => {
+    const renamed = { ...urgent, label: 'Κρίσιμο' };
+    const result = diffPriorityMappings([urgent], [renamed]);
+
+    expect(result).toEqual([
+      {
+        key: 'urgent',
+        status: 'changed',
+        label: 'Κρίσιμο',
+        fieldChanges: [{ field: 'label', from: 'Επείγον', to: 'Κρίσιμο' }],
+      },
+    ]);
+  });
+
+  it('ίδιο key με ίδια πεδία δεν εμφανίζεται καθόλου στο diff', () => {
+    expect(diffPriorityMappings([urgent], [{ ...urgent }])).toEqual([]);
+  });
+
+  /**
+   * Η αλλαγή που φράζει κάθε `createTicket` αν είναι λάθος — το ιστορικό
+   * οφείλει να τη δείχνει ξεχωριστά, όχι θαμμένη σε ένα «άλλαξε η γραμμή».
+   */
+  it('αλλαγή zohoPriority αναφέρεται ως ξεχωριστό field change', () => {
+    const result = diffPriorityMappings(
+      [urgent],
+      [{ ...urgent, zohoPriority: 'Urgent' }],
+    );
+
+    expect(result[0]?.fieldChanges).toEqual([
+      { field: 'zohoPriority', from: 'High', to: 'Urgent' },
     ]);
   });
 });

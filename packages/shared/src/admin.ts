@@ -34,6 +34,13 @@ export type ReadinessProblemCode =
   | 'MODEL_UNSUPPORTED'
   | 'DEPARTMENT_NOT_IN_ORG'
   /**
+   * Γραμμή της `zohoDeskPriorities` δείχνει σε τιμή που **δεν** ανήκει στο
+   * picklist `priority` του org (D31). Ξεχωριστός κωδικός από το
+   * `DEPARTMENT_NOT_IN_ORG` γιατί δείχνει σε άλλο πεδίο της φόρμας, και
+   * παράγεται **μόνο** από το PUT: το readiness δεν ρωτά ζωντανά το Desk.
+   */
+  | 'PRIORITY_NOT_IN_ORG'
+  /**
    * Η έκβαση ζητά κάτι που δεν είναι ρυθμισμένο: φάκελο σε `move`, ετικέτα σε
    * `label`, ή κάποιο από τα δύο σε `both` (D24). Ξεχωριστός κωδικός από το
    * `MISSING_SETTING` γιατί δεν λείπει μια **υποχρεωτική** ρύθμιση — λείπει
@@ -151,6 +158,18 @@ export interface DeskDepartmentOption {
   readonly id: string;
   readonly name: string;
   readonly isDefault: boolean;
+}
+
+/**
+ * Μια επιτρεπτή τιμή του picklist `priority` του ενεργού org (D31/T76).
+ *
+ * **Μόνο `value`**, χωρίς `id` και χωρίς ξεχωριστό όνομα, σε αντίθεση με το
+ * `DeskDepartmentOption`: το Desk δεν δίνει ταυτότητα στην επιλογή ενός
+ * picklist — η ίδια η τιμή είναι και το κλειδί και η ετικέτα, και αυτή
+ * ακριβώς η συμβολοσειρά ταξιδεύει στο `zohoPriority` του `PriorityMapping`.
+ */
+export interface DeskPriorityOption {
+  readonly value: string;
 }
 
 /**

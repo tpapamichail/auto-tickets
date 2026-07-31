@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SkippedRule,
 } from '../../config/settings.schema';
 import type { SettingsSnapshot } from '../../config/settings.types';
@@ -55,6 +56,7 @@ export type LlmClassifierSettings = Pick<
   | 'llmCircuitBreakerCooldownMs'
   | 'zohoDeskDepartments'
   | 'zohoMailSkippedRules'
+  | 'zohoDeskPriorities'
 >;
 
 const NO_CALL: CallOutcome = {
@@ -192,11 +194,12 @@ export class LlmClassifierService {
       return needsReview('LLM_UNAVAILABLE', 'circuit_open');
     }
 
-    // Οι δύο λίστες έρχονται από το snapshot του job (D17) και ορίζουν και το
+    // Οι τρεις λίστες έρχονται από το snapshot του job (D17) και ορίζουν και το
     // schema και το system μέρος του prompt — γι' αυτό διαβάζονται μία φορά εδώ
     // και ταξιδεύουν μαζί ως το parsing της απάντησης.
     const departments = readDepartments(settings);
     const skippedRules = readSkippedRules(settings);
+    const priorities = readPriorities(settings);
 
     const prompt = buildClassificationPrompt(
       {
@@ -210,6 +213,7 @@ export class LlmClassifierService {
       },
       departments,
       skippedRules,
+      priorities,
     );
 
     const startedAt = Date.now();
@@ -264,6 +268,7 @@ export class LlmClassifierService {
       outcome.rawResponse,
       departments,
       skippedRules,
+      priorities,
     );
 
     if (!parsed.ok) {
@@ -539,6 +544,24 @@ function readSkippedRules(settings: {
   }
 }
 
+/**
+ * Η λίστα προτεραιοτήτων του snapshot, ή κενή λίστα (D31).
+ *
+ * Κενή σημαίνει «όπως πριν το T77»: το enum που βλέπει το μοντέλο είναι το
+ * `CLASSIFICATION_PRIORITIES` του D13. Ίδια αμυντική ανάγνωση με τις άλλες δύο
+ * λίστες, για τον ίδιο λόγο: ο classifier δεν πετά ποτέ.
+ */
+function readPriorities(settings: {
+  zohoDeskPriorities?: readonly PriorityMapping[];
+}): readonly PriorityMapping[] {
+  try {
+    const value = settings?.zohoDeskPriorities;
+    return Array.isArray(value) ? (value as readonly PriorityMapping[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** `null` σημαίνει «δεν υπάρχει αξιοποιήσιμο κατώφλι». */
 function readThreshold(read: () => number | undefined): number | null {
   try {
@@ -566,6 +589,7 @@ function parseClassification(
   raw: string,
   departments: readonly DepartmentMapping[],
   skippedRules: readonly SkippedRule[],
+  priorities: readonly PriorityMapping[],
 ): ParseResult {
   let json: unknown;
 
@@ -575,9 +599,11 @@ function parseClassification(
     return { ok: false, detail: 'invalid_json' };
   }
 
-  const result = buildClassificationSchema(departments, skippedRules).safeParse(
-    json,
-  );
+  const result = buildClassificationSchema(
+    departments,
+    skippedRules,
+    priorities,
+  ).safeParse(json);
 
   if (!result.success) {
     const fields = result.error.issues

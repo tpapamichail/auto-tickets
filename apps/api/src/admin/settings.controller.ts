@@ -25,6 +25,7 @@ import type { ReadinessProblem } from '../config/readiness.service';
 import { SETTINGS_FORM_SCHEMA, SETTING_KEYS } from '../config/settings.schema';
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SettingKey,
   SettingsFormSchema,
 } from '../config/settings.schema';
@@ -83,6 +84,16 @@ const DEPARTMENT_RELATED_KEYS: readonly SettingKey[] = [
   'zohoDeskOrgId',
   'zohoDeskDefaultDepartmentId',
   'zohoDeskDepartments',
+];
+
+/**
+ * Το org μπαίνει και εδώ (D31/T76): το picklist `priority` ανήκει στο org, οπότε
+ * αλλαγή οργανισμού πρέπει να ξαναελέγξει τις **ήδη αποθηκευμένες** γραμμές —
+ * η μετάβαση demo → production (D14) είναι ακριβώς αυτή η στιγμή.
+ */
+const PRIORITY_RELATED_KEYS: readonly SettingKey[] = [
+  'zohoDeskOrgId',
+  'zohoDeskPriorities',
 ];
 
 /**
@@ -261,6 +272,10 @@ export class SettingsController {
       problems.push(...(await this.checkDepartment(candidate)));
     }
 
+    if (touches(PRIORITY_RELATED_KEYS)) {
+      problems.push(...(await this.checkPriorities(candidate)));
+    }
+
     return problems;
   }
 
@@ -436,6 +451,68 @@ export class SettingsController {
     return problems;
   }
 
+  /**
+   * «Ανήκει κάθε `zohoPriority` στο picklist του org;» (D31, αναθεώρηση του
+   * D13). Ο μόνος έλεγχος που, όπως και ο προηγούμενος, ζει **μόνο** στο PUT:
+   * το readiness δεν ρωτά ζωντανά το Desk (D18).
+   *
+   * Γιατί επικυρώνεται ζωντανά, σε αντίθεση με τους στόχους των κανόνων του
+   * D28: λάθος τιμή εδώ δεν χαλάει τη σήμανση ενός μηνύματος — **απορρίπτει
+   * κάθε `createTicket`**, μέχρι να το προσέξει άνθρωπος. Η πηγή αλήθειας
+   * υπάρχει ήδη και είναι μία φθηνή κλήση.
+   *
+   * Ίδιοι δύο κανόνες με το `checkDepartment`: **μία** κλήση για ολόκληρη τη
+   * λίστα, και **όλα** τα άκυρα αναφέρονται με το `key` τους και με τις τιμές
+   * που δέχεται το org — ένα σκέτο «invalid priority» πάνω σε πέντε γραμμές
+   * αφήνει τον χειριστή να μαντεύει και ποια γραμμή και ποια τιμή.
+   */
+  private async checkPriorities(
+    candidate: Record<string, unknown>,
+  ): Promise<ReadinessProblem[]> {
+    const orgId = stringOf(candidate.zohoDeskOrgId);
+    const mappings = priorityMappingsOf(candidate.zohoDeskPriorities);
+
+    // Ημιτελής ρύθμιση (D19): χωρίς org δεν υπάρχει picklist να ρωτηθεί, και
+    // κενή λίστα σημαίνει «όπως πριν» — τίποτα να ελεγχθεί, καμία κλήση.
+    if (orgId === null || mappings.length === 0) {
+      return [];
+    }
+
+    let allowed: string[];
+    try {
+      allowed = await this.desk.listTicketPriorities(orgId);
+    } catch (error) {
+      this.logger.warn(
+        `Ο έλεγχος προτεραιοτήτων δεν ολοκληρώθηκε πριν την αποθήκευση: το ` +
+          `Zoho Desk δεν απάντησε (${describe(error)}).`,
+      );
+      return [];
+    }
+
+    // «Δεν ξέρω» δεν είναι «όχι» (D19): κενό picklist σημαίνει ότι το org δεν
+    // το εκθέτει (απόν πεδίο, scope που λείπει) — μπλοκάρει μόνο το βέβαιο όχι.
+    if (allowed.length === 0) {
+      this.logger.warn(
+        `Ο έλεγχος προτεραιοτήτων δεν ολοκληρώθηκε πριν την αποθήκευση: ο ` +
+          `οργανισμός "${orgId}" δεν εξέθεσε τιμές για το picklist "priority".`,
+      );
+      return [];
+    }
+
+    const known = new Set(allowed);
+
+    return mappings
+      .filter((mapping) => !known.has(mapping.zohoPriority))
+      .map((mapping) => ({
+        code: 'PRIORITY_NOT_IN_ORG' as const,
+        setting: 'zohoDeskPriorities',
+        detail:
+          `Η προτεραιότητα "${mapping.key}" δείχνει στην τιμή ` +
+          `"${mapping.zohoPriority}", που δεν ανήκει στο picklist "priority" ` +
+          `του οργανισμού "${orgId}". Επιτρεπτές τιμές: ${allowed.join(', ')}.`,
+      }));
+  }
+
   private async view(snapshot: SettingsSnapshot): Promise<SettingsView> {
     const readiness = await this.readiness.check();
 
@@ -510,6 +587,23 @@ function isDepartmentMapping(value: unknown): value is DepartmentMapping {
     typeof entry?.key === 'string' &&
     typeof entry.zohoDepartmentId === 'string' &&
     entry.zohoDepartmentId.trim() !== ''
+  );
+}
+
+/** Οι γραμμές των προτεραιοτήτων — ίδιο μοτίβο με τα τμήματα (D31). */
+function priorityMappingsOf(value: unknown): PriorityMapping[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return (value as unknown[]).filter(isPriorityMapping);
+}
+
+function isPriorityMapping(value: unknown): value is PriorityMapping {
+  const entry = value as Partial<PriorityMapping> | null | undefined;
+  return (
+    typeof entry?.key === 'string' &&
+    typeof entry.zohoPriority === 'string' &&
+    entry.zohoPriority.trim() !== ''
   );
 }
 

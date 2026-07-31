@@ -38,6 +38,7 @@ import {
   ActStage,
   DESCRIPTION_FALLBACK,
   DispositionResult,
+  PriorityMismatchError,
 } from './act.stage';
 
 const DEPARTMENT_ID = 'dept-1';
@@ -588,6 +589,134 @@ describe('ActStage — CREATE_TICKET, δρομολόγηση τμήματος (D
   );
 });
 
+/**
+ * D31 — το `act` stage δεν κρίνει ποτέ προτεραιότητα: μεταφράζει το `key` που
+ * επέλεξε το μοντέλο (T77) στην τιμή του picklist `priority` του Desk. Με κενή
+ * λίστα η συμπεριφορά είναι **ακριβώς** αυτή του D13: η τιμή περνά αυτούσια.
+ */
+describe('ActStage — CREATE_TICKET, μετάφραση προτεραιότητας (D31)', () => {
+  const PRIORITIES = [
+    {
+      key: 'routine',
+      label: 'Συνήθης',
+      description: 'Αίτημα χωρίς επίπτωση στη λειτουργία',
+      zohoPriority: 'Low',
+    },
+    {
+      key: 'critical',
+      label: 'Κρίσιμο',
+      description: 'Πλήρης διακοπή ή ζήτημα ασφαλείας',
+      zohoPriority: 'Urgent',
+    },
+  ];
+
+  it('κενή λίστα → το payload φέρει την τιμή του μοντέλου αυτούσια, όπως στο D13', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: [] });
+
+    await harness.execute(
+      context(),
+      createTicketDecision({ priority: 'High' }),
+    );
+
+    expect(ticketPayload(harness.desk).priority).toBe('High');
+  });
+
+  it('απούσα λίστα → καμία μετάφραση, ίδια συμπεριφορά με την κενή', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: undefined });
+
+    await harness.execute(
+      context(),
+      createTicketDecision({ priority: 'Medium' }),
+    );
+
+    expect(ticketPayload(harness.desk).priority).toBe('Medium');
+  });
+
+  it('λίστα δύο σκαλιών → το payload φέρει το zohoPriority του critical, όχι το key', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: PRIORITIES });
+
+    await harness.execute(
+      context(),
+      createTicketDecision({ priority: 'critical' }),
+    );
+
+    expect(ticketPayload(harness.desk).priority).toBe('Urgent');
+    expect(ticketPayload(harness.desk).priority).not.toBe('critical');
+  });
+
+  /** Δεύτερο σκαλί ρητά, ώστε να μην περνά από τύχη λόγω σειράς της λίστας. */
+  it('λίστα δύο σκαλιών → το payload φέρει το zohoPriority του routine', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: PRIORITIES });
+
+    await harness.execute(
+      context(),
+      createTicketDecision({ priority: 'routine' }),
+    );
+
+    expect(ticketPayload(harness.desk).priority).toBe('Low');
+  });
+
+  it('key εκτός λίστας → σφάλμα που λέει ποιο key γύρισε το μοντέλο και ποια ήταν διαθέσιμα', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: PRIORITIES });
+
+    await expect(
+      harness.execute(context(), createTicketDecision({ priority: 'High' })),
+    ).rejects.toThrow(PriorityMismatchError);
+
+    await expect(
+      harness.execute(context(), createTicketDecision({ priority: 'High' })),
+    ).rejects.toThrow(/High/);
+
+    await expect(
+      harness.execute(context(), createTicketDecision({ priority: 'High' })),
+    ).rejects.toThrow(/routine.*critical|critical.*routine/);
+  });
+
+  it('key εκτός λίστας → καμία κλήση createTicket ούτε createContact', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: PRIORITIES });
+
+    await expect(
+      harness.execute(context(), createTicketDecision({ priority: 'άγνωστο' })),
+    ).rejects.toThrow(PriorityMismatchError);
+
+    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+    expect(harness.desk.createContact).not.toHaveBeenCalled();
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Ποτέ σιωπηλή πτώση στην πρώτη τιμή ή σε προεπιλογή (D31): η ασυμφωνία
+   * σημαίνει ότι το μοντέλο αγνόησε το structured output, και αυτό είναι λόγος
+   * ανθρώπινου ελέγχου — όχι λόγος να μαντέψουμε.
+   */
+  it('key εκτός λίστας → κανένα fallback στο πρώτο σκαλί', async () => {
+    const harness = await createHarness({ zohoDeskPriorities: PRIORITIES });
+
+    await expect(
+      harness.execute(context(), createTicketDecision({ priority: 'High' })),
+    ).rejects.toThrow(PriorityMismatchError);
+
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+  });
+
+  it('shadow mode: καμία κλήση προς το Desk ανεξάρτητα από τη λίστα προτεραιοτήτων', async () => {
+    const harness = await createHarness({
+      shadowMode: true,
+      zohoDeskPriorities: PRIORITIES,
+    });
+
+    const result = await harness.execute(
+      context(),
+      createTicketDecision({ priority: 'critical' }),
+    );
+
+    expect(result.executed).toBe(false);
+    for (const mock of harness.allMocks) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('ActStage — CREATE_TICKET, επαφή', () => {
   it('δεν δημιουργεί επαφή όταν το email αντιστοιχεί σε υπάρχουσα', async () => {
     const harness = await createHarness();
@@ -778,7 +907,8 @@ describe('ActStage — CREATE_TICKET, payload', () => {
     expect(description).not.toContain('<script>');
   });
 
-  it('περνά το priority αυτούσιο, χωρίς μετάφραση', async () => {
+  /** Χωρίς ρυθμισμένες προτεραιότητες ισχύει το D13: καμία μετάφραση. */
+  it('περνά το priority αυτούσιο όταν δεν υπάρχει λίστα προτεραιοτήτων', async () => {
     const harness = await createHarness();
 
     await harness.execute(
@@ -1114,6 +1244,32 @@ describe('ActStage — deskWritesEnabled: false (D29)', () => {
         }),
       ),
     ).rejects.toThrow(/αποκλίνουν/);
+
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Ίδια απαίτηση, ένα σκαλί πιο κάτω (D31 πάνω στο D29): και η μετάφραση
+   * προτεραιότητας είναι καθαρή αναζήτηση χωρίς δίκτυο, οπότε η λάθος
+   * αντιστοίχιση οφείλει να φανεί **στη δοκιμή**, όχι την πρώτη μέρα σε
+   * production.
+   */
+  it('CREATE_TICKET: προτεραιότητα εκτός λίστας σκάει κανονικά, όπως στην πλήρη λειτουργία', async () => {
+    const harness = await createHarness({
+      deskWritesEnabled: false,
+      zohoDeskPriorities: [
+        {
+          key: 'critical',
+          label: 'Κρίσιμο',
+          description: 'Πλήρης διακοπή',
+          zohoPriority: 'Urgent',
+        },
+      ],
+    });
+
+    await expect(
+      harness.execute(context(), createTicketDecision({ priority: 'High' })),
+    ).rejects.toThrow(PriorityMismatchError);
 
     expect(harness.desk.createTicket).not.toHaveBeenCalled();
   });

@@ -104,6 +104,7 @@ describe('SettingsController', () => {
   let verifyFolders: jest.Mock;
   let verifyModel: jest.Mock;
   let listDepartments: jest.Mock;
+  let listTicketPriorities: jest.Mock;
   let readiness: ReadinessResult;
 
   const get = (path: string) =>
@@ -143,6 +144,10 @@ describe('SettingsController', () => {
       { id: 'DEP-1', name: 'Support', isDefault: true },
       { id: 'DEP-2', name: 'Sales', isDefault: false },
     ]);
+    // Το picklist του demo org, όπως το είδε ζωντανά το T76 (D31).
+    listTicketPriorities = jest
+      .fn()
+      .mockResolvedValue(['High', 'Medium', 'Normal']);
 
     const moduleRef = await Test.createTestingModule({
       controllers: [SettingsController],
@@ -162,7 +167,10 @@ describe('SettingsController', () => {
         { provide: ReadinessService, useValue: { check, invalidate } },
         { provide: SettingsRepository, useValue: { history } },
         { provide: ZohoMailClient, useValue: { verifyFolders } },
-        { provide: ZohoDeskClient, useValue: { listDepartments } },
+        {
+          provide: ZohoDeskClient,
+          useValue: { listDepartments, listTicketPriorities },
+        },
         {
           provide: OpenRouterClient,
           useValue: { verifyModelSupportsStructuredOutputs: verifyModel },
@@ -581,6 +589,199 @@ describe('SettingsController', () => {
       expect(update).not.toHaveBeenCalled();
     });
 
+    /**
+     * D31/T76: το `zohoPriority` κάθε γραμμής είναι ελεύθερο κείμενο, και ένα
+     * τυπογραφικό εκεί δεν χαλάει σήμανση — **απορρίπτει κάθε `createTicket`**
+     * μέχρι να το προσέξει άνθρωπος. Γι' αυτό, σε αντίθεση με τους στόχους των
+     * κανόνων του D28, το picklist ρωτιέται ζωντανά τη στιγμή του PUT.
+     */
+    it('έγκυρη λίστα προτεραιοτήτων περνά με μία μόνο κλήση listTicketPriorities', async () => {
+      await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'High',
+            },
+            {
+              key: 'routine',
+              label: 'Συνήθης',
+              description: 'Ερωτήσεις χωρίς επείγοντα χαρακτήρα.',
+              zohoPriority: 'Normal',
+            },
+            {
+              key: 'medium',
+              label: 'Μεσαία',
+              description: 'Ενοχλητικό αλλά όχι μπλοκαριστικό.',
+              zohoPriority: 'Medium',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(listTicketPriorities).toHaveBeenCalledTimes(1);
+      expect(listTicketPriorities).toHaveBeenCalledWith('ORG-1');
+    });
+
+    it('προτεραιότητα εκτός picklist → 422 PRIORITY_NOT_IN_ORG με το key και τις επιτρεπτές τιμές', async () => {
+      const response = await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'Urgent',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(body.problems).toHaveLength(1);
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'PRIORITY_NOT_IN_ORG',
+        setting: 'zohoDeskPriorities',
+      });
+      expect(body.problems?.[0].detail).toContain('urgent');
+      expect(body.problems?.[0].detail).toContain('Urgent');
+      // Οι τιμές που δέχεται το org: χωρίς αυτές ο χειριστής μαντεύει.
+      expect(body.problems?.[0].detail).toContain('High');
+      expect(body.problems?.[0].detail).toContain('Normal');
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('δύο άκυρες προτεραιότητες αναφέρονται και οι δύο, με μία κλήση', async () => {
+      const response = await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'Urgent',
+            },
+            {
+              key: 'routine',
+              label: 'Συνήθης',
+              description: 'Ερωτήσεις χωρίς επείγοντα χαρακτήρα.',
+              zohoPriority: 'Normal',
+            },
+            {
+              key: 'low',
+              label: 'Χαμηλή',
+              description: 'Μπορεί να περιμένει.',
+              zohoPriority: 'Low',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      const details = (body.problems ?? []).map((problem) => problem.detail);
+      expect(details).toHaveLength(2);
+      expect(details.join(' ')).toContain('urgent');
+      expect(details.join(' ')).toContain('low');
+      expect(details.join(' ')).not.toContain('routine');
+      expect(listTicketPriorities).toHaveBeenCalledTimes(1);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('αποτυχία του Desk δεν μπλοκάρει την αποθήκευση των προτεραιοτήτων (D19)', async () => {
+      listTicketPriorities.mockRejectedValue(new Error('timeout'));
+
+      await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'Urgent',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(update).toHaveBeenCalled();
+    });
+
+    /**
+     * D19 χωρίς έκπτωση: κενό picklist (πεδίο απόν στο org, scope που λείπει)
+     * σημαίνει «δεν ξέρω», όχι «όλα άκυρα». Μπλοκάρει μόνο το βέβαιο όχι.
+     */
+    it('κενό picklist δεν μπλοκάρει την αποθήκευση', async () => {
+      listTicketPriorities.mockResolvedValue([]);
+
+      await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'Οτιδήποτε',
+            },
+          ],
+        },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(update).toHaveBeenCalled();
+    });
+
+    it('κενή λίστα προτεραιοτήτων δεν προκαλεί καμία κλήση', async () => {
+      await put({
+        values: { zohoDeskPriorities: [] },
+        expectedVersion: 3,
+      }).expect(200);
+
+      expect(listTicketPriorities).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalled();
+    });
+
+    /**
+     * Το υποψήφιο snapshot, όχι το αποθηκευμένο (D19): αλλαγή org επικυρώνει
+     * τις **υπάρχουσες** γραμμές ως προς το **νέο** picklist.
+     */
+    it('αλλαγή org ελέγχει τις αποθηκευμένες προτεραιότητες στο νέο org', async () => {
+      stored = {
+        ...CONFIGURED,
+        zohoDeskPriorities: [
+          {
+            key: 'urgent',
+            label: 'Επείγον',
+            description: 'Πλήρης διακοπή υπηρεσίας.',
+            zohoPriority: 'High',
+          },
+        ],
+      };
+      listTicketPriorities.mockResolvedValue(['Low', 'Normal', 'Urgent']);
+
+      const response = await put({
+        values: {
+          zohoDeskOrgId: 'ORG-2',
+          zohoDeskDefaultDepartmentId: 'DEP-1',
+        },
+        expectedVersion: 3,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(listTicketPriorities).toHaveBeenCalledWith('ORG-2');
+      expect(
+        body.problems?.some(
+          (problem) => problem.code === 'PRIORITY_NOT_IN_ORG',
+        ),
+      ).toBe(true);
+      expect(update).not.toHaveBeenCalled();
+    });
+
     it('αποτυχία του Desk δεν μπλοκάρει την αποθήκευση της λίστας (D19)', async () => {
       listDepartments.mockRejectedValue(new Error('timeout'));
 
@@ -690,6 +891,7 @@ describe('SettingsController', () => {
       expect(verifyFolders).not.toHaveBeenCalled();
       expect(verifyModel).not.toHaveBeenCalled();
       expect(listDepartments).not.toHaveBeenCalled();
+      expect(listTicketPriorities).not.toHaveBeenCalled();
     });
 
     /**

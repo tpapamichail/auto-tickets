@@ -15,6 +15,7 @@ import {
 } from '../../processing/pipeline.types';
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SkippedRule,
 } from '../../config/settings.schema';
 import { Classification } from './classification.schema';
@@ -35,6 +36,9 @@ const NO_DEPARTMENTS: DepartmentMapping[] = [];
 
 /** Η διαμόρφωση «κανένας κανόνας τακτοποίησης» — ό,τι ίσχυε πριν το T64. */
 const NO_SKIPPED_RULES: SkippedRule[] = [];
+
+/** Η διαμόρφωση «καμία ρύθμιση προτεραιοτήτων» — το picklist του D13. */
+const NO_PRIORITIES: PriorityMapping[] = [];
 
 /** Κείμενο που **δεν** επιτρέπεται ποτέ να φύγει προς το LLM. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -113,6 +117,9 @@ function settingsStub(overrides: ConfigOverrides = {}): LlmClassifierSettings {
     zohoDeskDepartments: NO_DEPARTMENTS,
     // Το ίδιο για τους κανόνες τακτοποίησης (T64): προεπιλογή «όπως πριν».
     zohoMailSkippedRules: NO_SKIPPED_RULES,
+    // Και για τα σκαλιά προτεραιότητας (T77): κενή λίστα σημαίνει το picklist
+    // του D13, δηλαδή η συμπεριφορά που ίσχυε πριν.
+    zohoDeskPriorities: NO_PRIORITIES,
   };
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
@@ -690,6 +697,102 @@ describe('LlmClassifierService — κανόνες τακτοποίησης SKIPP
   });
 });
 
+describe('LlmClassifierService — σκαλιά προτεραιότητας (D31)', () => {
+  /** Τρία σκαλιά, όπως θα τα όριζε ο διαχειριστής (T75). */
+  const PRIORITIES: PriorityMapping[] = [
+    {
+      key: 'routine',
+      label: 'Συνήθης',
+      description: 'συνήθη αιτήματα χωρίς χρονική πίεση',
+      zohoPriority: 'Χαμηλή',
+    },
+    {
+      key: 'critical',
+      label: 'Κρίσιμη',
+      description: 'πλήρης διακοπή υπηρεσίας ή ζήτημα ασφαλείας',
+      zohoPriority: 'Επείγουσα',
+    },
+  ];
+
+  /** Ταξινόμηση της διαμόρφωσης «με προτεραιότητες»: `key`, ποτέ τιμή Desk. */
+  function gradedJson(overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      ...VALID_CLASSIFICATION,
+      priority: 'critical',
+      ...overrides,
+    });
+  }
+
+  function gradedHarness(config: ConfigOverrides = {}): Promise<Harness> {
+    return createHarness({ zohoDeskPriorities: PRIORITIES, ...config });
+  }
+
+  it('δέχεται το key της ρύθμισης και βγάζει κανονικά CREATE_TICKET', async () => {
+    const { service, complete } = await gradedHarness();
+    complete.mockResolvedValue(completion(gradedJson()));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  it('στέλνει στο μοντέλο τα key και τις περιγραφές, ποτέ τις τιμές του Desk', async () => {
+    const { service, complete } = await gradedHarness();
+    complete.mockResolvedValue(completion(gradedJson()));
+
+    await service.classify(context());
+
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+    for (const priority of PRIORITIES) {
+      expect(payload).toContain(priority.key);
+      expect(payload).toContain(priority.description);
+      expect(payload).not.toContain(priority.zohoPriority);
+    }
+  });
+
+  it('priority εκτός enum πιάνεται από το schema ως LLM_INVALID_OUTPUT', async () => {
+    const { service, complete } = await gradedHarness();
+    complete.mockResolvedValue(completion(gradedJson({ priority: 'High' })));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
+  });
+
+  /**
+   * Η εγγύηση της αβλαβούς μετάβασης (D31): χωρίς ρύθμιση, το payload και η
+   * απόφαση είναι ό,τι ήταν με το D13.
+   */
+  it('με κενή λίστα το μοντέλο βλέπει το picklist του D13 και το High περνά', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion(classificationJson({ priority: 'High' })),
+    );
+
+    const decision = await service.classify(context());
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+    expect(payload).toContain('Normal');
+    expect(payload).toContain('Medium');
+    expect(payload).toContain('High');
+  });
+
+  it('γράφει στο audit το key της ρύθμισης, αυτούσιο', async () => {
+    const { service, complete, append } = await gradedHarness();
+    complete.mockResolvedValue(completion(gradedJson()));
+
+    await service.classify(context());
+
+    expect(append.mock.calls[0][0].parsedResult).toMatchObject({
+      priority: 'critical',
+    });
+  });
+});
+
 describe('LlmClassifierService — ασφάλεια εισόδου', () => {
   it('στέλνει στο LLM μόνο το redacted κείμενο, ποτέ το πλήρες σώμα', async () => {
     const { service, complete } = await createHarness();
@@ -1001,15 +1104,16 @@ describe('LlmClassifierService — audit', () => {
   /**
    * Η D20 άλλαξε τον τρόπο παραγωγής του prompt, οπότε το audit πρέπει να
    * ξεχωρίζει τα «πριν» από τα «μετά» — αλλιώς η επαναχρησιμοποίηση του
-   * `llm` stage θα δεχόταν ταξινόμηση που βγήκε με άλλο συμβόλαιο.
+   * `llm` stage θα δεχόταν ταξινόμηση που βγήκε με άλλο συμβόλαιο. Η D31 τον
+   * άλλαξε ξανά, στη γραμμή του `priority`: `v3` → `v4`.
    */
-  it('γράφει promptVersion v3 στο audit', async () => {
+  it('γράφει promptVersion v4 στο audit', async () => {
     const { service, complete, append } = await createHarness();
     complete.mockResolvedValue(completion(classificationJson()));
 
     await service.classify(context());
 
-    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v3' });
+    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v4' });
   });
 
   it('γράφει το settingsVersion του snapshot που ταξίδεψε με το context (D17, T30)', async () => {

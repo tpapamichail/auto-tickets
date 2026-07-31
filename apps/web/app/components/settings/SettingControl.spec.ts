@@ -101,6 +101,47 @@ describe('SettingControl — dispatch ανά τύπο', () => {
     ).toBe(true);
   });
 
+  /**
+   * D31: το control δένει στον **τύπο**, όχι στο κλειδί — καμία ρύθμιση δεν
+   * αναφέρεται με το όνομά της στο web.
+   */
+  it('priority-mapping-list → ο πίνακας προτεραιοτήτων, ακόμη και με κλειδί άσχετο με προτεραιότητες', async () => {
+    const wrapper = await mount(
+      { key: 'openRouterAppTitle', control: { type: 'priority-mapping-list' } },
+      [],
+    );
+
+    expect(
+      wrapper.find('[data-testid="control-priority-mapping-list"]').exists(),
+    ).toBe(true);
+  });
+
+  it('priority-mapping-list περνά τις τιμές του org στο "discovery" της γραμμής', async () => {
+    const wrapper = await mount(
+      { key: 'openRouterAppTitle', control: { type: 'priority-mapping-list' } },
+      [
+        {
+          key: 'urgent',
+          label: 'Επείγον',
+          description: 'Ο πελάτης έχει σταματήσει να δουλεύει.',
+          zohoPriority: 'High',
+        },
+      ],
+      {
+        discovery: {
+          status: 'ready',
+          options: [{ value: 'High', label: 'High' }],
+          error: null,
+        },
+      },
+    );
+
+    expect(wrapper.find('[data-testid="priority-select"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="priority-free-input"]').exists()).toBe(
+      false,
+    );
+  });
+
   it('skipped-rule-list → η λίστα κανόνων τακτοποίησης (D28)', async () => {
     const wrapper = await mount(
       { key: 'zohoMailSkippedRules', control: { type: 'skipped-rule-list' } },

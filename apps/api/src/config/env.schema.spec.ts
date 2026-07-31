@@ -56,6 +56,8 @@ function validEnv(): Record<string, string> {
     ZOHO_DESK_DEFAULT_DEPARTMENT_ID: 'default-department-id',
     ZOHO_DESK_DEPARTMENTS:
       '[{"key":"sales","label":"Πωλήσεις","description":"Τιμές και παραγγελίες.","zohoDepartmentId":"DEP-1"}]',
+    ZOHO_DESK_PRIORITIES:
+      '[{"key":"urgent","label":"Επείγον","description":"Πλήρης διακοπή υπηρεσίας.","zohoPriority":"High"}]',
 
     TOKEN_ENCRYPTION_KEY: 'a'.repeat(64),
 

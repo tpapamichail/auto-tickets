@@ -107,6 +107,7 @@ describe('API ρυθμίσεων (e2e)', () => {
   let listFolders: jest.Mock;
   let listOrganizations: jest.Mock;
   let listDepartments: jest.Mock;
+  let listTicketPriorities: jest.Mock;
   let listModels: jest.Mock;
 
   /** Οι τιμές του περιβάλλοντος πριν τα tests — επιστρέφονται στο τέλος. */
@@ -162,6 +163,10 @@ describe('API ρυθμίσεων (e2e)', () => {
     listDepartments = jest
       .fn()
       .mockResolvedValue([{ id: 'DEP-1', name: 'Support', isDefault: true }]);
+    // Το picklist `priority` του demo org, όπως το είδε ζωντανά το T76 (D31).
+    listTicketPriorities = jest
+      .fn()
+      .mockResolvedValue(['High', 'Medium', 'Normal']);
     listModels = jest.fn().mockResolvedValue([
       {
         id: 'vendor/model-x',
@@ -198,7 +203,11 @@ describe('API ρυθμίσεων (e2e)', () => {
         },
         {
           provide: ZohoDeskClient,
-          useValue: { listOrganizations, listDepartments },
+          useValue: {
+            listOrganizations,
+            listDepartments,
+            listTicketPriorities,
+          },
         },
         {
           provide: OpenRouterClient,
@@ -283,6 +292,7 @@ describe('API ρυθμίσεων (e2e)', () => {
       '/admin/discovery/mail/folders',
       '/admin/discovery/desk/organizations',
       '/admin/discovery/desk/departments',
+      '/admin/discovery/desk/priorities',
       '/admin/discovery/llm/models',
     ])('GET %s → 401', async (path) => {
       await request(app.getHttpServer()).get(path).expect(401);
@@ -640,6 +650,146 @@ describe('API ρυθμίσεων (e2e)', () => {
   });
 
   /**
+   * D31 (αναθεώρηση του D13): η δυναμική λίστα προτεραιοτήτων — το σχήμα και
+   * οι ρυθμίσεις του T75, μαζί με το ζωντανό validation «ανήκει στο picklist
+   * του Desk» του T76 (`PRIORITY_NOT_IN_ORG`), πάνω σε αληθινή Mongo.
+   */
+  describe('αντιστοίχιση προτεραιοτήτων (T75/D31)', () => {
+    const PRIORITIES = [
+      {
+        key: 'urgent',
+        label: 'Επείγον',
+        description: 'Πλήρης διακοπή υπηρεσίας ή απώλεια δεδομένων.',
+        zohoPriority: 'High',
+      },
+      {
+        key: 'routine',
+        label: 'Συνήθης',
+        description: 'Ερωτήσεις χωρίς επείγοντα χαρακτήρα.',
+        zohoPriority: 'Normal',
+      },
+    ];
+
+    it('πριν γραφτεί τίποτα, η λίστα είναι κενή — «όπως πριν» (D13)', async () => {
+      const body = await currentSettings();
+
+      expect(body.values.zohoDeskPriorities).toEqual([]);
+    });
+
+    it('PUT γράφει τη λίστα, το GET την επιστρέφει αυτούσια', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoDeskPriorities: PRIORITIES },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.version).toBe(before.version + 1);
+      expect(saved.values.zohoDeskPriorities).toEqual(PRIORITIES);
+
+      const reread = await currentSettings();
+      expect(reread.values.zohoDeskPriorities).toEqual(PRIORITIES);
+      expect(reread.resolvedFrom.zohoDeskPriorities).toBe('db');
+    });
+
+    it('το ιστορικό γράφει τη μεταβολή με from/to ως πραγματικά arrays', async () => {
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const change = history.entries
+        .flatMap((entry) => entry.changes)
+        .find((entry) => entry.key === 'zohoDeskPriorities');
+
+      expect(Array.isArray(change?.from)).toBe(true);
+      expect(Array.isArray(change?.to)).toBe(true);
+      expect(change).toEqual({
+        key: 'zohoDeskPriorities',
+        from: [],
+        to: PRIORITIES,
+        fromSource: 'default',
+      });
+    });
+
+    /** Το `hasOwn` μοτίβο του T34, ίδιο με τα τμήματα (T37). */
+    it('ρητή κενή λίστα γράφεται και δεν πέφτει πίσω στο default', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoDeskPriorities: [] },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.values.zohoDeskPriorities).toEqual([]);
+      expect(saved.resolvedFrom.zohoDeskPriorities).toBe('db');
+
+      const reread = await currentSettings();
+      expect(reread.values.zohoDeskPriorities).toEqual([]);
+      expect(reread.resolvedFrom.zohoDeskPriorities).toBe('db');
+    });
+
+    /**
+     * T76: το βέβαιο «όχι» μπλοκάρει (D19). Λάθος `zohoPriority` δεν χαλάει
+     * σήμανση — απορρίπτει **κάθε** `createTicket`, οπότε δεν φτάνει ποτέ στη
+     * βάση: εδώ αποδεικνύεται με αληθινή ανάγνωση μετά το 422.
+     */
+    it('τιμή εκτός του picklist του org → 422 PRIORITY_NOT_IN_ORG, τίποτα δεν γράφεται', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'Urgent',
+            },
+          ],
+        },
+        expectedVersion: before.version,
+      }).expect(422);
+      const body = response.body as ErrorBody;
+
+      expect(listTicketPriorities).toHaveBeenCalledWith('ORG-1');
+      expect(body.problems?.[0]).toMatchObject({
+        code: 'PRIORITY_NOT_IN_ORG',
+        setting: 'zohoDeskPriorities',
+      });
+      expect(body.problems?.[0].detail).toContain('urgent');
+      expect(body.problems?.[0].detail).toContain('High, Medium, Normal');
+
+      const after = await currentSettings();
+      expect(after.version).toBe(before.version);
+      expect(after.values.zohoDeskPriorities).toEqual([]);
+    });
+
+    /** D19 χωρίς έκπτωση: «δεν ξέρω» δεν είναι «όχι». */
+    it('απροσπέλαστο Desk δεν εμποδίζει την αποθήκευση της λίστας', async () => {
+      listTicketPriorities.mockRejectedValueOnce(new Error('timeout'));
+      const before = await currentSettings();
+
+      const response = await put({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: 'Πλήρης διακοπή υπηρεσίας.',
+              zohoPriority: 'Urgent',
+            },
+          ],
+        },
+        expectedVersion: before.version,
+      }).expect(200);
+
+      expect((response.body as SettingsViewBody).version).toBe(
+        before.version + 1,
+      );
+    });
+  });
+
+  /**
    * D24: η έκβαση μπορεί να δηλωθεί με **ετικέτα** αντί για μετακίνηση. Εδώ
    * αποδεικνύεται ολόκληρη η αλυσίδα πάνω σε αληθινή Mongo: το «λείπει
    * προορισμός» μπλοκάρει πριν γραφτεί τίποτα, και μια πλήρης ρύθμιση σε
@@ -730,6 +880,9 @@ describe('API ρυθμίσεων (e2e)', () => {
       const departments = await get(
         '/admin/discovery/desk/departments?orgId=ORG-1',
       ).expect(200);
+      const priorities = await get(
+        '/admin/discovery/desk/priorities?orgId=ORG-1',
+      ).expect(200);
       const models = await get('/admin/discovery/llm/models').expect(200);
 
       expect(accounts.body).toEqual([
@@ -744,6 +897,12 @@ describe('API ρυθμίσεων (e2e)', () => {
       ]);
       expect(departments.body).toEqual([
         { id: 'DEP-1', name: 'Support', isDefault: true },
+      ]);
+      // D31/T76: το picklist `priority` του org, ως επιλογές για τη φόρμα.
+      expect(priorities.body).toEqual([
+        { value: 'High' },
+        { value: 'Medium' },
+        { value: 'Normal' },
       ]);
       // Και τα δύο μοντέλα, με σημαία — κανένα δεν φιλτράρεται. Το κόστος
       // φτάνει στο UI ανά εκατομμύριο tokens, ή `null` όταν δεν το ξέρουμε.

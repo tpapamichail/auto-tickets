@@ -33,3 +33,18 @@ export interface DeskDepartmentWire {
   readonly name: string;
   readonly isDefault?: boolean;
 }
+
+/**
+ * Ένα πεδίο του `GET /api/v1/organizationFields?module=tickets`, με **μόνο**
+ * ό,τι διαβάζουμε. Η απάντηση κουβαλά δεκάδες ακόμη κλειδιά (`displayLabel`,
+ * `type`, `isMandatory`, `id`, `maxLength`…) — κανένα δεν μας αφορά.
+ *
+ * Το κλειδί κάθε επιτρεπτής τιμής είναι το **`value`** (επαληθευμένο ζωντανά
+ * στο demo org `919565358`, 2026-07-31 — D15: ρωτάμε το API, δεν διαβάζουμε
+ * γι' αυτό). Το `scripts/zoho-discover.mjs` γράφει `v.value ?? v.name ??
+ * String(v)`· μόνο το πρώτο σκέλος αντιστοιχεί σε πραγματική απάντηση.
+ */
+export interface DeskOrganizationFieldWire {
+  readonly apiName?: string;
+  readonly allowedValues?: readonly { readonly value?: string }[];
+}

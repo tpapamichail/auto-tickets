@@ -1,12 +1,14 @@
-import type { ClassificationPriority } from '../../../classification/llm/classification.schema';
-
 /**
  * Payload για `POST /api/v1/tickets`.
  *
- * `priority` είναι ο ίδιος τύπος `'Normal' | 'Medium' | 'High'` του LLM
- * classifier (D13) — περνά **αυτούσιος**, καμία μετάφραση. Το reuse του
- * τύπου (αντί για ξεχωριστό literal union εδώ) εγγυάται ότι τα δύο άκρα
- * δεν μπορούν ποτέ να αποκλίνουν.
+ * `priority` είναι **`string`** (D31): το picklist `priority` του Desk δεν
+ * είναι σταθερά του Zoho — κάθε οργανισμός το παραμετροποιεί. Με κενή
+ * `zohoDeskPriorities` η τιμή εξακολουθεί να είναι μία από τις τρεις του D13
+ * και περνά αυτούσια από το LLM· με ορισμένη λίστα είναι το `zohoPriority`
+ * που επέλεξε το `act` stage. Ο παλιός στενός τύπος
+ * (`ClassificationPriority`) θα ήταν πλέον ψέμα σε αυτό το άκρο, και το
+ * αντίτιμο το γράφει ρητά το D31: «το `priority` παύει να είναι σταθερά που ο
+ * compiler ελέγχει».
  *
  * **Δεν υπάρχει πεδίο `category`** (D4) — το Desk ticket δεν το έχει· η
  * δική μας κατηγορία (taxonomy) περνά ως tag, ποτέ ως πεδίο.
@@ -23,7 +25,7 @@ export interface CreateTicketInput {
   readonly contactId: string;
   readonly subject: string;
   readonly description: string;
-  readonly priority: ClassificationPriority;
+  readonly priority: string;
 }
 
 /** Ό,τι επιστρέφει το Desk μετά τη δημιουργία ticket. */
@@ -32,7 +34,8 @@ export interface DeskTicket {
   readonly ticketNumber?: string;
   readonly subject: string;
   readonly status?: string;
-  readonly priority: ClassificationPriority;
+  /** Ό,τι γύρισε το Desk — δικό του picklist, δικό του λεξιλόγιο (D31). */
+  readonly priority: string;
   readonly departmentId: string;
   readonly contactId: string;
   readonly tags?: readonly string[];

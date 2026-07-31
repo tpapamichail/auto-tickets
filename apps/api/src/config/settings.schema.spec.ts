@@ -9,7 +9,11 @@ import {
   readSettingsFromEnv,
   settingsSchema,
 } from './settings.schema';
-import type { DepartmentMapping, SkippedRule } from './settings.schema';
+import type {
+  DepartmentMapping,
+  PriorityMapping,
+  SkippedRule,
+} from './settings.schema';
 
 /** Πλήρες, έγκυρο σετ λειτουργικών ρυθμίσεων — η βάση κάθε test. */
 function validSettings(): Record<string, unknown> {
@@ -295,6 +299,189 @@ describe('zohoDeskDepartments — αντιστοίχιση τμημάτων', ()
   it('απορρίπτει ό,τι δεν είναι λίστα', () => {
     expect(messages('sales,tech')).toEqual([
       'πρέπει να είναι λίστα από τμήματα',
+    ]);
+  });
+});
+
+/**
+ * D31 (αναθεώρηση του D13): η δυναμική λίστα προτεραιοτήτων. Ίδιο μοτίβο
+ * δεδομένων με το `zohoDeskDepartments` (D20) — το `zohoPriority` όμως είναι
+ * **ελεύθερο κείμενο**, όχι enum: δεν ξέρουμε τι picklist έχει το org του
+ * πελάτη. Το ζωντανό validation «ανήκει στο picklist» είναι δουλειά του T76.
+ */
+describe('zohoDeskPriorities — αντιστοίχιση προτεραιοτήτων (D31)', () => {
+  const URGENT: PriorityMapping = {
+    key: 'urgent',
+    label: 'Επείγον',
+    description: 'Πλήρης διακοπή υπηρεσίας ή απώλεια δεδομένων.',
+    zohoPriority: 'High',
+  };
+  const ROUTINE: PriorityMapping = {
+    key: 'routine',
+    label: 'Συνήθης',
+    description: 'Ερωτήσεις χωρίς επείγοντα χαρακτήρα.',
+    zohoPriority: 'Normal',
+  };
+  const FOLLOW_UP: PriorityMapping = {
+    key: 'follow-up',
+    label: 'Παρακολούθηση',
+    description: 'Χρειάζεται συνέχεια αλλά όχι άμεση ενέργεια.',
+    zohoPriority: 'Medium',
+  };
+
+  const withPriorities = (priorities: unknown) => ({
+    ...validSettings(),
+    zohoDeskPriorities: priorities,
+  });
+
+  const messages = (priorities: unknown): string[] =>
+    messagesFor(withPriorities(priorities), 'zohoDeskPriorities');
+
+  it('δέχεται λίστα τριών προτεραιοτήτων αυτούσια', () => {
+    const result = settingsSchema.parse(
+      withPriorities([URGENT, ROUTINE, FOLLOW_UP]),
+    );
+
+    // Η ανάθεση είναι και έλεγχος τύπου: το `PriorityMapping` που θα
+    // καταναλώσουν τα T77/T78 δεν επιτρέπεται να αποκλίνει από το schema.
+    const priorities: PriorityMapping[] = result.zohoDeskPriorities;
+
+    expect(priorities).toEqual([URGENT, ROUTINE, FOLLOW_UP]);
+  });
+
+  it('η απουσία του κλειδιού δίνει κενή λίστα, όχι undefined', () => {
+    const result = settingsSchema.parse(validSettings());
+
+    expect(result.zohoDeskPriorities).toEqual([]);
+    expect(SETTINGS_DEFAULTS.zohoDeskPriorities).toEqual([]);
+  });
+
+  it('δέχεται ρητή κενή λίστα — «όπως πριν» (D13) είναι έγκυρη επιλογή', () => {
+    expect(settingsSchema.parse(withPriorities([])).zohoDeskPriorities).toEqual(
+      [],
+    );
+  });
+
+  it('απορρίπτει διπλό key με ελληνικό μήνυμα', () => {
+    expect(messages([URGENT, { ...ROUTINE, key: 'urgent' }])).toEqual([
+      'τα key των προτεραιοτήτων πρέπει να είναι μοναδικά',
+    ]);
+  });
+
+  it('δέχεται δύο key που δείχνουν στην ίδια τιμή του Desk', () => {
+    const result = settingsSchema.parse(
+      withPriorities([URGENT, { ...ROUTINE, zohoPriority: 'High' }]),
+    );
+
+    expect(result.zohoDeskPriorities).toHaveLength(2);
+  });
+
+  it('απορρίπτει κενή περιγραφή — χωρίς αυτήν το LLM δεν έχει βάση να επιλέξει', () => {
+    expect(messages([{ ...URGENT, description: '' }])).toEqual([
+      'η περιγραφή της προτεραιότητας είναι υποχρεωτική',
+    ]);
+    expect(
+      messages([{ key: 'urgent', label: 'Επείγον', zohoPriority: 'High' }]),
+    ).toEqual(['η περιγραφή της προτεραιότητας είναι υποχρεωτική']);
+  });
+
+  it.each([
+    ['κεφαλαία', 'Urgent'],
+    ['κενά', 'urgent now'],
+    ['αρχικό ψηφίο', '2urgent'],
+    ['ελληνικά', 'επείγον'],
+    ['κενό', ''],
+  ])('απορρίπτει άκυρη μορφή key (%s)', (_case, key) => {
+    expect(messages([{ ...URGENT, key }])).toEqual([
+      'το key πρέπει να ξεκινά με πεζό λατινικό γράμμα και να περιέχει μόνο πεζά, ψηφία, - ή _',
+    ]);
+  });
+
+  it('απορρίπτει key πάνω από 32 χαρακτήρες', () => {
+    expect(messages([{ ...URGENT, key: 'a'.repeat(33) }])).toEqual([
+      'το key δεν μπορεί να ξεπερνά τους 32 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει κενό label και label πάνω από 60 χαρακτήρες', () => {
+    expect(messages([{ ...URGENT, label: '' }])).toEqual([
+      'το όνομα της προτεραιότητας είναι υποχρεωτικό',
+    ]);
+    expect(messages([{ ...URGENT, label: 'α'.repeat(61) }])).toEqual([
+      'το όνομα της προτεραιότητας δεν μπορεί να ξεπερνά τους 60 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει περιγραφή πάνω από 200 χαρακτήρες', () => {
+    expect(messages([{ ...URGENT, description: 'α'.repeat(201) }])).toEqual([
+      'η περιγραφή της προτεραιότητας δεν μπορεί να ξεπερνά τους 200 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει κενό zohoPriority', () => {
+    expect(messages([{ ...URGENT, zohoPriority: '' }])).toEqual([
+      'η τιμή της προτεραιότητας στο Zoho Desk είναι υποχρεωτική',
+    ]);
+  });
+
+  it('δέχεται ελεύθερο κείμενο στο zohoPriority — δεν ξέρουμε το picklist του πελάτη (D31)', () => {
+    const custom = { ...URGENT, zohoPriority: 'Κρίσιμο' };
+
+    expect(
+      settingsSchema.parse(withPriorities([custom])).zohoDeskPriorities,
+    ).toEqual([custom]);
+  });
+
+  it('απορρίπτει zohoPriority πάνω από 60 χαρακτήρες', () => {
+    expect(messages([{ ...URGENT, zohoPriority: 'a'.repeat(61) }])).toEqual([
+      'η τιμή της προτεραιότητας στο Zoho Desk δεν μπορεί να ξεπερνά τους 60 χαρακτήρες',
+    ]);
+  });
+
+  it('απορρίπτει πάνω από 10 προτεραιότητες', () => {
+    const many = Array.from({ length: 11 }, (_value, index) => ({
+      ...URGENT,
+      key: `priority-${index}`,
+    }));
+
+    expect(messages(many)).toEqual([
+      'δεν μπορούν να οριστούν πάνω από 10 προτεραιότητες',
+    ]);
+  });
+
+  it('απορρίπτει ό,τι δεν είναι λίστα', () => {
+    expect(messages('urgent')).toEqual([
+      'πρέπει να είναι λίστα από προτεραιότητες',
+    ]);
+  });
+
+  it('δεν είναι υποχρεωτική ρύθμιση', () => {
+    expect(REQUIRED_SETTINGS).not.toContain('zohoDeskPriorities');
+    expect(SETTINGS_DEFINITION.zohoDeskPriorities.required).toBe(false);
+  });
+
+  it('διαβάζει έγκυρο JSON από το env (D17)', () => {
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_DESK_PRIORITIES: JSON.stringify([URGENT]),
+    });
+
+    expect(issues).toEqual([]);
+    expect(values.zohoDeskPriorities).toEqual([URGENT]);
+  });
+
+  it('άκυρο JSON στο env γίνεται issue, όχι exception', () => {
+    const { values, issues } = readSettingsFromEnv({
+      ZOHO_DESK_PRIORITIES: '{όχι JSON',
+      POLL_MAX_PAGES: '7',
+    });
+
+    expect(values).toEqual({ pollMaxPages: 7 });
+    expect(issues).toEqual([
+      {
+        setting: 'zohoDeskPriorities',
+        env: 'ZOHO_DESK_PRIORITIES',
+        message: 'πρέπει να είναι λίστα από προτεραιότητες',
+      },
     ]);
   });
 });
@@ -934,6 +1121,7 @@ describe('SETTINGS_FORM_SCHEMA', () => {
     expect(controlOf('zohoDeskDepartments')?.type).toBe(
       'department-mapping-list',
     );
+    expect(controlOf('zohoDeskPriorities')?.type).toBe('priority-mapping-list');
     expect(controlOf('shadowMode')?.type).toBe('boolean');
     expect(controlOf('llmDepartmentConfidenceThreshold')).toMatchObject({
       type: 'number',

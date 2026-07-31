@@ -4,6 +4,7 @@ import {
 } from '../../common/text/sanitizer';
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SkippedRule,
 } from '../../config/settings.schema';
 import {
@@ -98,6 +99,66 @@ const tidiedJsonSchema = buildClassificationJsonSchema(
   SKIPPED_RULES,
 );
 const tidiedSystemPrompt = buildSystemPrompt(NO_DEPARTMENTS, SKIPPED_RULES);
+
+/** Η διαμόρφωση «καμία ρύθμιση προτεραιοτήτων» — το D13, που μένει προεπιλογή. */
+const NO_PRIORITIES: readonly PriorityMapping[] = [];
+
+/**
+ * Τρία σκαλιά προτεραιότητας (D31), με τη σειρά που θα τα έγραφε ο
+ * διαχειριστής. Τα `zohoPriority` είναι εδώ **ακριβώς** για να αποδειχθεί ότι
+ * δεν φτάνουν πουθενά — ίδιος λόγος με τα Zoho IDs των τμημάτων. Είναι
+ * ελληνικά επίτηδες: ένα org με ελληνικό picklist είναι το σενάριο που γέννησε
+ * την απόφαση.
+ */
+const PRIORITIES: readonly PriorityMapping[] = [
+  {
+    key: 'routine',
+    label: 'Συνήθης',
+    description: 'συνήθη αιτήματα χωρίς χρονική πίεση',
+    zohoPriority: 'Χαμηλή',
+  },
+  {
+    key: 'blocking',
+    label: 'Εμποδίζει',
+    description: 'ο πελάτης δεν μπορεί να συνεχίσει τη δουλειά του',
+    zohoPriority: 'Κανονική',
+  },
+  {
+    key: 'critical',
+    label: 'Κρίσιμη',
+    description: 'πλήρης διακοπή υπηρεσίας ή ζήτημα ασφαλείας',
+    zohoPriority: 'Επείγουσα',
+  },
+];
+
+const PRIORITY_KEYS = PRIORITIES.map((priority) => priority.key);
+const ZOHO_PRIORITIES = PRIORITIES.map((priority) => priority.zohoPriority);
+
+const gradedSchema = buildClassificationSchema(
+  NO_DEPARTMENTS,
+  NO_RULES,
+  PRIORITIES,
+);
+const gradedJsonSchema = buildClassificationJsonSchema(
+  NO_DEPARTMENTS,
+  NO_RULES,
+  PRIORITIES,
+);
+const gradedSystemPrompt = buildSystemPrompt(
+  NO_DEPARTMENTS,
+  NO_RULES,
+  PRIORITIES,
+);
+
+/**
+ * Η γραμμή του D13, **αυτούσια**. Με κενή λίστα το prompt οφείλει να την έχει
+ * byte-προς-byte: κάθε αλλαγή εδώ αλλάζει σιωπηλά κάθε ταξινόμηση σε κάθε
+ * περιβάλλον που δεν έχει ρυθμίσει προτεραιότητες.
+ */
+const LEGACY_PRIORITY_LINE =
+  '- priority, μία από: Normal | Medium | High. Normal για συνήθη αιτήματα, ' +
+  'Medium όταν εμποδίζεται η εργασία του πελάτη, High σε πλήρη διακοπή ' +
+  'υπηρεσίας ή ζήτημα ασφαλείας.';
 
 const tidiedClassification = {
   isSupportRequest: false,
@@ -223,11 +284,13 @@ function buildWithBody(
   body: string,
   departments: readonly DepartmentMapping[] = NO_DEPARTMENTS,
   skippedRules: readonly SkippedRule[] = NO_RULES,
+  priorities: readonly PriorityMapping[] = NO_PRIORITIES,
 ) {
   return buildClassificationPrompt(
     { from: 'pelatis@example.com', subject: 'Βοήθεια', body },
     departments,
     skippedRules,
+    priorities,
     fixedNonce,
   );
 }
@@ -722,6 +785,208 @@ describe('buildSystemPrompt — με ρύθμιση τμημάτων (D20)', () 
   });
 });
 
+describe('buildClassificationSchema — με ρύθμιση προτεραιοτήτων (D31)', () => {
+  /** Ταξινόμηση της διαμόρφωσης «με προτεραιότητες»: `key`, ποτέ τιμή Desk. */
+  const gradedClassification = {
+    ...validClassification,
+    priority: 'critical',
+  };
+
+  /** Τα `options` του enum, όποια κι αν είναι η διαμόρφωση. */
+  function priorityOptions(schema: {
+    shape: Record<string, unknown>;
+  }): readonly string[] {
+    const priority = schema.shape.priority as { options: readonly string[] };
+    return [...priority.options];
+  }
+
+  it('με κενή λίστα το enum παραμένει το CLASSIFICATION_PRIORITIES του D13', () => {
+    expect(priorityOptions(baseSchema)).toEqual([...CLASSIFICATION_PRIORITIES]);
+    expect(
+      priorityOptions(
+        buildClassificationSchema(NO_DEPARTMENTS, NO_RULES, NO_PRIORITIES),
+      ),
+    ).toEqual([...CLASSIFICATION_PRIORITIES]);
+  });
+
+  it('το enum περιέχει ακριβώς τα key της ρύθμισης, με τη σειρά της', () => {
+    expect(priorityOptions(gradedSchema)).toEqual(PRIORITY_KEYS);
+  });
+
+  it('δέχεται ταξινόμηση με key της ρύθμισης', () => {
+    expect(gradedSchema.safeParse(gradedClassification).success).toBe(true);
+  });
+
+  it('απορρίπτει το High του D13 όταν δεν είναι key της ρύθμισης', () => {
+    expect(
+      gradedSchema.safeParse({ ...gradedClassification, priority: 'High' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('απορρίπτει την τιμή του Desk στη θέση του key — δεν είναι τιμή του enum', () => {
+    expect(
+      gradedSchema.safeParse({
+        ...gradedClassification,
+        priority: PRIORITIES[2].zohoPriority,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('εξηγεί στα ελληνικά γιατί απέρριψε τιμή εκτός των key', () => {
+    const result = gradedSchema.safeParse({
+      ...gradedClassification,
+      priority: 'κάτι άλλο',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0].message).toContain('προτεραιότητ');
+  });
+
+  it('το πεδίο priority υπάρχει και στις δύο διαμορφώσεις — αλλάζει μόνο το enum', () => {
+    expect(Object.keys(baseSchema.shape)).toContain('priority');
+    expect(Object.keys(gradedSchema.shape)).toContain('priority');
+    expect(Object.keys(gradedSchema.shape)).toEqual(
+      Object.keys(baseSchema.shape),
+    );
+  });
+
+  it('παραμένει strictObject — άγνωστο κλειδί απορρίπτεται και με προτεραιότητες', () => {
+    expect(
+      gradedSchema.safeParse({ ...gradedClassification, άγνωστο: 'κάτι' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('συνυπάρχει με τμήματα και κανόνες — οι τρεις λίστες είναι ανεξάρτητες', () => {
+    const allSchema = buildClassificationSchema(
+      DEPARTMENTS,
+      SKIPPED_RULES,
+      PRIORITIES,
+    );
+
+    expect(priorityOptions(allSchema)).toEqual(PRIORITY_KEYS);
+    expect(
+      allSchema.safeParse({
+        ...routedClassification,
+        priority: 'blocking',
+        skippedRule: SKIPPED_RULE_NONE,
+        skippedRuleConfidence: 0.2,
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe('buildClassificationJsonSchema — με ρύθμιση προτεραιοτήτων (D31)', () => {
+  const priorityProperty = (schema: { properties: Record<string, unknown> }) =>
+    schema.properties.priority as { enum?: string[]; description?: string };
+
+  it('με κενή λίστα παράγει ακριβώς το schema που ίσχυε πριν το T77', () => {
+    expect(
+      buildClassificationJsonSchema(NO_DEPARTMENTS, NO_RULES, NO_PRIORITIES),
+    ).toEqual(LEGACY_JSON_SCHEMA);
+  });
+
+  it('το enum του priority έχει ακριβώς τα key της ρύθμισης, με τη σειρά της', () => {
+    expect(priorityProperty(gradedJsonSchema).enum).toEqual(PRIORITY_KEYS);
+  });
+
+  it('περνά τις περιγραφές της ρύθμισης στο description του πεδίου', () => {
+    for (const priority of PRIORITIES) {
+      expect(priorityProperty(gradedJsonSchema).description).toContain(
+        priority.description,
+      );
+    }
+  });
+
+  it('καμία τιμή του Desk δεν εμφανίζεται στο schema', () => {
+    const serialized = JSON.stringify(gradedJsonSchema);
+
+    for (const zohoPriority of ZOHO_PRIORITIES) {
+      expect(serialized).not.toContain(zohoPriority);
+    }
+  });
+
+  it('δεν αλλάζει ούτε τη σειρά ούτε το πλήθος των πεδίων', () => {
+    expect(Object.keys(gradedJsonSchema.properties)).toEqual(
+      Object.keys(baseJsonSchema.properties),
+    );
+    expect([...gradedJsonSchema.required]).toEqual([
+      ...baseJsonSchema.required,
+    ]);
+    expect(gradedJsonSchema.additionalProperties).toBe(false);
+  });
+
+  it('δεν περιέχει keywords που απορρίπτει το strict structured output', () => {
+    const serialized = JSON.stringify(gradedJsonSchema);
+
+    for (const keyword of ['minimum', 'maximum', 'pattern', 'format']) {
+      expect(serialized).not.toContain(`"${keyword}"`);
+    }
+  });
+});
+
+describe('buildSystemPrompt — με ρύθμιση προτεραιοτήτων (D31)', () => {
+  it('με κενή λίστα κρατά αυτούσια τη γραμμή του D13', () => {
+    expect(baseSystemPrompt).toContain(LEGACY_PRIORITY_LINE);
+    expect(buildSystemPrompt(NO_DEPARTMENTS, NO_RULES, NO_PRIORITIES)).toBe(
+      baseSystemPrompt,
+    );
+  });
+
+  it('αναφέρει κάθε key και κάθε περιγραφή της ρύθμισης αυτούσια', () => {
+    for (const priority of PRIORITIES) {
+      expect(gradedSystemPrompt).toContain(priority.key);
+      expect(gradedSystemPrompt).toContain(priority.description);
+    }
+  });
+
+  it('αντικαθιστά τη γραμμή του D13 — το μοντέλο δεν βλέπει δύο λίστες', () => {
+    expect(gradedSystemPrompt).not.toContain(LEGACY_PRIORITY_LINE);
+    for (const priority of CLASSIFICATION_PRIORITIES) {
+      expect(gradedSystemPrompt).not.toContain(`${priority} για συνήθη`);
+    }
+  });
+
+  it('καμία τιμή του Desk δεν εμφανίζεται στο prompt', () => {
+    for (const zohoPriority of ZOHO_PRIORITIES) {
+      expect(gradedSystemPrompt).not.toContain(zohoPriority);
+    }
+
+    const built = buildWithBody('γεια', NO_DEPARTMENTS, NO_RULES, PRIORITIES);
+    for (const zohoPriority of ZOHO_PRIORITIES) {
+      expect(built.system).not.toContain(zohoPriority);
+      expect(built.user).not.toContain(zohoPriority);
+    }
+  });
+
+  it('το prompt μιας ρύθμισης είναι σταθερό — παραμένει cacheable prefix', () => {
+    expect(buildSystemPrompt(NO_DEPARTMENTS, NO_RULES, PRIORITIES)).toBe(
+      gradedSystemPrompt,
+    );
+    expect(
+      buildWithBody('πρώτο', NO_DEPARTMENTS, NO_RULES, PRIORITIES).system,
+    ).toBe(gradedSystemPrompt);
+    expect(
+      buildWithBody('δεύτερο', NO_DEPARTMENTS, NO_RULES, PRIORITIES).system,
+    ).toBe(gradedSystemPrompt);
+  });
+
+  it('κρατά τις προτεραιότητες στο system μέρος — καμία διαρροή στο user μήνυμα', () => {
+    const built = buildWithBody(
+      'routine blocking critical',
+      NO_DEPARTMENTS,
+      NO_RULES,
+      PRIORITIES,
+    );
+
+    for (const priority of PRIORITIES) {
+      expect(built.system).toContain(priority.description);
+      expect(built.user).not.toContain(priority.description);
+    }
+  });
+});
+
 describe('buildClassificationJsonSchema — παράγεται από το zod', () => {
   const property = (key: string) =>
     baseJsonSchema.properties[key] as {
@@ -791,18 +1056,21 @@ describe('buildClassificationJsonSchema — παράγεται από το zod',
 
 describe('buildClassificationPrompt — δομή', () => {
   /**
-   * `v3` **σε κάθε περίπτωση**, ακόμη και με κενές λίστες: άλλαξε ο τρόπος
-   * παραγωγής του prompt (D20, D28) και το audit πρέπει να ξεχωρίζει τα «πριν»
-   * από τα «μετά», αλλιώς μια επανάληψη θα επαναχρησιμοποιούσε ταξινόμηση που
-   * βγήκε με άλλο συμβόλαιο.
+   * `v4` **σε κάθε περίπτωση**, ακόμη και με κενές λίστες: άλλαξε ο τρόπος
+   * παραγωγής του prompt (D20, D28, τώρα D31) και το audit πρέπει να ξεχωρίζει
+   * τα «πριν» από τα «μετά», αλλιώς μια επανάληψη θα επαναχρησιμοποιούσε
+   * ταξινόμηση που βγήκε με άλλο συμβόλαιο.
    */
   it('εκθέτει σταθερή έκδοση prompt για το audit trail', () => {
-    expect(PROMPT_VERSION).toBe('v3');
+    expect(PROMPT_VERSION).toBe('v4');
     expect(buildWithBody('γεια').promptVersion).toBe(PROMPT_VERSION);
-    expect(buildWithBody('γεια', DEPARTMENTS).promptVersion).toBe('v3');
+    expect(buildWithBody('γεια', DEPARTMENTS).promptVersion).toBe('v4');
     expect(
       buildWithBody('γεια', NO_DEPARTMENTS, SKIPPED_RULES).promptVersion,
-    ).toBe('v3');
+    ).toBe('v4');
+    expect(
+      buildWithBody('γεια', NO_DEPARTMENTS, NO_RULES, PRIORITIES).promptVersion,
+    ).toBe('v4');
   });
 
   it('το system prompt είναι σταθερό ανεξάρτητα από το input (cacheable)', () => {
@@ -811,6 +1079,7 @@ describe('buildClassificationPrompt — δομή', () => {
       { from: 'allos@example.com', subject: 'Άλλο', body: 'δεύτερο email' },
       NO_DEPARTMENTS,
       NO_RULES,
+      NO_PRIORITIES,
       () => 'cafebabecafebabe',
     );
 
@@ -853,6 +1122,7 @@ describe('buildClassificationPrompt — δομή', () => {
       },
       NO_DEPARTMENTS,
       NO_RULES,
+      NO_PRIORITIES,
       fixedNonce,
     );
 
@@ -873,8 +1143,18 @@ describe('buildClassificationPrompt — δομή', () => {
   it('παράγει διαφορετικό nonce σε κάθε κλήση με τον προεπιλεγμένο generator', () => {
     const input = { from: 'a@b.gr', subject: 's', body: 'b' };
 
-    const first = buildClassificationPrompt(input, NO_DEPARTMENTS, NO_RULES);
-    const second = buildClassificationPrompt(input, NO_DEPARTMENTS, NO_RULES);
+    const first = buildClassificationPrompt(
+      input,
+      NO_DEPARTMENTS,
+      NO_RULES,
+      NO_PRIORITIES,
+    );
+    const second = buildClassificationPrompt(
+      input,
+      NO_DEPARTMENTS,
+      NO_RULES,
+      NO_PRIORITIES,
+    );
 
     expect(first.nonce).not.toBe(second.nonce);
     expect(first.nonce).toMatch(/^[0-9a-f]{16,}$/);
@@ -885,6 +1165,7 @@ describe('buildClassificationPrompt — δομή', () => {
       { from: '', subject: '', body: '' },
       NO_DEPARTMENTS,
       NO_RULES,
+      NO_PRIORITIES,
       fixedNonce,
     );
 

@@ -46,6 +46,9 @@ const DEPARTMENTS = [
   { id: 'DEP-2', name: 'Sales', isDefault: false },
 ];
 
+/** Το picklist `priority` του demo org, όπως το είδε ζωντανά το T76. */
+const PRIORITIES = ['High', 'Medium', 'Normal'];
+
 const MODELS = [
   {
     id: 'vendor/model-x',
@@ -77,6 +80,7 @@ describe('DiscoveryController', () => {
   let listLabels: jest.Mock;
   let listOrganizations: jest.Mock;
   let listDepartments: jest.Mock;
+  let listTicketPriorities: jest.Mock;
   let listModels: jest.Mock;
 
   const get = (path: string) =>
@@ -90,6 +94,7 @@ describe('DiscoveryController', () => {
     listLabels = jest.fn().mockResolvedValue(LABELS);
     listOrganizations = jest.fn().mockResolvedValue(ORGANIZATIONS);
     listDepartments = jest.fn().mockResolvedValue(DEPARTMENTS);
+    listTicketPriorities = jest.fn().mockResolvedValue(PRIORITIES);
     listModels = jest.fn().mockResolvedValue(MODELS);
 
     const moduleRef = await Test.createTestingModule({
@@ -106,7 +111,11 @@ describe('DiscoveryController', () => {
         },
         {
           provide: ZohoDeskClient,
-          useValue: { listOrganizations, listDepartments },
+          useValue: {
+            listOrganizations,
+            listDepartments,
+            listTicketPriorities,
+          },
         },
         { provide: OpenRouterClient, useValue: { listModels } },
       ],
@@ -128,6 +137,7 @@ describe('DiscoveryController', () => {
       '/admin/discovery/mail/labels',
       '/admin/discovery/desk/organizations',
       '/admin/discovery/desk/departments',
+      '/admin/discovery/desk/priorities',
       '/admin/discovery/llm/models',
     ])('χωρίς bearer → 401 (%s)', async (path) => {
       await request(app.getHttpServer()).get(path).expect(401);
@@ -220,6 +230,53 @@ describe('DiscoveryController', () => {
       );
 
       expect(listDepartments).toHaveBeenCalledWith('919565358');
+    });
+
+    /**
+     * D31/T76: το `priority` είναι picklist του org, όχι σταθερά. Ο χειριστής
+     * επιλέγει τιμή από λίστα αντί να την πληκτρολογεί — ένα τυπογραφικό εκεί
+     * απορρίπτει **κάθε** `createTicket`.
+     */
+    it('priorities → οι επιτρεπτές τιμές του picklist, ως επιλογές', async () => {
+      const response = await get('/admin/discovery/desk/priorities').expect(
+        200,
+      );
+
+      expect(response.body).toEqual([
+        { value: 'High' },
+        { value: 'Medium' },
+        { value: 'Normal' },
+      ]);
+      expect(listTicketPriorities).toHaveBeenCalledWith(undefined);
+    });
+
+    it('περνά το ?orgId= ώστε το UI να δείχνει τιμές πριν σωθεί το org', async () => {
+      await get('/admin/discovery/desk/priorities?orgId=919565358').expect(200);
+
+      expect(listTicketPriorities).toHaveBeenCalledWith('919565358');
+    });
+
+    it('δεύτερη κλήση στις προτεραιότητες εξυπηρετείται από το cache', async () => {
+      await get('/admin/discovery/desk/priorities').expect(200);
+      const second = await get('/admin/discovery/desk/priorities').expect(200);
+
+      expect(listTicketPriorities).toHaveBeenCalledTimes(1);
+      expect(second.body).toEqual([
+        { value: 'High' },
+        { value: 'Medium' },
+        { value: 'Normal' },
+      ]);
+    });
+
+    /** Κανόνας 1 του controller: καμία αποτυχία δεν γίνεται κενή λίστα. */
+    it('αποτυχία του Desk → 502 με ρητή αιτία, ποτέ κενή λίστα', async () => {
+      listTicketPriorities.mockRejectedValue(new Error('boom'));
+
+      const response = await get('/admin/discovery/desk/priorities').expect(
+        502,
+      );
+
+      expect((response.body as ErrorBody).message).toMatch(/Zoho Desk/);
     });
   });
 

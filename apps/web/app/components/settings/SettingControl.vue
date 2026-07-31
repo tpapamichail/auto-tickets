@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SettingsFormField,
   SkippedRule,
 } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import DepartmentMappingList from '~/components/settings/DepartmentMappingList.vue';
+import PriorityMappingList from '~/components/settings/PriorityMappingList.vue';
 import SkippedRuleList from '~/components/settings/SkippedRuleList.vue';
 import StringListInput from '~/components/settings/StringListInput.vue';
 import { discoverySourceOf, type DiscoveryEntry } from '~/stores/discovery';
@@ -116,6 +118,10 @@ const departmentsValue = computed(() =>
     : [],
 );
 
+const prioritiesValue = computed(() =>
+  Array.isArray(props.modelValue) ? (props.modelValue as PriorityMapping[]) : [],
+);
+
 const skippedRulesValue = computed(() =>
   Array.isArray(props.modelValue) ? (props.modelValue as SkippedRule[]) : [],
 );
@@ -200,6 +206,15 @@ function update(value: unknown): void {
         :model-value="departmentsValue"
         :discovery="discovery"
         data-testid="control-department-mapping-list"
+        @update:model-value="update($event)"
+        @refresh="emit('refresh')"
+      />
+
+      <PriorityMappingList
+        v-else-if="control.type === 'priority-mapping-list'"
+        :model-value="prioritiesValue"
+        :discovery="discovery"
+        data-testid="control-priority-mapping-list"
         @update:model-value="update($event)"
         @refresh="emit('refresh')"
       />

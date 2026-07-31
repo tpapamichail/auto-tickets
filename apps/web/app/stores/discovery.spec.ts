@@ -378,6 +378,37 @@ describe('useDiscoveryStore', () => {
     expect(options[1]?.hint).toBeUndefined();
   });
 
+  /**
+   * D31: το picklist του Desk δεν δίνει ταυτότητα στην επιλογή — η ίδια η τιμή
+   * είναι και κλειδί και ετικέτα, και αυτή ακριβώς η συμβολοσειρά ταξιδεύει
+   * στο `zohoPriority`.
+   */
+  it('οι προτεραιότητες του org γίνονται επιλογές με την τιμή ως ετικέτα', async () => {
+    const mock = stubFetch(() =>
+      Promise.resolve([{ value: 'High' }, { value: 'Normal' }]),
+    );
+    const store = useDiscoveryStore();
+
+    await store.load('deskPriorities', 'org-1');
+
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/desk/priorities', {
+      query: { orgId: 'org-1' },
+    });
+    expect(store.entry('deskPriorities', 'org-1').options).toEqual([
+      { value: 'High', label: 'High' },
+      { value: 'Normal', label: 'Normal' },
+    ]);
+  });
+
+  it('χωρίς οργανισμό δεν ζητούνται προτεραιότητες — δεν υπάρχει ερώτηση να γίνει', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+    const store = useDiscoveryStore();
+
+    await store.load('deskPriorities');
+
+    expect(mock).not.toHaveBeenCalled();
+  });
+
   it('αποτυχία κρατά το μήνυμα του api και δηλώνεται ρητά — η φόρμα θα πέσει σε ελεύθερη εισαγωγή', async () => {
     stubFetch(() =>
       Promise.reject(

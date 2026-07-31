@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SkippedRule,
 } from '../../config/settings.schema';
 import {
@@ -20,7 +21,7 @@ import {
  * έκδοση. Γράφεται σε κάθε `classification_audit` record ώστε να ξέρουμε με
  * ποιο prompt βγήκε κάθε απόφαση.
  */
-export const PROMPT_VERSION = 'v3';
+export const PROMPT_VERSION = 'v4';
 
 /** Το tag του block δεδομένων. */
 export const EMAIL_BLOCK_TAG = 'email_content';
@@ -80,21 +81,33 @@ const categoryLines = CLASSIFICATION_CATEGORIES.map(
 const priorityList = CLASSIFICATION_PRIORITIES.join(' | ');
 
 /**
+ * Η γραμμή του D13 — η **προεπιλογή**, όταν δεν έχουν οριστεί προτεραιότητες.
+ * Ζει σε δική της σταθερά ώστε το «κενή λίστα σημαίνει όπως πριν» (D31) να
+ * είναι ένα `if` και όχι δύο αντίγραφα κειμένου που μπορούν να αποκλίνουν.
+ */
+const DEFAULT_PRIORITY_LINE =
+  `- priority, μία από: ${priorityList}. Normal για συνήθη αιτήματα, Medium ` +
+  'όταν εμποδίζεται η εργασία του πελάτη, High σε πλήρη διακοπή υπηρεσίας ή ' +
+  'ζήτημα ασφαλείας.';
+
+/**
  * Χτίζεται από **ρύθμιση**, ποτέ από input χρήστη ούτε από τον nonce.
  *
  * Τίμημα του T38 (D20): το caching prefix παύει να είναι καθολικά σταθερό —
- * αλλάζει όταν αλλάξει η λίστα τμημάτων. Παραμένει σταθερό για κάθε πρακτικό
- * σκοπό (η λίστα αλλάζει από άνθρωπο, όχι ανά email), οπότε το
+ * αλλάζει όταν αλλάξει η λίστα τμημάτων, των κανόνων ή των προτεραιοτήτων
+ * (τρίτη πηγή μεταβολής, D31). Παραμένει σταθερό για κάθε πρακτικό σκοπό (οι
+ * λίστες αλλάζουν από άνθρωπο, όχι ανά email), οπότε το
  * `OPENROUTER_ENABLE_PROMPT_CACHE` (D10) εξακολουθεί να έχει νόημα.
  *
  * Η ουσιαστική εγγύηση **δεν** αλλάζει: καμία συμβολοσειρά από το email δεν
- * φτάνει ποτέ εδώ. Οι λίστες τμημάτων και κανόνων είναι έμπιστες ρυθμίσεις, το
- * `PromptInput` είναι μη έμπιστα δεδομένα — γι' αυτό ταξιδεύουν σε ξεχωριστές
- * παραμέτρους.
+ * φτάνει ποτέ εδώ. Οι λίστες τμημάτων, κανόνων και προτεραιοτήτων είναι
+ * έμπιστες ρυθμίσεις, το `PromptInput` είναι μη έμπιστα δεδομένα — γι' αυτό
+ * ταξιδεύουν σε ξεχωριστές παραμέτρους.
  */
 export function buildSystemPrompt(
   departments: readonly DepartmentMapping[],
   skippedRules: readonly SkippedRule[] = [],
+  priorities: readonly PriorityMapping[] = [],
 ): string {
   return `Είσαι ταξινομητής εισερχόμενων email για ελληνική εταιρεία web hosting.
 Ο μόνος σου ρόλος είναι να κρίνεις αν ένα email είναι αίτημα υποστήριξης και να το περιγράψεις δομημένα.
@@ -111,7 +124,7 @@ export function buildSystemPrompt(
 - confidence: πόσο σίγουρος είσαι για το isSupportRequest, από 0 έως 1. Χαμηλό confidence είναι αποδεκτή και επιθυμητή απάντηση όταν το μήνυμα είναι ασαφές — μη φουσκώνεις τη βεβαιότητά σου.
 - category, μία από:
 ${categoryLines}
-- priority, μία από: ${priorityList}. Normal για συνήθη αιτήματα, Medium όταν εμποδίζεται η εργασία του πελάτη, High σε πλήρη διακοπή υπηρεσίας ή ζήτημα ασφαλείας.
+${prioritySection(priorities)}
 - suggestedSubject: τίτλος ticket σε μία γραμμή, έως ${CLASSIFICATION_LIMITS.suggestedSubject} χαρακτήρες, στη γλώσσα του email.
 - summary: περίληψη έως ${CLASSIFICATION_LIMITS.summary} χαρακτήρες, στη γλώσσα του email.
 - reasoning: σύντομη αιτιολόγηση στα ελληνικά, έως ${CLASSIFICATION_LIMITS.reasoning} χαρακτήρες.
@@ -119,6 +132,25 @@ ${categoryLines}
 
 ΜΟΡΦΗ ΑΠΑΝΤΗΣΗΣ
 Απαντάς αποκλειστικά με ένα JSON object που ακολουθεί το δοσμένο schema, χωρίς markdown, χωρίς σχόλια, χωρίς επιπλέον πεδία.`;
+}
+
+/**
+ * Η γραμμή του `priority`. Σε αντίθεση με τα τμήματα και τους κανόνες, εδώ δεν
+ * προστίθεται τμήμα κειμένου: το πεδίο **υπάρχει πάντα** και η γραμμή του
+ * αντικαθίσταται (D31). Με κενή λίστα είναι αυτούσια η γραμμή του D13.
+ */
+function prioritySection(priorities: readonly PriorityMapping[]): string {
+  if (priorities.length === 0) {
+    return DEFAULT_PRIORITY_LINE;
+  }
+
+  // Ίδια μορφή με τις `categoryLines`: `key` και `description` αυτούσια, ποτέ
+  // το `zohoPriority` — η τιμή του Desk δεν λέει τίποτα στο μοντέλο.
+  const priorityLines = priorities
+    .map((priority) => `- ${priority.key}: ${priority.description}`)
+    .join('\n');
+
+  return `- priority, μία από:\n${priorityLines}`;
 }
 
 /**
@@ -173,12 +205,15 @@ ${ruleLines}
  * `PromptInput`, γιατί είναι έμπιστη και μπαίνει στο system μέρος.
  * @param skippedRules η ρύθμιση κανόνων τακτοποίησης (D28) — για τον ίδιο
  * λόγο επίσης ξεχωριστή παράμετρος.
+ * @param priorities η ρύθμιση προτεραιοτήτων (D31) — ομοίως έμπιστη ρύθμιση,
+ * ομοίως ξεχωριστή παράμετρος από τα δεδομένα του email.
  * @param generateNonce injectable ώστε τα tests να είναι ντετερμινιστικά.
  */
 export function buildClassificationPrompt(
   input: PromptInput,
   departments: readonly DepartmentMapping[],
   skippedRules: readonly SkippedRule[] = [],
+  priorities: readonly PriorityMapping[] = [],
   generateNonce: NonceGenerator = defaultNonceGenerator,
 ): BuiltPrompt {
   const nonce = generateNonce();
@@ -204,11 +239,15 @@ export function buildClassificationPrompt(
   ].join('\n');
 
   return {
-    system: buildSystemPrompt(departments, skippedRules),
+    system: buildSystemPrompt(departments, skippedRules, priorities),
     user,
     promptVersion: PROMPT_VERSION,
     nonce,
     schemaName: CLASSIFICATION_SCHEMA_NAME,
-    jsonSchema: buildClassificationJsonSchema(departments, skippedRules),
+    jsonSchema: buildClassificationJsonSchema(
+      departments,
+      skippedRules,
+      priorities,
+    ),
   };
 }

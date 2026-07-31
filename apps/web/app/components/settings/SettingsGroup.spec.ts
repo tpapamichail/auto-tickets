@@ -177,6 +177,51 @@ describe('SettingsGroup', () => {
     );
   });
 
+  /**
+   * Το `key` του πεδίου είναι επίτηδες άσχετο με προτεραιότητες: η πηγή
+   * discovery προκύπτει από το `control.type`, ποτέ από το όνομα της ρύθμισης
+   * — καμία ρύθμιση δεν αναφέρεται με το κλειδί της μέσα στο `apps/web`.
+   */
+  it('η αντιστοίχιση προτεραιοτήτων παίρνει το picklist του επιλεγμένου οργανισμού (D31)', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'openRouterAppTitle',
+          label: 'Αντιστοίχιση προτεραιοτήτων',
+          group: 'zohoDesk',
+          control: { type: 'priority-mapping-list' },
+          required: false,
+        }),
+      ],
+      { zohoDeskOrgId: 'org-7' },
+    );
+
+    expect(mock).toHaveBeenCalledWith('/api/admin/discovery/desk/priorities', {
+      query: { orgId: 'org-7' },
+    });
+  });
+
+  it('χωρίς επιλεγμένο οργανισμό δεν ζητούνται προτεραιότητες', async () => {
+    const mock = stubFetch(() => Promise.resolve([]));
+
+    await mount(
+      [
+        field({
+          key: 'openRouterAppTitle',
+          label: 'Αντιστοίχιση προτεραιοτήτων',
+          group: 'zohoDesk',
+          control: { type: 'priority-mapping-list' },
+          required: false,
+        }),
+      ],
+      {},
+    );
+
+    expect(mock).not.toHaveBeenCalled();
+  });
+
   it('η λίστα κανόνων τακτοποίησης ζητά ταυτόχρονα φακέλους και ετικέτες για τον ίδιο λογαριασμό (D28)', async () => {
     const mock = stubFetch(() => Promise.resolve([]));
 

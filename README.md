@@ -371,6 +371,59 @@ schema) — το env υπάρχει για ομοιομορφία (D17), όπω�
   κλείνει το `/health/ready`· γίνεται ορατό ως warning (`MOVE_FAILED` /
   `LABEL_FAILED`) στα logs του act stage τη στιγμή που εφαρμόζεται.
 
+### 7β. Αντιστοίχιση προτεραιοτήτων του Desk — προαιρετική (D31)
+
+Το `priority` δεν είναι σταθερά του Zoho Desk: είναι **picklist που κάθε
+οργανισμός παραμετροποιεί**. Το demo org δέχεται `High | Medium | Normal`
+(D13), αλλά ένα άλλο org μπορεί να έχει `Low | Normal | Urgent`, ελληνικά
+labels, ή πέντε σκαλιά — και τότε **κάθε** `createTicket` θα απορριπτόταν.
+
+Η ρύθμιση `ZOHO_DESK_PRIORITIES` λύνει ακριβώς αυτό, με το μοτίβο των τμημάτων
+(D20) και των κανόνων τακτοποίησης (D28): λίστα από
+`{key, label, description, zohoPriority}`. Το μοντέλο βλέπει **μόνο** τα `key`
+με τις περιγραφές τους — ποτέ την τιμή του Desk· η μετάφραση
+`key` → `zohoPriority` γίνεται στο `act`.
+
+```json
+[
+  {
+    "key": "urgent",
+    "label": "Επείγον",
+    "description": "Πλήρης διακοπή υπηρεσίας — ο πελάτης δεν μπορεί να δουλέψει.",
+    "zohoPriority": "High"
+  },
+  {
+    "key": "normal",
+    "label": "Κανονικό",
+    "description": "Αίτημα που δεν εμποδίζει τη λειτουργία του πελάτη.",
+    "zohoPriority": "Normal"
+  }
+]
+```
+
+**Κενή λίστα σημαίνει «όπως πριν»**, όχι «καμία προτεραιότητα»: το μοντέλο
+κρίνει με `Normal | Medium | High` και η τιμή πάει **αυτούσια** στο Desk,
+ακριβώς όπως πριν το D31. Κανένα υπάρχον περιβάλλον δεν αλλάζει συμπεριφορά
+χωρίς ρητή ενέργεια ανθρώπου.
+
+Ρυθμίζεται κανονικά από τη φόρμα (`/settings`, ομάδα «Zoho Desk»), όπου κάθε
+γραμμή διαλέγει το `zohoPriority` της από **λίστα με τις πραγματικές τιμές του
+org** (`GET /admin/discovery/desk/priorities`). Αν η λίστα δεν έρθει —λείπει το
+scope `Desk.settings.READ`, το org δεν εκθέτει το πεδίο, ή δεν απάντησε το
+δίκτυο— το πεδίο πέφτει σε **ελεύθερο κείμενο** με ορατή εξήγηση αντί να
+κλειδώσει. Αυτό που χάνεται είναι το dropdown και το ζωντανό validation, **όχι
+η ίδια η ρύθμιση** (D19: «δεν ξέρω» δεν είναι «όχι»).
+
+Δύο πράγματα που αξίζει να ξέρεις:
+
+- **Λάθος τιμή μπλοκάρεται στην αποθήκευση.** Το PUT ρωτά το picklist του org
+  και απορρίπτει με `422 PRIORITY_NOT_IN_ORG`, λέγοντας ποιο `key` φταίει και
+  ποιες τιμές δέχεται το org. Ο έλεγχος καλύπτει τη στιγμή του PUT: αν αλλάξει
+  το picklist από το Desk **μετά**, θα φανεί στην πρώτη αποτυχία δημιουργίας.
+- **`key` εκτός λίστας σημαίνει `NEEDS_REVIEW`.** Αν το μοντέλο γυρίσει `key`
+  που δεν υπάρχει στη ρύθμιση, το `act` δεν μαντεύει προεπιλογή — το μήνυμα
+  πάει σε ανθρώπινο έλεγχο, όπως και στην ασυμφωνία τμήματος (D20).
+
 ### 8. OpenRouter
 
 Το `OPENROUTER_MODEL` **πρέπει** να είναι μοντέλο που δηλώνει
@@ -465,12 +518,14 @@ POLLER_ENABLED=false pnpm dev         # ή: POLLER_ENABLED=false pnpm start:prod
 
 1. Άνοιξε το **<http://localhost:3001/settings>**.
 2. Η φόρμα παράγεται από το schema του api — κάθε ρύθμιση με την περιγραφή της.
-   Όπου υπάρχει discovery (λογαριασμοί, φάκελοι, orgs, τμήματα, μοντέλα), το
-   πεδίο είναι λίστα που γεμίζει **ζωντανά** από το Zoho/OpenRouter, όχι
-   ελεύθερο κείμενο· δεν αντιγράφεις IDs στο χέρι.
+   Όπου υπάρχει discovery (λογαριασμοί, φάκελοι, ετικέτες, orgs, τμήματα,
+   προτεραιότητες, μοντέλα), το πεδίο είναι λίστα που γεμίζει **ζωντανά** από
+   το Zoho/OpenRouter, όχι ελεύθερο κείμενο· δεν αντιγράφεις IDs στο χέρι. Όταν
+   μια λίστα δεν έρθει, το πεδίο πέφτει σε ελεύθερο κείμενο με ορατή εξήγηση —
+   ποτέ κλειδωμένο (D19).
 3. Πάτα **Αποθήκευση**. Το api επικυρώνει πριν γράψει (D19): ρύθμιση που δείχνει
-   σε ανύπαρκτο φάκελο, org ή department απορρίπτεται με `422` και με το όνομα
-   του πεδίου που φταίει.
+   σε ανύπαρκτο φάκελο, org, department ή τιμή προτεραιότητας απορρίπτεται με
+   `422` και με το όνομα του πεδίου που φταίει.
 4. Το προειδοποιητικό banner στην κορυφή **εξαφανίζεται** μόλις το
    `/health/ready` περάσει σε `200` — στο «όλα καλά» το UI δεν δείχνει τίποτα,
    επίτηδες. Δεν χρειάζεται restart: το gate αίρεται μόνο του μέσα σε 30''.
@@ -515,8 +570,8 @@ triage_settings_problems       gauge    labels: code (MISSING_SETTING, …)
 
 ## Τι λείπει πριν το **πρώτο πραγματικό** τρέξιμο
 
-Ο κώδικας είναι ολοκληρωμένος (1419 unit tests του api, 123 e2e, 305 tests του
-web, 73 των scripts — όλα πράσινα). Τα παρακάτω είναι **λειτουργικά** κενά που
+Ο κώδικας είναι ολοκληρωμένος (2037 unit tests του api, 131 e2e, 404 tests του
+web, 84 των scripts — όλα πράσινα). Τα παρακάτω είναι **λειτουργικά** κενά που
 πρέπει να κλείσουν πριν βγει από το shadow mode:
 
 1. **Χτίζουμε στο demo Desk org `919565358`** (`pointergr1774953979901`). Το
@@ -794,6 +849,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | `ZOHO_DESK_ORG_ID` | Το organization· μπαίνει ως header σε **κάθε** κλήση Desk. Σήμερα το demo org (D14). | — | **ναι** |
 | `ZOHO_DESK_DEFAULT_DEPARTMENT_ID` | Το department του ticket όταν **δεν** έχει οριστεί λίστα τμημάτων. Με κενή `ZOHO_DESK_DEPARTMENTS` παίρνει κάθε ticket (D3/D20). | — | **ναι** |
 | `ZOHO_DESK_DEPARTMENTS` | JSON λίστα από `{key, label, description, zohoDepartmentId}`. Μη κενή σημαίνει ότι το τμήμα το επιλέγει το LLM (D20). Ρυθμίζεται κανονικά από το admin API — το env υπάρχει για ομοιομορφία (D17). | `[]` | — |
+| `ZOHO_DESK_PRIORITIES` | JSON λίστα από `{key, label, description, zohoPriority}` (D31). Μη κενή σημαίνει ότι το μοντέλο διαλέγει ανάμεσα σε **αυτά** τα `key` και το `act` τα μεταφράζει στην τιμή του picklist. Κενή σημαίνει `Normal`/`Medium`/`High` αυτούσια (D13) — δες «Αντιστοίχιση προτεραιοτήτων» στο setup. | `[]` | — |
 
 ### Κρυπτογράφηση
 
@@ -867,12 +923,12 @@ pnpm start:dev                      # μόνο το api, watch mode
 pnpm start:prod                     # το api από το build (:3000) — μετά από pnpm build
 HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # το web (:3001)
 
-pnpm test                           # 1419 unit tests του api (jest, apps/api/src/**/*.spec.ts)
+pnpm test                           # 2037 unit tests του api (jest, apps/api/src/**/*.spec.ts)
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
 pnpm test -- path/to/x.spec.ts      # ένα αρχείο (μονοπάτι σχετικό με apps/api)
 pnpm test:cov                       # coverage
-pnpm test:e2e                       # 123 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
-pnpm test:web                       # 305 tests του UI (vitest, apps/web/app/**/*.spec.ts)
+pnpm test:e2e                       # 131 e2e (apps/api/test/jest-e2e.json, *.e2e-spec.ts)
+pnpm test:web                       # 404 tests του UI (vitest, apps/web/app/**/*.spec.ts)
 pnpm test:scripts                   # 73 tests για τα helpers του scripts/ (node:test)
 
 pnpm lint                           # eslint --fix (apps/api)
@@ -921,12 +977,13 @@ Nuxt, που προσθέτει το bearer token (D22) — π.χ. `/api/admin/m
 | `GET /admin/settings` | bearer | Οι τρέχουσες λειτουργικές ρυθμίσεις και η κατάσταση readiness. |
 | `GET /admin/settings/schema` | bearer | Το schema από το οποίο **παράγεται** η φόρμα του UI. |
 | `GET /admin/settings/history?limit=N` | bearer | Το ιστορικό αλλαγών, με το τι άλλαξε σε κάθε εγγραφή. |
-| `PUT /admin/settings` | bearer | Αποθήκευση. `400` σε λάθος τύπο ή εύρος, `409` σε ταυτόχρονη αλλαγή (`expectedVersion`), και `422` όταν η τιμή δείχνει σε ανύπαρκτο φάκελο/org/department/μοντέλο (D19) **ή** όταν λείπει ό,τι ζητά το disposition — φάκελος/ετικέτα (`DISPOSITION_TARGET_MISSING`, D24). |
+| `PUT /admin/settings` | bearer | Αποθήκευση. `400` σε λάθος τύπο ή εύρος, `409` σε ταυτόχρονη αλλαγή (`expectedVersion`), και `422` όταν η τιμή δείχνει σε ανύπαρκτο φάκελο/org/department/μοντέλο (D19), όταν λείπει ό,τι ζητά το disposition — φάκελος/ετικέτα (`DISPOSITION_TARGET_MISSING`, D24) — **ή** όταν ένα `zohoPriority` δεν ανήκει στο picklist του org (`PRIORITY_NOT_IN_ORG`, D31). |
 | `GET /admin/discovery/mail/accounts` | bearer | Ζωντανά από το Zoho: λογαριασμοί… |
 | `GET /admin/discovery/mail/folders` | bearer | …φάκελοι… |
 | `GET /admin/discovery/mail/labels?accountId=` | bearer | …ετικέτες. Χρειάζεται το scope `ZohoMail.tags.READ` στο Mail token (D24, ζωντανά επιβεβαιωμένο) — χωρίς αυτό απαντά `502`, δες «Ρύθμιση disposition ανά έκβαση» στο setup. |
 | `GET /admin/discovery/desk/organizations` | bearer | …organizations του Desk… |
 | `GET /admin/discovery/desk/departments?orgId=` | bearer | …τμήματα ενός org… |
+| `GET /admin/discovery/desk/priorities?orgId=` | bearer | …οι επιτρεπτές τιμές του picklist `priority` του org (D31), από το `organizationFields?module=tickets`. Χρειάζεται το scope `Desk.settings.READ` — χωρίς αυτό η φόρμα πέφτει σε ελεύθερο κείμενο, η ρύθμιση δεν κλειδώνει. |
 | `GET /admin/discovery/llm/models` | bearer | …και μοντέλα OpenRouter με το `supportsStructuredOutputs` τους. |
 
 ## Δομή του κώδικα
