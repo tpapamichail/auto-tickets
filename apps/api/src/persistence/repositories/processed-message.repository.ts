@@ -57,6 +57,12 @@ export interface StatusPatch {
    * ως «πραγματική ενέργεια» κάτι που ποτέ δεν εκτελέστηκε.
    */
   shadowMode?: boolean;
+  /**
+   * D29 — τι ίσχυε για τις εγγραφές προς το Desk. Το γράφει το finalize (T69)
+   * παίρνοντάς το **αυτούσιο από το `ActResult`**, ποτέ από τις ρυθμίσεις:
+   * μόνο το act stage ξέρει τι ίσχυε τη στιγμή της εκτέλεσης.
+   */
+  deskWritesEnabled?: boolean;
 }
 
 /**

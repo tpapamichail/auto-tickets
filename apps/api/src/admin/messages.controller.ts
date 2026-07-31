@@ -286,6 +286,10 @@ function toListItem(message: ProcessedMessage): ProcessedMessageListItem {
     deskTicketId: message.deskTicketId ?? null,
     attempts: message.attempts,
     shadowMode: message.shadowMode,
+    // D29 — ίδιο μοτίβο με το `skippedRuleKey ?? null`: τα documents που
+    // γράφτηκαν πριν υπάρξει η ρύθμιση δεν έχουν το πεδίο, και όλα έτρεξαν με
+    // ενεργές εγγραφές. Έτσι απαντούν σωστά χωρίς κανένα migration.
+    deskWritesEnabled: message.deskWritesEnabled ?? true,
     skippedRuleKey: message.skippedRuleKey ?? null,
     decision: summarizeDecision(message.decision),
     createdAt: isoOf(message.createdAt),

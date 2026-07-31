@@ -287,6 +287,15 @@ export interface ProcessedMessageListItem {
   readonly deskTicketId: string | null;
   readonly attempts: number;
   readonly shadowMode: boolean;
+  /**
+   * Ήταν ανοιχτές οι εγγραφές προς το Desk όταν έτρεξε το μήνυμα (D29);
+   *
+   * **Δεν είναι δεύτερο `shadowMode`**: εκεί δεν έγινε τίποτα προς τα έξω, ενώ
+   * εδώ το Zoho Mail τακτοποιήθηκε κανονικά και μόνο το ticket λείπει. Χωρίς
+   * αυτό, ένα `TICKETED` με `deskTicketId: null` διαβάζεται ως αποτυχία του
+   * Desk. Ποτέ `null`: τα ιστορικά documents χωρίς πεδίο απαντούν `true`.
+   */
+  readonly deskWritesEnabled: boolean;
   /** Ο κανόνας τακτοποίησης που εφαρμόστηκε σε SKIPPED (D28) — αλλιώς `null`. */
   readonly skippedRuleKey: string | null;
   /** `null` όταν δεν υπάρχει απόφαση ακόμη. */

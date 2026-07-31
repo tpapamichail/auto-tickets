@@ -71,6 +71,9 @@ function message(
     deskTicketId: '1234',
     attempts: 1,
     shadowMode: false,
+    // D29 — τα fixtures τρέχουν στην πλήρη λειτουργία· η δοκιμαστική
+    // δηλώνεται ρητά όπου κάποιο test τη χρειάζεται.
+    deskWritesEnabled: true,
     skippedRuleKey: null,
     decision: classification(),
     createdAt: null,

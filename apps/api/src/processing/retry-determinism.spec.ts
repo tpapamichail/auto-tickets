@@ -143,7 +143,12 @@ describe('Επανάληψη μετά από αποτυχία του act (integr
     );
 
     const actExecute = jest.fn<Promise<ActResult>, [PipelineContext, Decision]>(
-      () => Promise.resolve({ executed: true, deskTicketId: 'ticket-1' }),
+      () =>
+        Promise.resolve({
+          executed: true,
+          deskWritesEnabled: true,
+          deskTicketId: 'ticket-1',
+        }),
     );
     const disposeOf = jest.fn<
       Promise<DispositionResult>,

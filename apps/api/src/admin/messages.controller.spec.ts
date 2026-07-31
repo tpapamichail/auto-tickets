@@ -305,6 +305,26 @@ describe('MessagesController (T42)', () => {
       expect(items[1].skippedRuleKey).toBeNull();
     });
 
+    /**
+     * D29 — τα ιστορικά documents δεν έχουν το πεδίο και δεν πρόκειται να
+     * αποκτήσουν (κανένα migration): όλα έτρεξαν με ενεργές εγγραφές, οπότε η
+     * απουσία απαντιέται `true`. Ίδιο μοτίβο με το `skippedRuleKey ?? null`.
+     */
+    it('εκθέτει το deskWritesEnabled, true όταν το document δεν το έχει', async () => {
+      list.mockResolvedValue({
+        items: [
+          buildMessage({ deskWritesEnabled: false, deskTicketId: null }),
+          buildMessage({ zohoMessageId: 'msg-2' }),
+        ],
+        total: 2,
+      });
+
+      const { items } = await controller.list({});
+
+      expect(items[0].deskWritesEnabled).toBe(false);
+      expect(items[1].deskWritesEnabled).toBe(true);
+    });
+
     it('δεν εκθέτει στη λίστα το lastError ούτε άγνωστα πεδία της βάσης', async () => {
       list.mockResolvedValue({
         items: [

@@ -715,9 +715,7 @@ describe('llmSkippedRuleConfidenceThreshold (D28)', () => {
 describe('deskWritesEnabled (D29)', () => {
   it('έχει default true όταν λείπει το env', () => {
     expect(SETTINGS_DEFAULTS.deskWritesEnabled).toBe(true);
-    expect(settingsSchema.parse(validSettings()).deskWritesEnabled).toBe(
-      true,
-    );
+    expect(settingsSchema.parse(validSettings()).deskWritesEnabled).toBe(true);
   });
 
   it('διαβάζει DESK_WRITES_ENABLED=false από το env (D17)', () => {
@@ -742,9 +740,7 @@ describe('deskWritesEnabled (D29)', () => {
         message: 'πρέπει να είναι true ή false',
       },
     ]);
-    expect(settingsSchema.parse(validSettings()).deskWritesEnabled).toBe(
-      true,
-    );
+    expect(settingsSchema.parse(validSettings()).deskWritesEnabled).toBe(true);
   });
 
   it('δεν είναι υποχρεωτική ρύθμιση', () => {

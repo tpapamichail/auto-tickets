@@ -170,6 +170,49 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
   });
 
   /**
+   * D29 — ένα `TICKETED` χωρίς `deskTicketId` πρέπει να ξεχωρίζει για πάντα
+   * από αποτυχία του Desk. Τα warnings μένουν στα logs, οπότε το ίχνος είναι
+   * αυτό το πεδίο. Είναι **προαιρετικό**: τα υπάρχοντα documents δεν
+   * αλλάζουν, και η απουσία του διαβάζεται ως «οι εγγραφές ήταν ενεργές» —
+   * όπως και ήταν, αφού η ρύθμιση δεν υπήρχε καν όταν γράφτηκαν.
+   */
+  describe('markStatus — ίχνος των εγγραφών προς το Desk', () => {
+    it('γράφει ότι οι εγγραφές ήταν κλειστές', async () => {
+      await repository.claim(claimInput());
+
+      await repository.markStatus('msg-1', {
+        status: 'TICKETED',
+        deskTicketId: null,
+        deskWritesEnabled: false,
+      });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.deskWritesEnabled).toBe(false);
+      expect(stored?.status).toBe('TICKETED');
+    });
+
+    it('γράφει ότι οι εγγραφές ήταν ενεργές', async () => {
+      await repository.claim(claimInput());
+
+      await repository.markStatus('msg-1', {
+        status: 'TICKETED',
+        deskWritesEnabled: true,
+      });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.deskWritesEnabled).toBe(true);
+    });
+
+    it('δεν προσθέτει το πεδίο σε document που δεν το είδε ποτέ', async () => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', { status: 'TICKETED' });
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.deskWritesEnabled).toBeUndefined();
+    });
+  });
+
+  /**
    * Το δίχτυ του παραγωγικού σεναρίου: μια δεύτερη προσπάθεια δεν επιτρέπεται
    * να σβήσει με `SKIPPED` ένα μήνυμα που έχει ήδη σταλεί σε ανθρώπινη κρίση.
    */

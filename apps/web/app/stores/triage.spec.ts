@@ -23,6 +23,9 @@ function listItem(
     deskTicketId: '1234',
     attempts: 1,
     shadowMode: false,
+    // D29 — τα fixtures τρέχουν στην πλήρη λειτουργία· η δοκιμαστική
+    // δηλώνεται ρητά όπου κάποιο test τη χρειάζεται.
+    deskWritesEnabled: true,
     skippedRuleKey: null,
     decision: { category: 'hosting', department: 'support', confidence: 0.9 },
     createdAt: '2026-07-29T09:00:01.000Z',

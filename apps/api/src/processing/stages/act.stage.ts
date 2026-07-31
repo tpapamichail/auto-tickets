@@ -42,6 +42,8 @@ import {
 export type ActStageSettings = Pick<
   SettingsSnapshot,
   | 'shadowMode'
+  // D29 — δοκιμαστική λειτουργία: το Desk μένει άθικτο, το Mail όχι.
+  | 'deskWritesEnabled'
   | 'zohoDeskDefaultDepartmentId'
   | 'zohoDeskDepartments'
   // Οι τρεις εκβάσεις του D24: τι γίνεται, και πού. Μένει `Pick` — το stage
@@ -138,6 +140,17 @@ export const ACT_WARNINGS = [
    * ένα κλικ, ενώ μια εξαίρεση θα ξόδευε ανθρώπινο μάτι σε θόρυβο.
    */
   'SKIPPED_RULE_NOT_FOUND',
+  /**
+   * D29 — **το μόνο warning αυτού του πίνακα που δεν είναι αστοχία**. Δεν πήγε
+   * τίποτα στραβά: ο χειριστής έκλεισε ρητά τις εγγραφές προς το Desk, και το
+   * μήνυμα έτρεξε ολόκληρη την pipeline χωρίς να αποκτήσει ticket. Όποιος
+   * διαβάζει τον κωδικό ως σφάλμα θα ψάξει βλάβη που δεν υπάρχει.
+   *
+   * Το ρητό ίχνος στη Mongo δεν είναι αυτό: τα warnings μένουν στα logs, ενώ
+   * το `deskWritesEnabled` του {@link ActResult} γράφεται στο
+   * `processed_messages` (δες το σχόλιό του για το γιατί χρειάζεται πεδίο).
+   */
+  'DESK_WRITES_DISABLED',
   /** Το `getOriginalMessage` του act stage απέτυχε — ticket χωρίς συνημμένα. */
   'ATTACHMENT_FETCH_FAILED',
   /** Ένα ή περισσότερα αρχεία δεν ανέβηκαν· τα υπόλοιπα ανέβηκαν κανονικά. */
@@ -157,6 +170,12 @@ export type ActWarning = (typeof ACT_WARNINGS)[number];
  * - `deskTicketId` γεμίζει και στο `CREATE_TICKET` (νέο ticket) και στο
  *   `APPEND_TO_TICKET` (υπάρχον), ώστε το finalize να γράφει ένα πεδίο.
  * - `warnings` = ό,τι πήγε στραβά **χωρίς** να ακυρώσει την ενέργεια.
+ * - `deskWritesEnabled` = τι ίσχυε (D29). **Ποτέ optional**: το finalize το
+ *   γράφει αυτούσιο στο `processed_messages` και δεν επιτρέπεται να μαντεύει.
+ *   Τίθεται σε **κάθε** μονοπάτι — μαζί και στο shadow mode, όπου γράφεται η
+ *   τιμή της ρύθμισης όπως ήταν· ίσχυε, απλώς δεν έφτασε να μετρήσει. Χωρίς
+ *   αυτό το πεδίο ένα `TICKETED` με `deskTicketId: null` θα ήταν για πάντα
+ *   αδιάκριτο από αποτυχία του Desk, αφού τα `warnings` μένουν στα logs.
  *
  * Η **έκβαση** (μετακίνηση, ετικέτα ή και τα δύο — D24) δεν εκπροσωπείται εδώ:
  * από το T22 είναι ξεχωριστό βήμα που τρέχει μετά την εγγραφή στο Mongo και
@@ -164,6 +183,7 @@ export type ActWarning = (typeof ACT_WARNINGS)[number];
  */
 export interface ActResult {
   readonly executed: boolean;
+  readonly deskWritesEnabled: boolean;
   readonly wouldBe?: Decision;
   readonly deskTicketId?: string;
   readonly contactId?: string;
@@ -302,19 +322,28 @@ export class ActStage {
     // ── Ο shadow guard. Ένα σημείο, στην κορυφή, χωρίς εξαιρέσεις. ──
     if (this.isShadowMode(settings)) {
       this.log(ctx, `shadow mode — καμία ενέργεια για ${decision.kind}`);
-      return { executed: false, wouldBe: decision };
+      return {
+        executed: false,
+        wouldBe: decision,
+        deskWritesEnabled: this.isDeskWritesEnabled(settings),
+      };
     }
 
     switch (decision.kind) {
       case 'CREATE_TICKET':
         return this.createTicket(ctx, decision.classification, settings);
       case 'APPEND_TO_TICKET':
-        return this.appendToTicket(ctx, decision.deskTicketId);
+        return this.appendToTicket(ctx, decision.deskTicketId, settings);
       // Καμία ενέργεια προς τα έξω: το μόνο που χρειάζονται είναι η έκβασή
       // τους, και αυτή γίνεται στο finalize — **μετά** την εγγραφή του Mongo.
       case 'NEEDS_REVIEW':
       case 'SKIP':
-        return Promise.resolve({ executed: true });
+        return Promise.resolve({
+          executed: true,
+          // Δεν πέρασαν από κανέναν guard του D29 — η τιμή διαβάζεται εδώ,
+          // ώστε το πεδίο να λέει τι ίσχυε και σε αυτά τα μονοπάτια.
+          deskWritesEnabled: this.isDeskWritesEnabled(settings),
+        });
       default:
         return assertNever(decision);
     }
@@ -387,6 +416,17 @@ export class ActStage {
     // αναζήτηση στη λίστα με το key που επέλεξε το LLM (T38) — καμία κρίση.
     const departmentId = this.resolveDepartmentId(settings, classification);
 
+    // ── D29: εδώ και όχι μια γραμμή πιο πάνω ──
+    // Η θέση του guard είναι απαίτηση, όχι προτίμηση. Το `resolveDepartmentId`
+    // είναι καθαρή αναζήτηση χωρίς δίκτυο, οπότε το να τρέχει κανονικά σημαίνει
+    // ότι η δοκιμαστική λειτουργία επικυρώνει **πραγματικά** την αντιστοίχιση
+    // τμημάτων: ένα `DepartmentMismatchError` εμφανίζεται στη δοκιμή αντί να
+    // περιμένει την πρώτη μέρα σε production. Κάτω από αυτή τη γραμμή αρχίζει
+    // το I/O — και τίποτα από αυτό δεν επιτρέπεται να συμβεί.
+    if (!this.isDeskWritesEnabled(settings)) {
+      return this.skippedDeskWrite(ctx, 'CREATE_TICKET');
+    }
+
     // **Πριν** τη δημιουργία, γιατί το description πρέπει να πει τι δεν θα
     // μεταφερθεί — και το description γράφεται μία φορά, εδώ.
     const attachments = await this.prepareAttachments(ctx);
@@ -423,6 +463,10 @@ export class ActStage {
 
     return {
       executed: true,
+      // Σταθερό `true` και όχι δεύτερη ανάγνωση της ρύθμισης: ο guard του D29
+      // πέρασε πιο πάνω, και το ticket **υπάρχει**. Ό,τι κι αν λέει τώρα το
+      // snapshot, αυτό που έγινε δεν αλλάζει.
+      deskWritesEnabled: true,
       deskTicketId: ticket.id,
       contactId,
       ...(warnings.length > 0 ? { warnings } : {}),
@@ -532,7 +576,15 @@ export class ActStage {
   private async appendToTicket(
     ctx: PipelineContext,
     deskTicketId: string,
+    settings: ActStageSettings,
   ): Promise<ActResult> {
+    // D29 — πριν από κάθε I/O, χωρίς αντίστοιχο του `resolveDepartmentId` να
+    // αξίζει να προηγηθεί: το ticket υπάρχει ήδη, δεν υπάρχει τίποτα να
+    // επικυρωθεί εδώ.
+    if (!this.isDeskWritesEnabled(settings)) {
+      return this.skippedDeskWrite(ctx, 'APPEND_TO_TICKET');
+    }
+
     const attachments = await this.prepareAttachments(ctx);
 
     await this.desk.addComment(
@@ -549,6 +601,8 @@ export class ActStage {
 
     return {
       executed: true,
+      // Ίδιο σκεπτικό με το `createTicket`: ο guard πέρασε, το σχόλιο μπήκε.
+      deskWritesEnabled: true,
       deskTicketId,
       ...(warnings.length > 0 ? { warnings } : {}),
     };
@@ -983,6 +1037,56 @@ export class ActStage {
       );
       return true;
     }
+  }
+
+  /**
+   * **Fail-safe προς την ενεργή λειτουργία** — ακριβώς αντίστροφα από το
+   * {@link isShadowMode}, και επίτηδες: ρύθμιση που δεν διαβάζεται σημαίνει
+   * «κανονική λειτουργία».
+   *
+   * Ο λόγος που η ασυμμετρία δεν είναι απροσεξία: το επικίνδυνο σενάριο —
+   * εγγραφές προς τα έξω που δεν έπρεπε να γίνουν — το φράζει ήδη ο shadow
+   * guard από πάνω, ο οποίος πέφτει σε shadow σε κάθε αμφιβολία. Ό,τι φτάνει
+   * ως εδώ έχει ήδη άδεια να γράψει. Το ρίσκο που μένει είναι το αντίστροφο:
+   * ένα σιωπηλά κλειστό Desk θα άφηνε αιτήματα πελατών χωρίς ticket επειδή
+   * δεν διαβάστηκε μια ρύθμιση — απώλεια που κανείς δεν ζήτησε.
+   */
+  private isDeskWritesEnabled(settings: ActStageSettings): boolean {
+    try {
+      return settings.deskWritesEnabled !== false;
+    } catch {
+      this.logger.error(
+        'Το deskWritesEnabled δεν διαβάζεται — οι εγγραφές προς το Desk ' +
+          'μένουν ενεργές (ο shadow guard καλύπτει ήδη το αντίθετο ρίσκο).',
+      );
+      return true;
+    }
+  }
+
+  /**
+   * Η κοινή έκβαση των δύο μονοπατιών που θα έγραφαν στο Desk (D29).
+   *
+   * `executed: true` και όχι `false`: το `executed: false` σημαίνει
+   * **αποκλειστικά** shadow mode σε ολόκληρο το codebase — το finalize γράφει
+   * `shadowMode: !executed` — και δεν επιτρέπεται να αποκτήσει δεύτερη
+   * σημασία. Ένα μήνυμα εδώ **δεν** είναι shadow: το Zoho Mail όντως θα
+   * αλλάξει, ετικέτα και φάκελος τρέχουν κανονικά μετά το finalize.
+   */
+  private skippedDeskWrite(
+    ctx: PipelineContext,
+    kind: Decision['kind'],
+  ): ActResult {
+    this.log(
+      ctx,
+      `οι εγγραφές στο Desk είναι κλειστές — καμία ενέργεια για ${kind}, ` +
+        'η έκβαση στο Mail συνεχίζει κανονικά',
+    );
+
+    return {
+      executed: true,
+      deskWritesEnabled: false,
+      warnings: ['DESK_WRITES_DISABLED'],
+    };
   }
 
   /** Κάθε γραμμή φέρει το `zohoMessageId` — ποτέ περιεχόμενο email. */
