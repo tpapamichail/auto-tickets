@@ -1,12 +1,16 @@
 import { randomBytes } from 'node:crypto';
 
-import type { DepartmentMapping } from '../../config/settings.schema';
+import type {
+  DepartmentMapping,
+  SkippedRule,
+} from '../../config/settings.schema';
 import {
   CATEGORY_DESCRIPTIONS,
   CLASSIFICATION_CATEGORIES,
   CLASSIFICATION_LIMITS,
   CLASSIFICATION_PRIORITIES,
   CLASSIFICATION_SCHEMA_NAME,
+  SKIPPED_RULE_NONE,
   buildClassificationJsonSchema,
   type StrictJsonSchema,
 } from './classification.schema';
@@ -16,7 +20,7 @@ import {
  * έκδοση. Γράφεται σε κάθε `classification_audit` record ώστε να ξέρουμε με
  * ποιο prompt βγήκε κάθε απόφαση.
  */
-export const PROMPT_VERSION = 'v2';
+export const PROMPT_VERSION = 'v3';
 
 /** Το tag του block δεδομένων. */
 export const EMAIL_BLOCK_TAG = 'email_content';
@@ -84,11 +88,13 @@ const priorityList = CLASSIFICATION_PRIORITIES.join(' | ');
  * `OPENROUTER_ENABLE_PROMPT_CACHE` (D10) εξακολουθεί να έχει νόημα.
  *
  * Η ουσιαστική εγγύηση **δεν** αλλάζει: καμία συμβολοσειρά από το email δεν
- * φτάνει ποτέ εδώ. Η λίστα τμημάτων είναι έμπιστη ρύθμιση, το `PromptInput`
- * είναι μη έμπιστα δεδομένα — γι' αυτό ταξιδεύουν σε ξεχωριστές παραμέτρους.
+ * φτάνει ποτέ εδώ. Οι λίστες τμημάτων και κανόνων είναι έμπιστες ρυθμίσεις, το
+ * `PromptInput` είναι μη έμπιστα δεδομένα — γι' αυτό ταξιδεύουν σε ξεχωριστές
+ * παραμέτρους.
  */
 export function buildSystemPrompt(
   departments: readonly DepartmentMapping[],
+  skippedRules: readonly SkippedRule[] = [],
 ): string {
   return `Είσαι ταξινομητής εισερχόμενων email για ελληνική εταιρεία web hosting.
 Ο μόνος σου ρόλος είναι να κρίνεις αν ένα email είναι αίτημα υποστήριξης και να το περιγράψεις δομημένα.
@@ -109,7 +115,7 @@ ${categoryLines}
 - suggestedSubject: τίτλος ticket σε μία γραμμή, έως ${CLASSIFICATION_LIMITS.suggestedSubject} χαρακτήρες, στη γλώσσα του email.
 - summary: περίληψη έως ${CLASSIFICATION_LIMITS.summary} χαρακτήρες, στη γλώσσα του email.
 - reasoning: σύντομη αιτιολόγηση στα ελληνικά, έως ${CLASSIFICATION_LIMITS.reasoning} χαρακτήρες.
-- containsCredentials: true αν το κείμενο περιέχει ή φαίνεται να περιέχει κωδικούς, κλειδιά ή άλλα μυστικά.${departmentSection(departments)}
+- containsCredentials: true αν το κείμενο περιέχει ή φαίνεται να περιέχει κωδικούς, κλειδιά ή άλλα μυστικά.${departmentSection(departments)}${skippedRuleSection(skippedRules)}
 
 ΜΟΡΦΗ ΑΠΑΝΤΗΣΗΣ
 Απαντάς αποκλειστικά με ένα JSON object που ακολουθεί το δοσμένο schema, χωρίς markdown, χωρίς σχόλια, χωρίς επιπλέον πεδία.`;
@@ -137,15 +143,42 @@ ${departmentLines}
 }
 
 /**
+ * Κενό όταν δεν έχουν οριστεί κανόνες τακτοποίησης — τότε το prompt είναι
+ * **ακριβώς** αυτό που ήταν πριν το T64 και το μοντέλο δεν καλείται καν να
+ * σκεφτεί τακτοποίηση (D28: κενή λίστα σημαίνει «όπως πριν»).
+ */
+function skippedRuleSection(skippedRules: readonly SkippedRule[]): string {
+  if (skippedRules.length === 0) {
+    return '';
+  }
+
+  // Ίδια μορφή με τα τμήματα: `key` και `description` αυτούσια, ποτέ folder ή
+  // label ID — τα IDs δεν λένε τίποτα στο μοντέλο και προσκαλούν παραίσθηση.
+  const ruleLines = skippedRules
+    .map((rule) => `- ${rule.key}: ${rule.description}`)
+    .join('\n');
+
+  return `
+- skippedRule, ένα από:
+${ruleLines}
+- ${SKIPPED_RULE_NONE}: κανένας από τους παραπάνω κανόνες δεν ταιριάζει
+  Το skippedRule αφορά **μόνο** email που ΔΕΝ είναι αιτήματα υποστήριξης: όταν το isSupportRequest είναι true, δώσε πάντα ${SKIPPED_RULE_NONE}.
+- skippedRuleConfidence: πόσο σίγουρος είσαι για την επιλογή κανόνα, από 0 έως 1. Το ${SKIPPED_RULE_NONE} και η χαμηλή τιμή είναι απολύτως αποδεκτές απαντήσεις — μη ζορίζεις ένα μήνυμα μέσα σε κανόνα που δεν του ταιριάζει.`;
+}
+
+/**
  * Χτίζει το ζεύγος system/user για μία ταξινόμηση.
  *
  * @param departments η ρύθμιση τμημάτων — **ξεχωριστή** παράμετρος από το
  * `PromptInput`, γιατί είναι έμπιστη και μπαίνει στο system μέρος.
+ * @param skippedRules η ρύθμιση κανόνων τακτοποίησης (D28) — για τον ίδιο
+ * λόγο επίσης ξεχωριστή παράμετρος.
  * @param generateNonce injectable ώστε τα tests να είναι ντετερμινιστικά.
  */
 export function buildClassificationPrompt(
   input: PromptInput,
   departments: readonly DepartmentMapping[],
+  skippedRules: readonly SkippedRule[] = [],
   generateNonce: NonceGenerator = defaultNonceGenerator,
 ): BuiltPrompt {
   const nonce = generateNonce();
@@ -171,11 +204,11 @@ export function buildClassificationPrompt(
   ].join('\n');
 
   return {
-    system: buildSystemPrompt(departments),
+    system: buildSystemPrompt(departments, skippedRules),
     user,
     promptVersion: PROMPT_VERSION,
     nonce,
     schemaName: CLASSIFICATION_SCHEMA_NAME,
-    jsonSchema: buildClassificationJsonSchema(departments),
+    jsonSchema: buildClassificationJsonSchema(departments, skippedRules),
   };
 }

@@ -46,6 +46,33 @@ function context(): PipelineContext {
   };
 }
 
+/**
+ * Snapshot **με** κανόνες τακτοποίησης (D28): εκεί η αποθηκευμένη ταξινόμηση
+ * κουβαλά `skippedRule`/`skippedRuleConfidence`, και το schema της επανάληψης
+ * πρέπει να τα περιμένει.
+ */
+function contextWithRules(): PipelineContext {
+  const ctx = context();
+
+  return {
+    ...ctx,
+    settings: {
+      ...SETTINGS,
+      llmSkippedRuleConfidenceThreshold: THRESHOLD,
+      zohoMailSkippedRules: [
+        {
+          key: 'ads',
+          label: 'Διαφημιστικά',
+          description: 'Προωθητικά email χωρίς αίτημα υποστήριξης.',
+          disposition: 'move',
+          folderId: 'folder-ads',
+          markAsRead: true,
+        },
+      ],
+    } as unknown as PipelineContext['settings'],
+  };
+}
+
 interface StageHarness {
   stage: LlmStage;
   classify: jest.Mock<
@@ -286,6 +313,31 @@ describe('LlmStage — ντετερμινιστική επανάληψη', () =>
     await stage.execute(context());
 
     expect(setCircuitBreakerOpen).not.toHaveBeenCalled();
+  });
+
+  /**
+   * D28/T65 — με ρυθμισμένους κανόνες η αποθηκευμένη ταξινόμηση κουβαλά και
+   * `skippedRule`/`skippedRuleConfidence`. Αν το schema της επανάληψης χτιστεί
+   * μόνο από τα τμήματα, το `strictObject` την απορρίπτει και κάθε retry
+   * ξαναρωτά το μοντέλο — η εγγύηση «μία ταξινόμηση ανά μήνυμα» χάνεται
+   * ακριβώς στα περιβάλλοντα που έχουν κανόνες.
+   */
+  it('επαναχρησιμοποιεί ταξινόμηση με πεδία κανόνα τακτοποίησης, χωρίς νέα κλήση στο μοντέλο', async () => {
+    const { stage, classify } = createStage(FLIPPED, {
+      ...CLASSIFICATION,
+      isSupportRequest: false,
+      skippedRule: 'ads',
+      skippedRuleConfidence: 0.9,
+    });
+
+    const outcome = await stage.execute(contextWithRules());
+
+    expect(classify).not.toHaveBeenCalled();
+    expect(outcome.decision).toEqual({
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+      skippedRuleKey: 'ads',
+    });
   });
 
   it('ξαναρωτά το μοντέλο όταν η αποθηκευμένη ταξινόμηση δεν περνά το schema', async () => {

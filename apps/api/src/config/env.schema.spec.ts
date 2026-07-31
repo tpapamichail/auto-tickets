@@ -47,6 +47,8 @@ function validEnv(): Record<string, string> {
     ZOHO_MAIL_SKIPPED_DISPOSITION: 'move',
     ZOHO_MAIL_SKIPPED_FOLDER_ID: 'skipped-folder-id',
     ZOHO_MAIL_SKIPPED_LABEL_ID: 'skipped-label-id',
+    ZOHO_MAIL_SKIPPED_RULES:
+      '[{"key":"ads","label":"Διαφημιστικά","description":"Newsletters χωρίς αίτημα υποστήριξης.","disposition":"both","folderId":"F-ads","labelId":"LBL-ads","markAsRead":true}]',
 
     ZOHO_VERIFY_FOLDERS_ON_BOOT: 'true',
 
@@ -71,6 +73,7 @@ function validEnv(): Record<string, string> {
     LLM_SUPPORT_CONFIDENCE_THRESHOLD: '0.75',
     LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD: '0.85',
     LLM_DEPARTMENT_CONFIDENCE_THRESHOLD: '0.7',
+    LLM_SKIPPED_RULE_CONFIDENCE_THRESHOLD: '0.7',
     LLM_CIRCUIT_BREAKER_FAILURES: '5',
     LLM_CIRCUIT_BREAKER_COOLDOWN_MS: '600000',
 

@@ -123,6 +123,27 @@ describe('Decision', () => {
     expect(decision).toMatchObject({ reason: 'LLM_INVALID_OUTPUT' });
   });
 
+  /**
+   * D28: το κλειδί του κανόνα τακτοποίησης ταξιδεύει πάνω στην απόφαση SKIP.
+   * Είναι **προαιρετικό** — χωρίς κανόνες η απόφαση μένει ακριβώς ό,τι ήταν —
+   * και δεν προστίθεται νέος `SkipReason`: ο λόγος μένει `NOT_SUPPORT_REQUEST`.
+   */
+  it('δέχεται προαιρετικό κλειδί κανόνα τακτοποίησης πάνω στο SKIP (D28)', () => {
+    const withRule: Decision = {
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+      skippedRuleKey: 'ads',
+    };
+    const withoutRule: Decision = {
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+    };
+
+    expect(withRule).toMatchObject({ skippedRuleKey: 'ads' });
+    expect(withoutRule).not.toHaveProperty('skippedRuleKey');
+    expect(SKIP_REASONS).not.toContain('SKIPPED_RULE');
+  });
+
   it('απορρίπτει λόγο εκτός του closed enum', () => {
     const skip: Decision = {
       kind: 'SKIP',

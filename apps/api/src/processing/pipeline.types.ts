@@ -133,12 +133,23 @@ export interface MailMessageSummary {
  * - `NEEDS_REVIEW` / `SKIP` — κωδικός λόγου από closed enum + προαιρετικό
  *   `detail` για ανθρώπινη διάγνωση (ποτέ περιεχόμενο email — δες
  *   `ARCHITECTURE.md`, «Ποτέ περιεχόμενο email στα logs»).
+ *
+ * Το `skippedRuleKey` του `SKIP` (D28) είναι το `key` του κανόνα τακτοποίησης
+ * που ταίριαξε το μοντέλο — **δεδομένο**, όχι λόγος: ο `SkipReason` μένει
+ * `NOT_SUPPORT_REQUEST` και κανείς δεν αποφασίζει διαφορετικά εξαιτίας του. Η
+ * μετάφρασή του σε φάκελο/ετικέτα γίνεται ντετερμινιστικά αργότερα, από το
+ * ίδιο snapshot ρυθμίσεων.
  */
 export type Decision =
   | { kind: 'CREATE_TICKET'; classification: ClassificationResult }
   | { kind: 'APPEND_TO_TICKET'; deskTicketId: string }
   | { kind: 'NEEDS_REVIEW'; reason: NeedsReviewReason; detail?: string }
-  | { kind: 'SKIP'; reason: SkipReason; detail?: string };
+  | {
+      kind: 'SKIP';
+      reason: SkipReason;
+      detail?: string;
+      skippedRuleKey?: string;
+    };
 
 /** Οι τιμές του `kind` ως runtime λίστα (μετρικές, αναφορές, tests). */
 export { DECISION_KINDS };

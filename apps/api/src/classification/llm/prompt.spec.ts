@@ -2,13 +2,17 @@ import {
   SUBJECT_MAX_LENGTH,
   SUMMARY_MAX_LENGTH,
 } from '../../common/text/sanitizer';
-import type { DepartmentMapping } from '../../config/settings.schema';
+import type {
+  DepartmentMapping,
+  SkippedRule,
+} from '../../config/settings.schema';
 import {
   CATEGORY_DESCRIPTIONS,
   CLASSIFICATION_CATEGORIES,
   CLASSIFICATION_LIMITS,
   CLASSIFICATION_PRIORITIES,
   CLASSIFICATION_SCHEMA_NAME,
+  SKIPPED_RULE_NONE,
   buildClassificationJsonSchema,
   buildClassificationSchema,
   type Classification,
@@ -58,6 +62,55 @@ const ZOHO_DEPARTMENT_IDS = DEPARTMENTS.map(
 const routedSchema = buildClassificationSchema(DEPARTMENTS);
 const routedJsonSchema = buildClassificationJsonSchema(DEPARTMENTS);
 const routedSystemPrompt = buildSystemPrompt(DEPARTMENTS);
+
+/** Η διαμόρφωση «κανένας κανόνας τακτοποίησης» — ό,τι ίσχυε πριν το T64. */
+const NO_RULES: readonly SkippedRule[] = [];
+
+/**
+ * Δύο κανόνες τακτοποίησης SKIPPED (D28). Τα Zoho IDs είναι εδώ **ακριβώς**
+ * για να αποδειχθεί ότι δεν φτάνουν ποτέ στο μοντέλο, όπως και στα τμήματα.
+ */
+const SKIPPED_RULES: readonly SkippedRule[] = [
+  {
+    key: 'ads',
+    label: 'Διαφημιστικά',
+    description: 'διαφημιστικά, newsletter και προωθητικά μηνύματα',
+    disposition: 'move',
+    folderId: '1320663000000445001',
+    markAsRead: true,
+  },
+  {
+    key: 'scheduling',
+    label: 'Προγραμματισμός',
+    description: 'ενημερωτικά για ραντεβού και προγραμματισμό εργασιών',
+    disposition: 'label',
+    labelId: '1320663000000445002',
+    markAsRead: false,
+  },
+];
+
+const SKIPPED_RULE_KEYS = SKIPPED_RULES.map((rule) => rule.key);
+const SKIPPED_RULE_ZOHO_IDS = ['1320663000000445001', '1320663000000445002'];
+
+const tidiedSchema = buildClassificationSchema(NO_DEPARTMENTS, SKIPPED_RULES);
+const tidiedJsonSchema = buildClassificationJsonSchema(
+  NO_DEPARTMENTS,
+  SKIPPED_RULES,
+);
+const tidiedSystemPrompt = buildSystemPrompt(NO_DEPARTMENTS, SKIPPED_RULES);
+
+const tidiedClassification = {
+  isSupportRequest: false,
+  confidence: 0.95,
+  reasoning: 'Πρόκειται για διαφημιστικό newsletter χωρίς αίτημα.',
+  category: 'other',
+  priority: 'Normal',
+  suggestedSubject: 'Διαφημιστικό μήνυμα',
+  summary: 'Προωθητικό μήνυμα για νέα πακέτα φιλοξενίας.',
+  containsCredentials: false,
+  skippedRule: 'ads',
+  skippedRuleConfidence: 0.91,
+};
 
 const routedClassification = {
   isSupportRequest: true,
@@ -169,10 +222,12 @@ const fixedNonce = () => FIXED_NONCE;
 function buildWithBody(
   body: string,
   departments: readonly DepartmentMapping[] = NO_DEPARTMENTS,
+  skippedRules: readonly SkippedRule[] = NO_RULES,
 ) {
   return buildClassificationPrompt(
     { from: 'pelatis@example.com', subject: 'Βοήθεια', body },
     departments,
+    skippedRules,
     fixedNonce,
   );
 }
@@ -404,6 +459,190 @@ describe('buildClassificationSchema — με ρύθμιση τμημάτων (D2
   });
 });
 
+describe('buildClassificationSchema — με κανόνες τακτοποίησης (D28)', () => {
+  it('με κενή λίστα κανόνων δεν ορίζει κανένα πεδίο κανόνα', () => {
+    expect(Object.keys(baseSchema.shape)).not.toContain('skippedRule');
+    expect(Object.keys(baseSchema.shape)).not.toContain(
+      'skippedRuleConfidence',
+    );
+  });
+
+  it('με κενή λίστα κανόνων απορρίπτει το πεδίο skippedRule ως άγνωστο κλειδί', () => {
+    const result = baseSchema.safeParse({
+      ...validClassification,
+      skippedRule: 'ads',
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('δέχεται ταξινόμηση με τα δύο πεδία κανόνα όταν υπάρχουν κανόνες', () => {
+    expect(tidiedSchema.safeParse(tidiedClassification).success).toBe(true);
+  });
+
+  it('το enum περιέχει τα key της ρύθμισης και τη δεσμευμένη τιμή none', () => {
+    const skippedRule = (tidiedSchema.shape as Record<string, unknown>)
+      .skippedRule as { options: readonly string[] };
+
+    expect([...skippedRule.options]).toEqual([
+      ...SKIPPED_RULE_KEYS,
+      SKIPPED_RULE_NONE,
+    ]);
+  });
+
+  it('δέχεται none — καμία αντιστοίχιση δεν είναι έγκυρη απάντηση', () => {
+    expect(
+      tidiedSchema.safeParse({
+        ...tidiedClassification,
+        skippedRule: SKIPPED_RULE_NONE,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('απορρίπτει skippedRule εκτός των ορισμένων κανόνων', () => {
+    expect(
+      tidiedSchema.safeParse({
+        ...tidiedClassification,
+        skippedRule: 'τιμολόγια',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('απαιτεί skippedRuleConfidence μέσα στο 0–1', () => {
+    for (const skippedRuleConfidence of [-0.1, 1.5]) {
+      expect(
+        tidiedSchema.safeParse({
+          ...tidiedClassification,
+          skippedRuleConfidence,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('απορρίπτει ταξινόμηση χωρίς τα πεδία κανόνα όταν υπάρχουν κανόνες', () => {
+    expect(tidiedSchema.safeParse(validClassification).success).toBe(false);
+  });
+
+  it('τα τέσσερα δυναμικά πεδία συνυπάρχουν όταν υπάρχουν και τμήματα και κανόνες', () => {
+    const bothSchema = buildClassificationSchema(DEPARTMENTS, SKIPPED_RULES);
+    const keys = Object.keys(bothSchema.shape);
+
+    expect(keys).toContain('department');
+    expect(keys).toContain('departmentConfidence');
+    expect(keys).toContain('skippedRule');
+    expect(keys).toContain('skippedRuleConfidence');
+
+    expect(
+      bothSchema.safeParse({
+        ...routedClassification,
+        skippedRule: SKIPPED_RULE_NONE,
+        skippedRuleConfidence: 0.2,
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe('buildClassificationJsonSchema — με κανόνες τακτοποίησης (D28)', () => {
+  it('με κενή λίστα κανόνων παράγει ακριβώς το schema που ίσχυε πριν το T64', () => {
+    expect(baseJsonSchema).toEqual(LEGACY_JSON_SCHEMA);
+    expect(buildClassificationJsonSchema(NO_DEPARTMENTS, NO_RULES)).toEqual(
+      LEGACY_JSON_SCHEMA,
+    );
+  });
+
+  it('προσθέτει τα δύο πεδία κανόνα στο required και στα properties', () => {
+    expect(Object.keys(tidiedJsonSchema.properties)).toContain('skippedRule');
+    expect(Object.keys(tidiedJsonSchema.properties)).toContain(
+      'skippedRuleConfidence',
+    );
+    expect([...tidiedJsonSchema.required].sort()).toEqual(
+      Object.keys(tidiedJsonSchema.properties).sort(),
+    );
+    expect(tidiedJsonSchema.additionalProperties).toBe(false);
+  });
+
+  it('το enum του skippedRule έχει τα key της ρύθμισης και το none', () => {
+    const skippedRule = tidiedJsonSchema.properties.skippedRule as {
+      enum?: string[];
+    };
+
+    expect(skippedRule.enum).toEqual([...SKIPPED_RULE_KEYS, SKIPPED_RULE_NONE]);
+  });
+
+  it('κανένα Zoho ID κανόνα δεν εμφανίζεται στο schema', () => {
+    const serialized = JSON.stringify(tidiedJsonSchema);
+
+    for (const zohoId of SKIPPED_RULE_ZOHO_IDS) {
+      expect(serialized).not.toContain(zohoId);
+    }
+  });
+
+  it('δεν περιέχει keywords που απορρίπτει το strict structured output', () => {
+    const serialized = JSON.stringify(tidiedJsonSchema);
+
+    for (const keyword of ['minimum', 'maximum', 'pattern', 'format']) {
+      expect(serialized).not.toContain(`"${keyword}"`);
+    }
+  });
+});
+
+describe('buildSystemPrompt — με κανόνες τακτοποίησης (D28)', () => {
+  it('αναφέρει κάθε key και κάθε περιγραφή της ρύθμισης', () => {
+    for (const rule of SKIPPED_RULES) {
+      expect(tidiedSystemPrompt).toContain(rule.key);
+      expect(tidiedSystemPrompt).toContain(rule.description);
+    }
+  });
+
+  it('κανένα Zoho ID κανόνα δεν εμφανίζεται στο prompt', () => {
+    for (const zohoId of SKIPPED_RULE_ZOHO_IDS) {
+      expect(tidiedSystemPrompt).not.toContain(zohoId);
+    }
+  });
+
+  it('ζητά ρητά skippedRule και skippedRuleConfidence', () => {
+    expect(tidiedSystemPrompt).toContain('skippedRule');
+    expect(tidiedSystemPrompt).toContain('skippedRuleConfidence');
+  });
+
+  it('λέει ότι το ταίριασμα αφορά μόνο όσα δεν είναι αιτήματα υποστήριξης', () => {
+    expect(tidiedSystemPrompt).toMatch(
+      /δεν είναι αιτήμα|δεν είναι αιτήματα|ΔΕΝ είναι αίτημα/i,
+    );
+    expect(tidiedSystemPrompt).toContain(SKIPPED_RULE_NONE);
+  });
+
+  it('με κενή λίστα δεν αναφέρει καθόλου κανόνες τακτοποίησης', () => {
+    expect(baseSystemPrompt).not.toContain('skippedRule');
+    expect(buildSystemPrompt(NO_DEPARTMENTS, NO_RULES)).toBe(baseSystemPrompt);
+  });
+
+  it('το prompt μιας ρύθμισης είναι σταθερό — παραμένει cacheable prefix', () => {
+    expect(buildSystemPrompt(NO_DEPARTMENTS, SKIPPED_RULES)).toBe(
+      tidiedSystemPrompt,
+    );
+    expect(buildWithBody('πρώτο', NO_DEPARTMENTS, SKIPPED_RULES).system).toBe(
+      tidiedSystemPrompt,
+    );
+    expect(buildWithBody('δεύτερο', NO_DEPARTMENTS, SKIPPED_RULES).system).toBe(
+      tidiedSystemPrompt,
+    );
+  });
+
+  it('κρατά τους κανόνες στο system μέρος — καμία διαρροή στο user μήνυμα', () => {
+    const built = buildWithBody(
+      'ads scheduling',
+      NO_DEPARTMENTS,
+      SKIPPED_RULES,
+    );
+
+    for (const rule of SKIPPED_RULES) {
+      expect(built.system).toContain(rule.description);
+      expect(built.user).not.toContain(rule.description);
+    }
+  });
+});
+
 describe('buildClassificationJsonSchema — με ρύθμιση τμημάτων (D20)', () => {
   it('με κενή λίστα παράγει ακριβώς το schema που ίσχυε πριν το T38', () => {
     expect(baseJsonSchema).toEqual(LEGACY_JSON_SCHEMA);
@@ -552,15 +791,18 @@ describe('buildClassificationJsonSchema — παράγεται από το zod',
 
 describe('buildClassificationPrompt — δομή', () => {
   /**
-   * `v2` **σε κάθε περίπτωση**, ακόμη και με κενή λίστα: άλλαξε ο τρόπος
-   * παραγωγής του prompt (D20) και το audit πρέπει να ξεχωρίζει τα «πριν» από
-   * τα «μετά», αλλιώς μια επανάληψη θα επαναχρησιμοποιούσε ταξινόμηση που
+   * `v3` **σε κάθε περίπτωση**, ακόμη και με κενές λίστες: άλλαξε ο τρόπος
+   * παραγωγής του prompt (D20, D28) και το audit πρέπει να ξεχωρίζει τα «πριν»
+   * από τα «μετά», αλλιώς μια επανάληψη θα επαναχρησιμοποιούσε ταξινόμηση που
    * βγήκε με άλλο συμβόλαιο.
    */
   it('εκθέτει σταθερή έκδοση prompt για το audit trail', () => {
-    expect(PROMPT_VERSION).toBe('v2');
+    expect(PROMPT_VERSION).toBe('v3');
     expect(buildWithBody('γεια').promptVersion).toBe(PROMPT_VERSION);
-    expect(buildWithBody('γεια', DEPARTMENTS).promptVersion).toBe('v2');
+    expect(buildWithBody('γεια', DEPARTMENTS).promptVersion).toBe('v3');
+    expect(
+      buildWithBody('γεια', NO_DEPARTMENTS, SKIPPED_RULES).promptVersion,
+    ).toBe('v3');
   });
 
   it('το system prompt είναι σταθερό ανεξάρτητα από το input (cacheable)', () => {
@@ -568,6 +810,7 @@ describe('buildClassificationPrompt — δομή', () => {
     const second = buildClassificationPrompt(
       { from: 'allos@example.com', subject: 'Άλλο', body: 'δεύτερο email' },
       NO_DEPARTMENTS,
+      NO_RULES,
       () => 'cafebabecafebabe',
     );
 
@@ -609,6 +852,7 @@ describe('buildClassificationPrompt — δομή', () => {
         body: 'Το SSL μου λήγει αύριο.',
       },
       NO_DEPARTMENTS,
+      NO_RULES,
       fixedNonce,
     );
 
@@ -629,8 +873,8 @@ describe('buildClassificationPrompt — δομή', () => {
   it('παράγει διαφορετικό nonce σε κάθε κλήση με τον προεπιλεγμένο generator', () => {
     const input = { from: 'a@b.gr', subject: 's', body: 'b' };
 
-    const first = buildClassificationPrompt(input, NO_DEPARTMENTS);
-    const second = buildClassificationPrompt(input, NO_DEPARTMENTS);
+    const first = buildClassificationPrompt(input, NO_DEPARTMENTS, NO_RULES);
+    const second = buildClassificationPrompt(input, NO_DEPARTMENTS, NO_RULES);
 
     expect(first.nonce).not.toBe(second.nonce);
     expect(first.nonce).toMatch(/^[0-9a-f]{16,}$/);
@@ -640,6 +884,7 @@ describe('buildClassificationPrompt — δομή', () => {
     const built = buildClassificationPrompt(
       { from: '', subject: '', body: '' },
       NO_DEPARTMENTS,
+      NO_RULES,
       fixedNonce,
     );
 

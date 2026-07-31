@@ -187,6 +187,83 @@ describe('HistoryDiff — department-mapping-list', () => {
   });
 });
 
+describe('HistoryDiff — skipped-rule-list (D28)', () => {
+  const advertising = {
+    key: 'advertising',
+    label: 'Διαφημιστικά',
+    description: 'Newsletters.',
+    disposition: 'move',
+    folderId: 'f1',
+    markAsRead: true,
+  };
+  const scheduling = {
+    key: 'scheduling',
+    label: 'Προγραμματισμός',
+    description: 'Ενημερώσεις προγραμματισμού.',
+    disposition: 'label',
+    labelId: 'l1',
+    markAsRead: false,
+  };
+
+  it('νέος κανόνας εμφανίζεται ως προσθήκη', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'zohoMailSkippedRules',
+        from: [advertising],
+        to: [advertising, scheduling],
+      }),
+      control: { type: 'skipped-rule-list' },
+    });
+
+    expect(wrapper.text()).toContain('Προγραμματισμός');
+    expect(wrapper.text()).toContain('νέος κανόνας');
+  });
+
+  it('κανόνας που έφυγε εμφανίζεται ως διαγραμμένος', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'zohoMailSkippedRules',
+        from: [advertising, scheduling],
+        to: [advertising],
+      }),
+      control: { type: 'skipped-rule-list' },
+    });
+
+    expect(wrapper.text()).toContain('διαγράφηκε');
+  });
+
+  it('αλλαγή disposition με ίδιο key δείχνει το πεδίο που άλλαξε', async () => {
+    const changed = { ...advertising, disposition: 'both', labelId: 'l2' };
+    const wrapper = await mount({
+      change: change({
+        key: 'zohoMailSkippedRules',
+        from: [advertising],
+        to: [changed],
+      }),
+      control: { type: 'skipped-rule-list' },
+    });
+
+    expect(wrapper.text()).toContain('disposition');
+    expect(wrapper.text()).toContain('move');
+    expect(wrapper.text()).toContain('both');
+  });
+
+  it('χωρίς καμία αλλαγή πεδίων δείχνει φιλικό μήνυμα', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'zohoMailSkippedRules',
+        from: [advertising],
+        to: [{ ...advertising }],
+      }),
+      control: { type: 'skipped-rule-list' },
+    });
+
+    expect(
+      wrapper.find('[data-testid="skipped-rule-diff-empty"]').exists(),
+    ).toBe(true);
+  });
+});
+
 describe('HistoryDiff — άλλο αντικείμενο', () => {
   it('δείχνει μορφοποιημένο JSON δίπλα-δίπλα', async () => {
     const wrapper = await mount({

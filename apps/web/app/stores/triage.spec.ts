@@ -23,6 +23,7 @@ function listItem(
     deskTicketId: '1234',
     attempts: 1,
     shadowMode: false,
+    skippedRuleKey: null,
     decision: { category: 'hosting', department: 'support', confidence: 0.9 },
     createdAt: '2026-07-29T09:00:01.000Z',
     updatedAt: '2026-07-29T09:00:02.000Z',

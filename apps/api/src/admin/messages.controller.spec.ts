@@ -290,6 +290,21 @@ describe('MessagesController (T42)', () => {
       expect(item.decisionPath).toBeNull();
     });
 
+    it('εκθέτει το skippedRuleKey του κανόνα τακτοποίησης, null όταν λείπει', async () => {
+      list.mockResolvedValue({
+        items: [
+          buildMessage({ status: 'SKIPPED', skippedRuleKey: 'promotional' }),
+          buildMessage({ zohoMessageId: 'msg-2' }),
+        ],
+        total: 2,
+      });
+
+      const { items } = await controller.list({});
+
+      expect(items[0].skippedRuleKey).toBe('promotional');
+      expect(items[1].skippedRuleKey).toBeNull();
+    });
+
     it('δεν εκθέτει στη λίστα το lastError ούτε άγνωστα πεδία της βάσης', async () => {
       list.mockResolvedValue({
         items: [

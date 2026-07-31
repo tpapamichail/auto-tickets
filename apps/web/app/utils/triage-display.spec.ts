@@ -71,6 +71,7 @@ function message(
     deskTicketId: '1234',
     attempts: 1,
     shadowMode: false,
+    skippedRuleKey: null,
     decision: classification(),
     createdAt: null,
     updatedAt: null,

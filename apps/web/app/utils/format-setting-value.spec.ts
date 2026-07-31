@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { EMPTY_VALUE } from './format';
 import {
   diffDepartmentMappings,
+  diffSkippedRules,
   diffStringList,
   formatChoice,
   formatPrimitive,
@@ -62,6 +63,24 @@ describe('shapeOf', () => {
         { key: 'sales', label: 'Πωλήσεις', description: '', zohoDepartmentId: 'd1' },
       ]),
     ).toBe('department-mapping-list');
+  });
+
+  it('control.type "skipped-rule-list" δίνει πάντα skipped-rule-list', () => {
+    expect(shapeOf('skipped-rule-list', [])).toBe('skipped-rule-list');
+  });
+
+  it('χωρίς control.type μαντεύει από πίνακα αντικειμένων κανόνων τακτοποίησης', () => {
+    expect(
+      shapeOf(undefined, [
+        {
+          key: 'advertising',
+          label: 'Διαφημιστικά',
+          description: '',
+          disposition: 'move',
+          markAsRead: true,
+        },
+      ]),
+    ).toBe('skipped-rule-list');
   });
 
   it('χωρίς control.type μαντεύει από πίνακα strings', () => {
@@ -137,6 +156,33 @@ describe('formatSettingValue', () => {
       ),
     ).toBe('Πωλήσεις, Υποστήριξη');
     expect(formatSettingValue([], 'department-mapping-list')).toBe(EMPTY_VALUE);
+  });
+
+  it('skipped-rule-list: τα labels ενωμένα, κενή λίστα → EMPTY_VALUE', () => {
+    expect(
+      formatSettingValue(
+        [
+          {
+            key: 'advertising',
+            label: 'Διαφημιστικά',
+            description: '',
+            disposition: 'move',
+            folderId: 'f1',
+            markAsRead: true,
+          },
+          {
+            key: 'scheduling',
+            label: 'Προγραμματισμός',
+            description: '',
+            disposition: 'label',
+            labelId: 'l1',
+            markAsRead: false,
+          },
+        ],
+        'skipped-rule-list',
+      ),
+    ).toBe('Διαφημιστικά, Προγραμματισμός');
+    expect(formatSettingValue([], 'skipped-rule-list')).toBe(EMPTY_VALUE);
   });
 
   it('object: μορφοποιημένο JSON', () => {
@@ -237,5 +283,82 @@ describe('diffDepartmentMappings', () => {
     expect(result[0]?.fieldChanges).toEqual([
       { field: 'zohoDepartmentId', from: 'd1', to: 'd9' },
     ]);
+  });
+});
+
+describe('diffSkippedRules (D28)', () => {
+  const advertising = {
+    key: 'advertising',
+    label: 'Διαφημιστικά',
+    description: 'Newsletters.',
+    disposition: 'move',
+    folderId: 'f1',
+    markAsRead: true,
+  };
+  const scheduling = {
+    key: 'scheduling',
+    label: 'Προγραμματισμός',
+    description: 'Ενημερώσεις προγραμματισμού.',
+    disposition: 'label',
+    labelId: 'l1',
+    markAsRead: false,
+  };
+
+  it('νέο key στο "to" που δεν υπήρχε στο "from" γίνεται added', () => {
+    const result = diffSkippedRules([advertising], [advertising, scheduling]);
+
+    expect(result).toEqual([
+      {
+        key: 'scheduling',
+        status: 'added',
+        label: 'Προγραμματισμός',
+        fieldChanges: [],
+      },
+    ]);
+  });
+
+  it('key που έλειπε από το "to" γίνεται removed', () => {
+    const result = diffSkippedRules([advertising, scheduling], [advertising]);
+
+    expect(result).toEqual([
+      {
+        key: 'scheduling',
+        status: 'removed',
+        label: 'Προγραμματισμός',
+        fieldChanges: [],
+      },
+    ]);
+  });
+
+  it('αλλαγή disposition με ίδιο key γίνεται changed, όχι remove+add', () => {
+    const relabeled = { ...advertising, disposition: 'both', labelId: 'l2' };
+    const result = diffSkippedRules([advertising], [relabeled]);
+
+    expect(result).toEqual([
+      {
+        key: 'advertising',
+        status: 'changed',
+        label: 'Διαφημιστικά',
+        fieldChanges: [
+          { field: 'disposition', from: 'move', to: 'both' },
+          { field: 'labelId', from: '', to: 'l2' },
+        ],
+      },
+    ]);
+  });
+
+  it('η αλλαγή markAsRead δείχνει ναι/όχι, όχι true/false', () => {
+    const toggled = { ...advertising, markAsRead: false };
+    const result = diffSkippedRules([advertising], [toggled]);
+
+    expect(result[0]?.fieldChanges).toEqual([
+      { field: 'markAsRead', from: 'ναι', to: 'όχι' },
+    ]);
+  });
+
+  it('ίδιο key με ίδια πεδία δεν εμφανίζεται καθόλου στο diff', () => {
+    const result = diffSkippedRules([advertising], [{ ...advertising }]);
+
+    expect(result).toEqual([]);
   });
 });

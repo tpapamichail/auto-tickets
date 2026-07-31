@@ -24,7 +24,11 @@ const IDLE: DiscoveryEntry = { status: 'idle', options: [], error: null };
 async function mount(
   overrides: Partial<SettingsFormField>,
   modelValue: unknown = '',
-  extra: { errors?: string[]; discovery?: DiscoveryEntry } = {},
+  extra: {
+    errors?: string[];
+    discovery?: DiscoveryEntry;
+    labelDiscovery?: DiscoveryEntry;
+  } = {},
 ) {
   return mountSuspended(SettingControl, {
     props: {
@@ -32,6 +36,7 @@ async function mount(
       modelValue,
       errors: extra.errors ?? [],
       discovery: extra.discovery ?? IDLE,
+      labelDiscovery: extra.labelDiscovery,
     },
   });
 }
@@ -94,6 +99,56 @@ describe('SettingControl — dispatch ανά τύπο', () => {
     expect(
       wrapper.find('[data-testid="control-department-mapping-list"]').exists(),
     ).toBe(true);
+  });
+
+  it('skipped-rule-list → η λίστα κανόνων τακτοποίησης (D28)', async () => {
+    const wrapper = await mount(
+      { key: 'zohoMailSkippedRules', control: { type: 'skipped-rule-list' } },
+      [],
+    );
+
+    expect(
+      wrapper.find('[data-testid="control-skipped-rule-list"]').exists(),
+    ).toBe(true);
+  });
+
+  it('skipped-rule-list περνά τη λίστα φακέλων στο "discovery" και την ξεχωριστή λίστα ετικετών στο "labelDiscovery"', async () => {
+    const wrapper = await mount(
+      {
+        key: 'zohoMailSkippedRules',
+        control: { type: 'skipped-rule-list' },
+      },
+      [
+        {
+          key: 'advertising',
+          label: 'Διαφημιστικά',
+          description: 'Newsletters.',
+          disposition: 'both',
+          folderId: 'folder-1',
+          labelId: 'label-1',
+          markAsRead: false,
+        },
+      ],
+      {
+        discovery: {
+          status: 'ready',
+          options: [{ value: 'folder-1', label: 'Skipped' }],
+          error: null,
+        },
+        labelDiscovery: {
+          status: 'ready',
+          options: [{ value: 'label-1', label: 'Programming' }],
+          error: null,
+        },
+      },
+    );
+
+    expect(wrapper.find('[data-testid="rule-folder-select"]').text()).toContain(
+      'Skipped',
+    );
+    expect(wrapper.find('[data-testid="rule-label-select"]').text()).toContain(
+      'Programming',
+    );
   });
 
   it('select με έτοιμη λίστα discovery → επιλογή, όχι πληκτρολόγηση', async () => {

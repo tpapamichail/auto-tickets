@@ -1,14 +1,19 @@
-import type { DepartmentMapping, SettingControl } from '@auto-tickets/shared';
+import type {
+  DepartmentMapping,
+  SettingControl,
+  SkippedRule,
+} from '@auto-tickets/shared';
 
 import { EMPTY_VALUE, formatJson } from './format';
 
 /**
  * Το ιστορικό ρυθμίσεων (T45) δεν έχει τρεις-τέσσερις μορφές τιμών, έχει
- * αυτές τις τέσσερις — ίδιες με τα control types του schema (T44):
+ * αυτές τις πέντε — ίδιες με τα control types του schema (T44):
  *
  * - `primitive` — string/number/boolean/select (ένα Zoho ID είναι string).
  * - `string-list` — `blockedDomains`, `dropSenders`.
  * - `department-mapping-list` — `zohoDeskDepartments` (D20).
+ * - `skipped-rule-list` — `zohoMailSkippedRules` (D28).
  * - `object` — οτιδήποτε άλλο· δεν υπάρχει σήμερα στο schema, αλλά ο τύπος
  *   μιας μελλοντικής ρύθμισης δεν πρέπει να σπάσει τη σελίδα ιστορικού.
  */
@@ -16,6 +21,7 @@ export type SettingValueShape =
   | 'primitive'
   | 'string-list'
   | 'department-mapping-list'
+  | 'skipped-rule-list'
   | 'object';
 
 /**
@@ -34,11 +40,17 @@ export function shapeOf(
   if (controlType === 'department-mapping-list') {
     return 'department-mapping-list';
   }
+  if (controlType === 'skipped-rule-list') {
+    return 'skipped-rule-list';
+  }
   if (controlType !== undefined) {
     return 'primitive';
   }
 
   if (Array.isArray(value)) {
+    if (value.length > 0 && value.every(isSkippedRule)) {
+      return 'skipped-rule-list';
+    }
     return value.length > 0 && value.every(isDepartmentMapping)
       ? 'department-mapping-list'
       : 'string-list';
@@ -57,6 +69,16 @@ function isDepartmentMapping(value: unknown): value is DepartmentMapping {
     typeof entry?.key === 'string' &&
     typeof entry?.label === 'string' &&
     typeof entry?.zohoDepartmentId === 'string'
+  );
+}
+
+function isSkippedRule(value: unknown): value is SkippedRule {
+  const entry = value as Partial<SkippedRule> | null | undefined;
+  return (
+    typeof entry?.key === 'string' &&
+    typeof entry?.label === 'string' &&
+    typeof entry?.disposition === 'string' &&
+    typeof entry?.markAsRead === 'boolean'
   );
 }
 
@@ -105,6 +127,13 @@ export function formatSettingValue(
       return Array.isArray(value) && value.length > 0
         ? value
             .filter(isDepartmentMapping)
+            .map((row) => row.label)
+            .join(', ') || EMPTY_VALUE
+        : EMPTY_VALUE;
+    case 'skipped-rule-list':
+      return Array.isArray(value) && value.length > 0
+        ? value
+            .filter(isSkippedRule)
             .map((row) => row.label)
             .join(', ') || EMPTY_VALUE
         : EMPTY_VALUE;
@@ -229,4 +258,114 @@ export function diffDepartmentMappings(
 
 function toDepartmentMappings(value: unknown): DepartmentMapping[] {
   return Array.isArray(value) ? value.filter(isDepartmentMapping) : [];
+}
+
+export type SkippedRuleFieldKey =
+  | 'label'
+  | 'description'
+  | 'disposition'
+  | 'folderId'
+  | 'labelId'
+  | 'markAsRead';
+
+export interface SkippedRuleFieldChange {
+  field: SkippedRuleFieldKey;
+  from: string;
+  to: string;
+}
+
+export type SkippedRuleDiffStatus = 'added' | 'removed' | 'changed';
+
+export interface SkippedRuleDiffEntry {
+  key: string;
+  status: SkippedRuleDiffStatus;
+  /** Το όνομα να δείχνεται — της νέας γραμμής, ή της παλιάς αν διαγράφηκε. */
+  label: string;
+  /** Άδειο εκτός από `status: 'changed'`. */
+  fieldChanges: SkippedRuleFieldChange[];
+}
+
+const SKIPPED_RULE_FIELDS: SkippedRuleFieldKey[] = [
+  'label',
+  'description',
+  'disposition',
+  'folderId',
+  'labelId',
+  'markAsRead',
+];
+
+/**
+ * Diff δύο λιστών κανόνων τακτοποίησης (D28) **ανά `key`**, ίδιο σκεπτικό με
+ * το `diffDepartmentMappings` (D20): το `key` είναι το σταθερό αναγνωριστικό
+ * ενός κανόνα, οπότε μια αλλαγή disposition με το ίδιο key είναι `changed`,
+ * ποτέ remove+add.
+ *
+ * Γραμμές που δεν άλλαξαν καθόλου **δεν** εμφανίζονται στο αποτέλεσμα.
+ */
+export function diffSkippedRules(
+  from: unknown,
+  to: unknown,
+): SkippedRuleDiffEntry[] {
+  const fromRows = toSkippedRules(from);
+  const toRows = toSkippedRules(to);
+  const fromByKey = new Map(fromRows.map((row) => [row.key, row]));
+  const toByKey = new Map(toRows.map((row) => [row.key, row]));
+
+  const entries: SkippedRuleDiffEntry[] = [];
+
+  for (const row of toRows) {
+    const previous = fromByKey.get(row.key);
+
+    if (previous === undefined) {
+      entries.push({
+        key: row.key,
+        status: 'added',
+        label: row.label,
+        fieldChanges: [],
+      });
+      continue;
+    }
+
+    const fieldChanges: SkippedRuleFieldChange[] = SKIPPED_RULE_FIELDS.filter(
+      (field) => String(previous[field] ?? '') !== String(row[field] ?? ''),
+    ).map((field) => ({
+      field,
+      from: displaySkippedRuleField(previous[field]),
+      to: displaySkippedRuleField(row[field]),
+    }));
+
+    if (fieldChanges.length > 0) {
+      entries.push({
+        key: row.key,
+        status: 'changed',
+        label: row.label,
+        fieldChanges,
+      });
+    }
+  }
+
+  for (const row of fromRows) {
+    if (!toByKey.has(row.key)) {
+      entries.push({
+        key: row.key,
+        status: 'removed',
+        label: row.label,
+        fieldChanges: [],
+      });
+    }
+  }
+
+  return entries;
+}
+
+function toSkippedRules(value: unknown): SkippedRule[] {
+  return Array.isArray(value) ? value.filter(isSkippedRule) : [];
+}
+
+/** Boolean γίνεται ναι/όχι, το υπόλοιπο μένει ωμό — ίδιος κανόνας με `formatPrimitive`. */
+function displaySkippedRuleField(value: unknown): string {
+  if (typeof value === 'boolean') {
+    return value ? 'ναι' : 'όχι';
+  }
+  return String(value ?? '');
 }

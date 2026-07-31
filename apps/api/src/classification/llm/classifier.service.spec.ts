@@ -13,7 +13,10 @@ import {
   Decision,
   PipelineContext,
 } from '../../processing/pipeline.types';
-import type { DepartmentMapping } from '../../config/settings.schema';
+import type {
+  DepartmentMapping,
+  SkippedRule,
+} from '../../config/settings.schema';
 import { Classification } from './classification.schema';
 import { LlmClassifierService } from './classifier.service';
 import { CompletionResult, OpenRouterClient } from './openrouter.client';
@@ -22,12 +25,16 @@ import { PROMPT_VERSION } from './prompt';
 const SUPPORT_THRESHOLD = 0.75;
 const NOT_SUPPORT_THRESHOLD = 0.85;
 const DEPARTMENT_THRESHOLD = 0.7;
+const SKIPPED_RULE_THRESHOLD = 0.7;
 const BREAKER_FAILURES = 5;
 const COOLDOWN_MS = 600_000;
 const MODEL = 'vendor/model-x';
 
 /** Η διαμόρφωση «καμία ρύθμιση τμημάτων» — ό,τι ίσχυε πριν το T38. */
 const NO_DEPARTMENTS: DepartmentMapping[] = [];
+
+/** Η διαμόρφωση «κανένας κανόνας τακτοποίησης» — ό,τι ίσχυε πριν το T64. */
+const NO_SKIPPED_RULES: SkippedRule[] = [];
 
 /** Κείμενο που **δεν** επιτρέπεται ποτέ να φύγει προς το LLM. */
 const RAW_BODY = 'Ο κωδικός μου είναι hunter2 και η κάρτα 4111111111111111';
@@ -100,9 +107,12 @@ function settingsStub(overrides: ConfigOverrides = {}): LlmClassifierSettings {
     llmDepartmentConfidenceThreshold: DEPARTMENT_THRESHOLD,
     llmCircuitBreakerFailures: BREAKER_FAILURES,
     llmCircuitBreakerCooldownMs: COOLDOWN_MS,
+    llmSkippedRuleConfidenceThreshold: SKIPPED_RULE_THRESHOLD,
     // Προεπιλογή στα tests: καμία ρύθμιση τμημάτων, δηλαδή η συμπεριφορά που
     // ίσχυε πριν το T38. Τα σενάρια τμημάτων την περνούν ρητά.
     zohoDeskDepartments: NO_DEPARTMENTS,
+    // Το ίδιο για τους κανόνες τακτοποίησης (T64): προεπιλογή «όπως πριν».
+    zohoMailSkippedRules: NO_SKIPPED_RULES,
   };
 
   Object.defineProperties(base, Object.getOwnPropertyDescriptors(overrides));
@@ -443,6 +453,228 @@ describe('LlmClassifierService — επιλογή τμήματος (D20)', () =>
   });
 });
 
+describe('LlmClassifierService — κανόνες τακτοποίησης SKIPPED (D28)', () => {
+  /** Δύο κανόνες, όπως θα τους όριζε ο διαχειριστής (T63). */
+  const SKIPPED_RULES: SkippedRule[] = [
+    {
+      key: 'ads',
+      label: 'Διαφημιστικά',
+      description: 'διαφημιστικά και newsletter χωρίς αίτημα',
+      disposition: 'move',
+      folderId: '1320663000000445001',
+      markAsRead: true,
+    },
+    {
+      key: 'scheduling',
+      label: 'Προγραμματισμός',
+      description: 'ενημερωτικά για ραντεβού και προγραμματισμό εργασιών',
+      disposition: 'label',
+      labelId: '1320663000000445002',
+      markAsRead: false,
+    },
+  ];
+
+  const RULE_ZOHO_IDS = ['1320663000000445001', '1320663000000445002'];
+
+  /**
+   * Ταξινόμηση της διαμόρφωσης «με κανόνες»: το schema απαιτεί και τα δύο νέα
+   * πεδία. Η προεπιλογή του helper είναι «δεν είναι αίτημα υποστήριξης, με
+   * βεβαιότητα πάνω από το κατώφλι» — το μονοπάτι όπου ζει το ταίριασμα.
+   */
+  function tidiedJson(overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      ...VALID_CLASSIFICATION,
+      isSupportRequest: false,
+      confidence: NOT_SUPPORT_THRESHOLD,
+      skippedRule: 'ads',
+      skippedRuleConfidence: 0.9,
+      ...overrides,
+    });
+  }
+
+  function tidiedHarness(config: ConfigOverrides = {}): Promise<Harness> {
+    return createHarness({ zohoMailSkippedRules: SKIPPED_RULES, ...config });
+  }
+
+  it('βγάζει SKIP με το κλειδί του κανόνα όταν το ταίριασμα είναι πάνω από το κατώφλι', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(
+      completion(tidiedJson({ skippedRuleConfidence: SKIPPED_RULE_THRESHOLD })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toEqual({
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+      skippedRuleKey: 'ads',
+    });
+  });
+
+  it('βγάζει SKIP χωρίς κλειδί όταν το μοντέλο απαντά none', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(completion(tidiedJson({ skippedRule: 'none' })));
+
+    const decision = await service.classify(context());
+
+    expect(decision).toEqual({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' });
+  });
+
+  /**
+   * Ο πυρήνας της D28: η αβεβαιότητα του **ταιριάσματος** δεν ανεβάζει το
+   * μήνυμα σε άνθρωπο. Η απόφαση «δεν είναι ticket» έχει ήδη περάσει το δικό
+   * της, αυστηρότερο κατώφλι — εδώ αμφισβητείται μόνο το συρτάρι.
+   */
+  it('βγάζει SKIP χωρίς κλειδί —ποτέ NEEDS_REVIEW— όταν το ταίριασμα είναι κάτω από το κατώφλι', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(
+      completion(tidiedJson({ skippedRuleConfidence: 0.69 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toEqual({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' });
+  });
+
+  it('διαβάζει το κατώφλι κανόνα από τις ρυθμίσεις και όχι από σταθερά', async () => {
+    const { service, complete } = await tidiedHarness({
+      llmSkippedRuleConfidenceThreshold: 0.2,
+    });
+    complete.mockResolvedValue(
+      completion(tidiedJson({ skippedRuleConfidence: 0.3 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ skippedRuleKey: 'ads' });
+  });
+
+  it('με κατώφλι που λείπει ή είναι άκυρο μένει SKIP χωρίς κλειδί, χωρίς να πετάξει', async () => {
+    for (const llmSkippedRuleConfidenceThreshold of [undefined, Number.NaN]) {
+      const { service, complete } = await tidiedHarness({
+        llmSkippedRuleConfidenceThreshold,
+      });
+      complete.mockResolvedValue(
+        completion(tidiedJson({ skippedRuleConfidence: 1 })),
+      );
+
+      const decision = await service.classify(context());
+
+      expect(decision).toEqual({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' });
+    }
+  });
+
+  it('δεν επηρεάζει τη ροή ticket — αίτημα υποστήριξης γίνεται CREATE_TICKET', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(
+      completion(
+        tidiedJson({
+          isSupportRequest: true,
+          confidence: SUPPORT_THRESHOLD,
+          skippedRule: 'ads',
+          skippedRuleConfidence: 1,
+        }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({ kind: 'CREATE_TICKET' });
+    expect(decision).not.toHaveProperty('skippedRuleKey');
+  });
+
+  it('χαμηλό confidence προηγείται του ταιριάσματος — NEEDS_REVIEW χωρίς κλειδί', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(
+      completion(tidiedJson({ confidence: 0.1, skippedRuleConfidence: 1 })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+    expect(decision).not.toHaveProperty('skippedRuleKey');
+  });
+
+  it('στέλνει στο μοντέλο τα key των κανόνων και ποτέ τα Zoho IDs', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(completion(tidiedJson()));
+
+    await service.classify(context());
+
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+    for (const rule of SKIPPED_RULES) {
+      expect(payload).toContain(rule.key);
+      expect(payload).toContain(rule.description);
+    }
+    for (const zohoId of RULE_ZOHO_IDS) {
+      expect(payload).not.toContain(zohoId);
+    }
+  });
+
+  it('skippedRule εκτός enum πιάνεται από το schema ως LLM_INVALID_OUTPUT', async () => {
+    const { service, complete } = await tidiedHarness();
+    complete.mockResolvedValue(
+      completion(tidiedJson({ skippedRule: 'τιμολόγια' })),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
+  });
+
+  /**
+   * Η εγγύηση της αβλαβούς μετάβασης: χωρίς κανόνες, ούτε το payload προς το
+   * μοντέλο ούτε η απόφαση αλλάζουν σε τίποτα.
+   */
+  it('με κενή λίστα κανόνων το payload και η απόφαση είναι ταυτόσημα με πριν', async () => {
+    const { service, complete } = await createHarness();
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({
+          isSupportRequest: false,
+          confidence: NOT_SUPPORT_THRESHOLD,
+        }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+    const payload = JSON.stringify(complete.mock.calls[0][0]);
+
+    expect(decision).toEqual({ kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' });
+    expect(payload).not.toContain('skippedRule');
+    expect(payload).not.toContain('τακτοποίησης');
+  });
+
+  it('αγνοεί κλειδί κανόνα όταν καμία ρύθμιση κανόνων δεν υπάρχει', async () => {
+    const { service, complete } = await createHarness();
+    // Ταξινόμηση που κουβαλά ταίριασμα ενώ το schema δεν το ζήτησε: το
+    // strictObject την απορρίπτει — ποτέ σιωπηλή αποδοχή άγνωστου πεδίου.
+    complete.mockResolvedValue(
+      completion(
+        classificationJson({
+          isSupportRequest: false,
+          confidence: NOT_SUPPORT_THRESHOLD,
+          skippedRule: 'ads',
+          skippedRuleConfidence: 1,
+        }),
+      ),
+    );
+
+    const decision = await service.classify(context());
+
+    expect(decision).toMatchObject({
+      kind: 'NEEDS_REVIEW',
+      reason: 'LLM_INVALID_OUTPUT',
+    });
+  });
+});
+
 describe('LlmClassifierService — ασφάλεια εισόδου', () => {
   it('στέλνει στο LLM μόνο το redacted κείμενο, ποτέ το πλήρες σώμα', async () => {
     const { service, complete } = await createHarness();
@@ -753,13 +985,13 @@ describe('LlmClassifierService — audit', () => {
    * ξεχωρίζει τα «πριν» από τα «μετά» — αλλιώς η επαναχρησιμοποίηση του
    * `llm` stage θα δεχόταν ταξινόμηση που βγήκε με άλλο συμβόλαιο.
    */
-  it('γράφει promptVersion v2 στο audit', async () => {
+  it('γράφει promptVersion v3 στο audit', async () => {
     const { service, complete, append } = await createHarness();
     complete.mockResolvedValue(completion(classificationJson()));
 
     await service.classify(context());
 
-    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v2' });
+    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v3' });
   });
 
   it('γράφει το settingsVersion του snapshot που ταξίδεψε με το context (D17, T30)', async () => {

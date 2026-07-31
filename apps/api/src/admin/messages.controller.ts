@@ -286,6 +286,7 @@ function toListItem(message: ProcessedMessage): ProcessedMessageListItem {
     deskTicketId: message.deskTicketId ?? null,
     attempts: message.attempts,
     shadowMode: message.shadowMode,
+    skippedRuleKey: message.skippedRuleKey ?? null,
     decision: summarizeDecision(message.decision),
     createdAt: isoOf(message.createdAt),
     updatedAt: isoOf(message.updatedAt),

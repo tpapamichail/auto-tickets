@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 
-import type { DepartmentMapping } from '../../config/settings.schema';
+import type {
+  DepartmentMapping,
+  SkippedRule,
+} from '../../config/settings.schema';
 import type { SettingsSnapshot } from '../../config/settings.types';
 import { MetricsService } from '../../metrics/metrics.service';
 import {
@@ -13,7 +16,10 @@ import {
   NeedsReviewReason,
   PipelineContext,
 } from '../../processing/pipeline.types';
-import { buildClassificationSchema } from './classification.schema';
+import {
+  SKIPPED_RULE_NONE,
+  buildClassificationSchema,
+} from './classification.schema';
 import { CircuitBreaker } from './circuit-breaker';
 import { CompletionResult, OpenRouterClient } from './openrouter.client';
 import { PROMPT_VERSION, buildClassificationPrompt } from './prompt';
@@ -34,9 +40,11 @@ export type LlmClassifierSettings = Pick<
   | 'llmSupportConfidenceThreshold'
   | 'llmNotSupportConfidenceThreshold'
   | 'llmDepartmentConfidenceThreshold'
+  | 'llmSkippedRuleConfidenceThreshold'
   | 'llmCircuitBreakerFailures'
   | 'llmCircuitBreakerCooldownMs'
   | 'zohoDeskDepartments'
+  | 'zohoMailSkippedRules'
 >;
 
 const NO_CALL: CallOutcome = {
@@ -173,9 +181,11 @@ export class LlmClassifierService {
       return needsReview('LLM_UNAVAILABLE', 'circuit_open');
     }
 
-    // Η λίστα τμημάτων έρχεται από το snapshot του job (D17) και ορίζει και το
-    // schema και το system μέρος του prompt — γι' αυτό διαβάζεται μία φορά εδώ.
+    // Οι δύο λίστες έρχονται από το snapshot του job (D17) και ορίζουν και το
+    // schema και το system μέρος του prompt — γι' αυτό διαβάζονται μία φορά εδώ
+    // και ταξιδεύουν μαζί ως το parsing της απάντησης.
     const departments = readDepartments(settings);
+    const skippedRules = readSkippedRules(settings);
 
     const prompt = buildClassificationPrompt(
       {
@@ -188,6 +198,7 @@ export class LlmClassifierService {
         body: redactedText,
       },
       departments,
+      skippedRules,
     );
 
     const startedAt = Date.now();
@@ -227,7 +238,11 @@ export class LlmClassifierService {
       latencyMs: asNumber(completion?.latencyMs, Date.now() - startedAt),
     };
 
-    const parsed = parseClassification(outcome.rawResponse, departments);
+    const parsed = parseClassification(
+      outcome.rawResponse,
+      departments,
+      skippedRules,
+    );
 
     if (!parsed.ok) {
       // Απόφαση: schema-miss / άκυρο JSON **μετράει** ως αποτυχία για το
@@ -341,7 +356,9 @@ export type ConfidenceThresholds = Pick<
   | 'llmSupportConfidenceThreshold'
   | 'llmNotSupportConfidenceThreshold'
   | 'llmDepartmentConfidenceThreshold'
+  | 'llmSkippedRuleConfidenceThreshold'
   | 'zohoDeskDepartments'
+  | 'zohoMailSkippedRules'
 >;
 
 /**
@@ -372,10 +389,56 @@ export function decideFromClassification(
   }
 
   if (!classification.isSupportRequest) {
-    return { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+    return decideSkip(classification, thresholds);
   }
 
   return decideDepartment(classification, thresholds);
+}
+
+/**
+ * Το SKIP παίρνει το κλειδί του κανόνα τακτοποίησης **μόνο** όταν το μοντέλο
+ * ταίριαξε κανόνα με αρκετή βεβαιότητα (D28). Σε κάθε άλλη περίπτωση —καμία
+ * ρύθμιση, `none`, χαμηλή ή άκυρη βεβαιότητα, κατώφλι που λείπει— η απόφαση
+ * είναι το ίδιο ακριβώς SKIP που θα ήταν και πριν το T64.
+ *
+ * **Ποτέ `NEEDS_REVIEW` εξαιτίας του ταιριάσματος**: η απόφαση «δεν είναι
+ * ticket» έχει ήδη περάσει το δικό της, αυστηρότερο κατώφλι· εδώ
+ * αμφισβητείται μόνο το συρτάρι, και το λάθος συρτάρι διορθώνεται με ένα κλικ.
+ */
+function decideSkip(
+  classification: ClassificationResult,
+  thresholds: ConfidenceThresholds,
+): Decision {
+  const skip: Decision = { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST' };
+
+  // Καμία ρύθμιση κανόνων → η συμπεριφορά που ίσχυε πριν το T64: όλα τα SKIPPED
+  // ακολουθούν την προεπιλεγμένη έκβαση.
+  if (readSkippedRules(thresholds).length === 0) {
+    return skip;
+  }
+
+  const key = classification.skippedRule;
+
+  if (typeof key !== 'string' || key === '' || key === SKIPPED_RULE_NONE) {
+    return skip;
+  }
+
+  const threshold = readThreshold(
+    () => thresholds.llmSkippedRuleConfidenceThreshold,
+  );
+  const confidence = classification.skippedRuleConfidence;
+
+  // Fail-safe στο μοτίβο των άλλων κατωφλιών: άκυρο ή απόν κατώφλι σημαίνει
+  // «δεν ξέρουμε», και το «δεν ξέρουμε» εδώ είναι η προεπιλεγμένη έκβαση.
+  const confident =
+    threshold !== null &&
+    typeof confidence === 'number' &&
+    Number.isFinite(confidence) &&
+    confidence >= threshold;
+
+  return confident
+    ? { kind: 'SKIP', reason: 'NOT_SUPPORT_REQUEST', skippedRuleKey: key }
+    : skip;
 }
 
 /**
@@ -436,6 +499,23 @@ function readDepartments(settings: {
   }
 }
 
+/**
+ * Η λίστα κανόνων τακτοποίησης του snapshot, ή κενή λίστα (D28).
+ *
+ * Ίδια αμυντική ανάγνωση με τα τμήματα, για τον ίδιο λόγο: ο classifier δεν
+ * πετά ποτέ, ούτε καν όταν το snapshot είναι φθαρμένο.
+ */
+function readSkippedRules(settings: {
+  zohoMailSkippedRules?: readonly SkippedRule[];
+}): readonly SkippedRule[] {
+  try {
+    const value = settings?.zohoMailSkippedRules;
+    return Array.isArray(value) ? (value as readonly SkippedRule[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** `null` σημαίνει «δεν υπάρχει αξιοποιήσιμο κατώφλι». */
 function readThreshold(read: () => number | undefined): number | null {
   try {
@@ -462,6 +542,7 @@ type ParseResult =
 function parseClassification(
   raw: string,
   departments: readonly DepartmentMapping[],
+  skippedRules: readonly SkippedRule[],
 ): ParseResult {
   let json: unknown;
 
@@ -471,7 +552,9 @@ function parseClassification(
     return { ok: false, detail: 'invalid_json' };
   }
 
-  const result = buildClassificationSchema(departments).safeParse(json);
+  const result = buildClassificationSchema(departments, skippedRules).safeParse(
+    json,
+  );
 
   if (!result.success) {
     const fields = result.error.issues

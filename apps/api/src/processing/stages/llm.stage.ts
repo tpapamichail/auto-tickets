@@ -138,7 +138,17 @@ export class LlmStage {
     const departments = Array.isArray(settings?.zohoDeskDepartments)
       ? settings.zohoDeskDepartments
       : [];
-    const parsed = buildClassificationSchema(departments).safeParse(stored);
+    // Και οι κανόνες τακτοποίησης (D28): με ρυθμισμένους κανόνες η ταξινόμηση
+    // κουβαλά `skippedRule`/`skippedRuleConfidence`, και ένα schema χτισμένο
+    // μόνο από τα τμήματα θα τα απέρριπτε ως άγνωστα κλειδιά — κάθε επανάληψη
+    // θα ξαναρωτούσε το μοντέλο, ακριβώς εκεί που υπάρχει η ρύθμιση.
+    const skippedRules = Array.isArray(settings?.zohoMailSkippedRules)
+      ? settings.zohoMailSkippedRules
+      : [];
+    const parsed = buildClassificationSchema(
+      departments,
+      skippedRules,
+    ).safeParse(stored);
 
     if (!parsed.success) {
       this.logger.warn(

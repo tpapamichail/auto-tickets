@@ -68,6 +68,19 @@ export class ProcessedMessage {
   @Prop({ type: SchemaTypes.Mixed, default: null })
   decision!: ClassificationResult | null;
 
+  /**
+   * Ποιος κανόνας τακτοποίησης (D28) οδήγησε την έκβαση ενός SKIPPED — το
+   * `key` της ρύθμισης, ποτέ Zoho ID. Απαντά στο «γιατί αυτό το email πήγε
+   * εκεί» από τη Mongo, που είναι η πηγή αλήθειας, και όχι από τα logs.
+   *
+   * **Χωρίς default**: τα υπάρχοντα documents δεν αποκτούν πεδίο, και η
+   * απουσία του διαβάζεται σωστά ως «καμία τακτοποίηση με κανόνα». Το
+   * `finalize` γράφει ρητό `null` σε κάθε άλλη έκβαση, ώστε μια επανάληψη να
+   * μην κληρονομεί το κλειδί προηγούμενης απόπειρας.
+   */
+  @Prop({ type: String, required: false })
+  skippedRuleKey?: string | null;
+
   @Prop({ type: String, default: null })
   deskTicketId!: string | null;
 

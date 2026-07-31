@@ -1264,6 +1264,17 @@ grep '<zohoMessageId>' <logs> | grep -i 'μετακίν'
   ξαναβλέπει σε κάθε κύκλο και το απορρίπτει στο claim (idempotent — καμία
   διπλή επεξεργασία). Συνέπεια: «πόσο γεμάτο είναι το inbox» παύει να είναι
   δείκτης υγείας όταν χρησιμοποιείται `label`/`both` — μην το βάλεις σε alert.
+- **Οι κανόνες τακτοποίησης SKIPPED (`ZOHO_MAIL_SKIPPED_RULES`, D28) δεν
+  αγγίζουν ό,τι απορρίπτει ο rule engine, δεν στέλνουν τίποτα σε ανθρώπινο
+  έλεγχο, και δεν επικυρώνονται από το readiness.** Ένα `noreply@` κ.λπ. που
+  κόβεται πριν το LLM παίρνει πάντα την προεπιλεγμένη έκβαση των SKIPPED — ο
+  μοχλός είναι το `dropSenders`, όχι η λίστα κανόνων. Κάτω από το
+  `LLM_SKIPPED_RULE_CONFIDENCE_THRESHOLD` (ή `skippedRule: none`) ισχύει η
+  ίδια προεπιλογή, ποτέ `NEEDS_REVIEW`. Το `folderId`/`labelId` ενός κανόνα
+  δεν ελέγχεται στο `/health/ready` — λάθος id γίνεται ορατό μόνο ως
+  `MOVE_FAILED`/`LABEL_FAILED` στα logs του act stage τη στιγμή που
+  εφαρμόζεται, όχι ως κλειστό gate. Λεπτομέρειες και σχήμα JSON: README,
+  «Κανόνες τακτοποίησης των SKIPPED».
 
 ---
 

@@ -12,6 +12,7 @@ import type {
   SettingsFormField,
   SettingsFormSchema,
   SimpleControl,
+  SkippedRule,
 } from '@auto-tickets/shared';
 
 /**
@@ -32,6 +33,7 @@ export type {
   SettingsFormField,
   SettingsFormSchema,
   SimpleControl,
+  SkippedRule,
 };
 
 /**
@@ -226,6 +228,116 @@ const departmentMappingList = () =>
         new Set(departments.map((department) => department.key)).size ===
         departments.length,
       'τα key των τμημάτων πρέπει να είναι μοναδικά',
+    )
+    .default([]);
+
+/**
+ * Κανόνες τακτοποίησης SKIPPED (D28) — ίδιο μοτίβο δεδομένων με το
+ * `departmentMapping()`, αλλά με ένα επιπλέον σημασιολογικό refine ανά
+ * κανόνα: η έκβασή του (`disposition`) καθορίζει ποιο πεδίο-στόχος είναι
+ * υποχρεωτικό.
+ */
+
+/** Τιμή δεσμευμένη για το enum που βλέπει το μοντέλο: «κανένας κανόνας». */
+const RESERVED_SKIPPED_RULE_KEY = 'none';
+
+const SKIPPED_RULE_KEY_MESSAGE =
+  'το key πρέπει να ξεκινά με πεζό λατινικό γράμμα και να περιέχει μόνο ' +
+  'πεζά, ψηφία, - ή _';
+
+const SKIPPED_RULE_RESERVED_KEY_MESSAGE =
+  "το key 'none' είναι δεσμευμένο για το μοντέλο (σημαίνει «κανένας κανόνας " +
+  'δεν ταιριάζει») — διάλεξε άλλη τιμή';
+
+const SKIPPED_RULE_DESCRIPTION_MESSAGE =
+  'η περιγραφή του κανόνα είναι υποχρεωτική';
+
+/**
+ * Ίδια σύμβαση με το `isPresent` του `settings.types.ts`: κενό ή μόνο κενά
+ * μετρά ως απόν, ώστε κενό id να μη φτάνει ποτέ στο Zoho.
+ */
+function isBlankTarget(value: string | undefined): boolean {
+  return value === undefined || value.trim() === '';
+}
+
+function missingTargetMessage(key: string, field: 'folderId' | 'labelId') {
+  const targetLabel = field === 'folderId' ? 'φάκελο' : 'ετικέτα';
+  return (
+    `ο κανόνας '${key}' χρειάζεται ${targetLabel} (${field}) — το ` +
+    'disposition του το απαιτεί'
+  );
+}
+
+const skippedRule = () =>
+  z
+    .object(
+      {
+        key: z
+          .string(SKIPPED_RULE_KEY_MESSAGE)
+          .max(32, 'το key δεν μπορεί να ξεπερνά τους 32 χαρακτήρες')
+          .regex(DEPARTMENT_KEY_PATTERN, SKIPPED_RULE_KEY_MESSAGE)
+          .refine(
+            (key) => key !== RESERVED_SKIPPED_RULE_KEY,
+            SKIPPED_RULE_RESERVED_KEY_MESSAGE,
+          ),
+        label: z
+          .string('το όνομα του κανόνα είναι υποχρεωτικό')
+          .min(1, 'το όνομα του κανόνα είναι υποχρεωτικό')
+          .max(
+            60,
+            'το όνομα του κανόνα δεν μπορεί να ξεπερνά τους 60 χαρακτήρες',
+          ),
+        // Υποχρεωτική, όπως η περιγραφή τμήματος (D20): πάνω της πατά το
+        // ταίριασμα του LLM.
+        description: z
+          .string(SKIPPED_RULE_DESCRIPTION_MESSAGE)
+          .min(1, SKIPPED_RULE_DESCRIPTION_MESSAGE)
+          .max(
+            200,
+            'η περιγραφή του κανόνα δεν μπορεί να ξεπερνά τους 200 χαρακτήρες',
+          ),
+        // Χωρίς default: ο κανόνας δηλώνει ρητά τι θέλει, δεν κληρονομεί το
+        // move της γενικής `disposition()`.
+        disposition: z.enum(DISPOSITIONS, DISPOSITION_MESSAGE),
+        folderId: optionalString(),
+        labelId: optionalString(),
+        markAsRead: booleanValue(false),
+      },
+      'πρέπει να είναι κανόνας τακτοποίησης με key, όνομα, περιγραφή και έκβαση',
+    )
+    .superRefine((rule, ctx) => {
+      const needsFolder =
+        rule.disposition === 'move' || rule.disposition === 'both';
+      const needsLabel =
+        rule.disposition === 'label' || rule.disposition === 'both';
+
+      if (needsFolder && isBlankTarget(rule.folderId)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['folderId'],
+          message: missingTargetMessage(rule.key, 'folderId'),
+        });
+      }
+      if (needsLabel && isBlankTarget(rule.labelId)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['labelId'],
+          message: missingTargetMessage(rule.key, 'labelId'),
+        });
+      }
+    });
+
+/**
+ * Η λίστα των κανόνων. Μοναδικά `key` — ίδιος λόγος με τα τμήματα: δύο ίδια
+ * θα έκαναν διφορούμενο το enum που βλέπει το μοντέλο (T64).
+ */
+const skippedRuleList = () =>
+  z
+    .array(skippedRule(), 'πρέπει να είναι λίστα από κανόνες τακτοποίησης')
+    .max(20, 'δεν μπορούν να οριστούν πάνω από 20 κανόνες')
+    .refine(
+      (rules) => new Set(rules.map((rule) => rule.key)).size === rules.length,
+      'τα key των κανόνων πρέπει να είναι μοναδικά',
     )
     .default([]);
 
@@ -429,6 +541,25 @@ export const SETTINGS_DEFINITION = {
     required: false,
     restartRequired: false,
   },
+  /**
+   * D28: κανόνες τακτοποίησης SKIPPED. Κενή λίστα, `required: false` — ίδιο
+   * κλειδί μετάβασης με το `zohoDeskDepartments` (D20): χωρίς κανόνες, schema,
+   * prompt και έκβαση είναι ό,τι ήταν πριν.
+   */
+  zohoMailSkippedRules: {
+    schema: skippedRuleList(),
+    env: 'ZOHO_MAIL_SKIPPED_RULES',
+    group: 'zohoMail',
+    control: { type: 'skipped-rule-list' },
+    label: 'Κανόνες τακτοποίησης όσων παραλείφθηκαν',
+    help:
+      'Σημασιολογικοί κανόνες για τα SKIPPED: το μοντέλο επιλέγει ποιος ' +
+      'ταιριάζει και το μήνυμα παίρνει την έκβαση του κανόνα (φάκελο, ' +
+      'ετικέτα, σήμανση ως διαβασμένο). Κενή λίστα σημαίνει ότι όλα τα ' +
+      'SKIPPED ακολουθούν την προεπιλεγμένη έκβαση.',
+    required: false,
+    restartRequired: false,
+  },
   zohoVerifyFoldersOnBoot: {
     schema: booleanValue(true),
     env: 'ZOHO_VERIFY_FOLDERS_ON_BOOT',
@@ -582,6 +713,18 @@ export const SETTINGS_DEFINITION = {
     help:
       'Κάτω από αυτό δεν δημιουργείται ticket: το μήνυμα πηγαίνει σε ' +
       'NEEDS_REVIEW για ανθρώπινη κρίση.',
+    required: false,
+    restartRequired: false,
+  },
+  /** D28: κάτω από αυτό, ή με `skippedRule: none`, ισχύει η προεπιλεγμένη έκβαση. */
+  llmSkippedRuleConfidenceThreshold: {
+    ...confidenceThreshold(0.7),
+    env: 'LLM_SKIPPED_RULE_CONFIDENCE_THRESHOLD',
+    group: 'classification',
+    label: 'Κατώφλι εμπιστοσύνης για το ταίριασμα κανόνα τακτοποίησης',
+    help:
+      'Κάτω από αυτό το μήνυμα μένει SKIP με την προεπιλεγμένη έκβαση — ' +
+      'δεν πηγαίνει σε ανθρώπινο έλεγχο (D28).',
     required: false,
     restartRequired: false,
   },
@@ -843,6 +986,7 @@ function coerceEnvValue(control: SettingControl, raw: string): unknown {
     // επιστρέφεται αυτούσιο και το zod το απορρίπτει με το δικό του μήνυμα,
     // ώστε ο `SettingsService` να βγάλει warn αντί να πέσει το boot (D18).
     case 'department-mapping-list':
+    case 'skipped-rule-list':
       try {
         return JSON.parse(raw);
       } catch {
