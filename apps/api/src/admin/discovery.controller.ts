@@ -9,6 +9,7 @@ import {
 import type {
   DeskDepartmentOption,
   DeskOrganizationOption,
+  DeskPriorityOption,
   LlmModelOption,
   LlmModelPricing,
   MailAccountOption,
@@ -44,6 +45,7 @@ const STRUCTURED_OUTPUTS_PARAMETER = 'structured_outputs';
 export type {
   DeskDepartmentOption,
   DeskOrganizationOption,
+  DeskPriorityOption,
   LlmModelOption,
   LlmModelPricing,
   MailAccountOption,
@@ -215,6 +217,25 @@ export class DiscoveryController {
         name: department.name,
         isDefault: department.isDefault,
       }));
+    });
+  }
+
+  /**
+   * Οι επιτρεπτές τιμές του picklist `priority` του org (D31/T76) — ίδιο
+   * μοτίβο με τα departments, ίδιο cache, ίδιος χειρισμός σφαλμάτων.
+   *
+   * Ο λόγος που υπάρχει: το `zohoPriority` κάθε γραμμής της αντιστοίχισης
+   * είναι ελεύθερο κείμενο, και ένα τυπογραφικό εκεί δεν χαλάει σήμανση —
+   * **απορρίπτει κάθε `createTicket`**. Επιλογή από λίστα το προλαβαίνει πριν
+   * καν φτάσει στο validation του PUT.
+   */
+  @Get('desk/priorities')
+  async priorities(
+    @Query('orgId') orgId?: string,
+  ): Promise<DeskPriorityOption[]> {
+    return this.cached(`desk/priorities:${orgId ?? ''}`, async () => {
+      const values = await this.desk.listTicketPriorities(orgId);
+      return values.map((value) => ({ value }));
     });
   }
 

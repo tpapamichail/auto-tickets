@@ -619,6 +619,84 @@ describe('ZohoDeskClient — listDepartments', () => {
   });
 });
 
+/**
+ * D31/T76: το `priority` δεν είναι σταθερά του Desk αλλά picklist που κάθε org
+ * παραμετροποιεί. Το fixture `organization-fields-tickets.json` γράφτηκε από
+ * **ζωντανή** απάντηση του demo org `919565358` (2026-07-31): το κλειδί κάθε
+ * επιτρεπτής τιμής είναι το `value`, όχι το `name` ούτε σκέτο string.
+ */
+describe('ZohoDeskClient — listTicketPriorities', () => {
+  it('βγάζει τις επιτρεπτές τιμές του picklist priority από την απάντηση του Desk', async () => {
+    nock(DESK_HOST, { reqheaders: { orgId: ORG_ID } })
+      .get('/api/v1/organizationFields')
+      .query({ module: 'tickets' })
+      .reply(200, fixture('organization-fields-tickets.json'));
+
+    const { client } = createHarness();
+
+    await expect(client.listTicketPriorities()).resolves.toEqual([
+      'High',
+      'Medium',
+      'Normal',
+    ]);
+  });
+
+  /** Ίδιο μονοπάτι με το `listDepartments(orgId)`: το UI αλλάζει org πριν σωθεί. */
+  it('στέλνει το orgId της παραμέτρου, όχι της αποθηκευμένης ρύθμισης', async () => {
+    nock(DESK_HOST, { reqheaders: { orgId: '919565358' } })
+      .get('/api/v1/organizationFields')
+      .query({ module: 'tickets' })
+      .reply(200, fixture('organization-fields-tickets.json'));
+
+    const { client } = createHarness();
+
+    await expect(
+      client.listTicketPriorities('919565358'),
+    ).resolves.toHaveLength(3);
+  });
+
+  /**
+   * «Δεν ξέρω» δεν είναι «όλα άκυρα» (D19): ένα org που δεν εκθέτει το
+   * picklist δεν είναι σπασμένο, οπότε ο client επιστρέφει κενή λίστα και
+   * αφήνει τον controller να αποφασίσει.
+   */
+  it('πεδίο priority απόν → κενή λίστα, όχι σφάλμα', async () => {
+    nock(DESK_HOST)
+      .get('/api/v1/organizationFields')
+      .query({ module: 'tickets' })
+      .reply(200, { data: [{ apiName: 'subject', type: 'Text' }] });
+
+    const { client } = createHarness();
+
+    await expect(client.listTicketPriorities()).resolves.toEqual([]);
+  });
+
+  it('πεδίο priority χωρίς allowedValues → κενή λίστα', async () => {
+    nock(DESK_HOST)
+      .get('/api/v1/organizationFields')
+      .query({ module: 'tickets' })
+      .reply(200, { data: [{ apiName: 'Priority', type: 'Picklist' }] });
+
+    const { client } = createHarness();
+
+    await expect(client.listTicketPriorities()).resolves.toEqual([]);
+  });
+
+  it('πετά ZohoApiError σε αποτυχία — ίδιο μοτίβο με τις υπόλοιπες μεθόδους', async () => {
+    nock(DESK_HOST)
+      .get('/api/v1/organizationFields')
+      .query({ module: 'tickets' })
+      .times(5)
+      .reply(500);
+
+    const { client } = createHarness();
+
+    await expect(client.listTicketPriorities()).rejects.toBeInstanceOf(
+      ZohoApiError,
+    );
+  });
+});
+
 describe('ZohoDeskClient — orgId σε κάθε προσπάθεια (και retries)', () => {
   it('ξαναστέλνει το header orgId σε επανάληψη μετά από 429', async () => {
     const seenOrgHeaders: Array<string | undefined> = [];

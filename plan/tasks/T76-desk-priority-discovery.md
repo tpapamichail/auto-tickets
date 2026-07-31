@@ -1,6 +1,6 @@
 # T76 — Discovery και επικύρωση των προτεραιοτήτων του Desk
 
-    Status: todo
+    Status: done
     Phase: 15
     depends_on: T75
     blocks: T79

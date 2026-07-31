@@ -1,0 +1,42 @@
+{
+  "data": [
+    {
+      "displayLabel": "Subject",
+      "apiName": "subject",
+      "name": "subject",
+      "type": "Text",
+      "isCustomField": false,
+      "isMandatory": true,
+      "maxLength": 255
+    },
+    {
+      "allowedValues": [
+        { "value": "Εκκρεμότητα" },
+        { "value": "Κλειστό" },
+        { "value": "Ανοιχτό" }
+      ],
+      "displayLabel": "Status",
+      "apiName": "status",
+      "name": "status",
+      "type": "Picklist",
+      "isCustomField": false,
+      "isMandatory": false,
+      "maxLength": 120
+    },
+    {
+      "allowedValues": [
+        { "value": "High" },
+        { "value": "Medium" },
+        { "value": "Normal" }
+      ],
+      "displayLabel": "Priority",
+      "apiName": "priority",
+      "name": "priority",
+      "type": "Picklist",
+      "isCustomField": false,
+      "isMandatory": false,
+      "id": "1320663000000000437",
+      "maxLength": 120
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import {
   DeskDepartment,
   DeskDepartmentWire,
   DeskOrganization,
+  DeskOrganizationFieldWire,
   DeskOrganizationWire,
 } from './dto/desk-discovery.dto';
 import { CreateTicketInput, DeskTicket } from './dto/ticket.dto';
@@ -195,6 +196,38 @@ export class ZohoDeskClient {
     );
 
     return (response.data ?? []).map(toDeskDepartment);
+  }
+
+  /**
+   * `GET /api/v1/organizationFields?module=tickets` — οι επιτρεπτές τιμές του
+   * picklist `priority` του org (D31, αναθεώρηση του D13).
+   *
+   * Το `priority` δεν είναι σταθερά του Desk: κάθε οργανισμός το
+   * παραμετροποιεί, και λάθος τιμή δεν χαλάει σήμανση αλλά **απορρίπτει κάθε
+   * `createTicket`**. Γι' αυτό η πηγή αλήθειας ρωτιέται ζωντανά.
+   *
+   * Κενή λίστα όταν το πεδίο λείπει ή δεν εκθέτει `allowedValues`: ένα org που
+   * δεν δίνει το picklist δεν είναι σπασμένο — απλώς **δεν ξέρουμε**, και το
+   * «δεν ξέρω» δεν είναι «όχι» (D19). Ο caller αποφασίζει τι σημαίνει· ο
+   * client μένει χαζός.
+   */
+  async listTicketPriorities(orgId?: string): Promise<string[]> {
+    const response = await this.http.json<
+      DeskListResponse<DeskOrganizationFieldWire>
+    >({
+      method: 'GET',
+      path: '/api/v1/organizationFields',
+      query: { module: 'tickets' },
+      headers: orgId === undefined ? await this.headers() : { orgId },
+    });
+
+    const field = (response.data ?? []).find((candidate) =>
+      /^priority$/i.test(candidate.apiName ?? ''),
+    );
+
+    return (field?.allowedValues ?? [])
+      .map((allowed) => allowed.value)
+      .filter((value): value is string => typeof value === 'string');
   }
 
   async addComment(ticketId: string, body: string): Promise<void> {
