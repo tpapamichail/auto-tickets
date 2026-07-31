@@ -46,6 +46,19 @@
 «όπως πριν»**: `Normal | Medium | High` αυτούσια στο Desk, όπως τα όρισε το
 D13 — που έτσι γίνεται η προεπιλογή, όχι σφάλμα.
 
+**Η Φάση 16 (T81–T85) είναι `todo`** (σχεδιάστηκε 2026-07-31, D33): το
+`NEEDS_REVIEW` αποκτά ενέργειες χειριστή — approve (δημιουργία ticket με τα
+πεδία της κρίσης προσυμπληρωμένα), dismiss (κλείσιμο ως SKIPPED) και rerun
+(φρέσκο πέρασμα με φρέσκια κρίση LLM). Το read-only του D23 παίρνει τη ρητή
+εξαίρεση που το ίδιο προέβλεπε.
+
+**Η Φάση 17 (T86–T91) είναι `todo`** (σχεδιάστηκε 2026-07-31, D34): replay
+lab — offline backtest υποψήφιου μοντέλου/θερμοκρασίας/κατωφλιών πάνω στα
+αποθηκευμένα `sentPrompt` (D30), σε πλήρη απομόνωση από την παραγωγή, με
+πίνακα diff των αποφάσεων που θα άλλαζαν. Ανεξάρτητη από τη Φάση 16 σε
+επίπεδο αρχείων (πλην του `packages/shared/src/index.ts`) — τρέχει μετά, ή
+παράλληλα μόνο σε ξεχωριστό worktree.
+
 ## Γράφημα εξαρτήσεων
 
 ```mermaid
@@ -255,6 +268,46 @@ graph TD
 (`apps/web`) και την τεκμηρίωση, αφού υπάρχουν και το endpoint και η
 συμπεριφορά που περιγράφει.
 
+### Φάση 16 — ενέργειες χειριστή πάνω σε NEEDS_REVIEW (D33)
+
+```mermaid
+graph TD
+  T81[T81 θεμέλιο + dismiss] --> T82[T82 approve]
+  T81 --> T83[T83 rerun]
+  T82 --> T84[T84 UI ενεργειών]
+  T83 --> T84
+  T82 --> T85[T85 D33 docs + ADR]
+  T83 --> T85
+  T84 --> T85
+```
+
+Το T81 μόνο του: shared τύποι, ίχνος `operatorActions[]`, conditional
+μεταβάσεις status, controller με τα τρία routes, και το dismiss πλήρες. Τα
+T82 (approve) και T83 (rerun) μοιράζονται τα `actions.module.ts` /
+`actions.service.ts` — **σειριακά στο ίδιο working tree, παράλληλα μόνο με
+ξεχωριστά worktrees**. Το T84 (`apps/web`) μετά τα endpoints· το T85 είναι
+καθαρή τεκμηρίωση (μόνο `.md`) και τρέχει στην πράξη **παράλληλα** με το
+T84, όπως τα T71/T74 των προηγούμενων φάσεων.
+
+### Φάση 17 — replay lab (D34)
+
+```mermaid
+graph TD
+  T86[T86 σχήματα + shared] --> T87[T87 ουρά + lifecycle]
+  T87 --> T88[T88 executor πειράματος]
+  T87 --> T89[T89 admin API]
+  T88 --> T90[T90 UI /replay]
+  T89 --> T90
+  T88 --> T91[T91 D34 docs + ADR]
+  T89 --> T91
+  T90 --> T91
+```
+
+Το T86 μόνο του (persistence + shared), το T87 πάνω του (ουρά `replay`,
+corpus, κύκλος ζωής, executor ως stub). Τα T88 (`apps/api/src/replay/`) και
+T89 (`apps/api/src/admin/`) δεν έχουν κοινά αρχεία — **παράλληλα**. Το T90
+(`apps/web`) μετά και τα δύο· το T91 (μόνο `.md`) παράλληλα με το T90.
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -302,6 +355,13 @@ graph TD
 | **38** | T75 | Η ρύθμιση `zohoDeskPriorities` — θεμέλιο του D31, μόνο του |
 | **39** | T76, T77, T78 | Discovery + PUT validation ↔ enum/prompt του LLM ↔ `resolvePriority` στο act — χωρίς κοινά αρχεία |
 | **40** | T79 | UI της λίστας (`apps/web`), ιστορικό, τεκμηρίωση και ADR — μετά το πράσινο τέλος της φάσης |
+| **41** | T81 | Θεμέλιο ενεργειών + dismiss — shared τύποι, μεταβάσεις, controller· μόνο του |
+| **42** | T82, T83 | approve ↔ rerun — κοινά `actions.module.ts`/`actions.service.ts`: σειριακά, ή ξεχωριστά worktrees |
+| **43** | T84, T85 | UI ενεργειών (`apps/web`) ↔ D33 docs (μόνο `.md`) — χωρίς κοινά αρχεία |
+| **44** | T86 | Collections `replay_runs`/`replay_results` + shared τύποι — θεμέλιο της Φάσης 17, μόνο του |
+| **45** | T87 | Ουρά `replay`, corpus, preview, κύκλος ζωής — executor ως stub, μόνο του |
+| **46** | T88, T89 | Executor πειράματος (`apps/api/src/replay/`) ↔ admin API (`apps/api/src/admin/`) — χωρίς κοινά αρχεία |
+| **47** | T90, T91 | UI `/replay` (`apps/web`) ↔ D34 docs (μόνο `.md`) — χωρίς κοινά αρχεία |
 
 > Τα T29/T30 σχεδιάστηκαν παράλληλα αλλά έτρεξαν σειριακά: δεν έχουν κοινά
 > αρχεία, όμως τρέχουν και τα δύο `pnpm test` στο ίδιο working tree, οπότε
@@ -391,6 +451,17 @@ graph TD
 | T77 | Δυναμικό enum προτεραιότητας στο LLM schema | 15 | T75 |
 | T78 | Μετάφραση προτεραιότητας στο act stage | 15 | T75 |
 | T79 | Το UI και η τεκμηρίωση των προτεραιοτήτων, ADR | 15 | T75, T76, T77, T78 |
+| T81 | Θεμέλιο ενεργειών χειριστή + dismiss | 16 | — |
+| T82 | Approve: το NEEDS_REVIEW γίνεται ticket | 16 | T81 |
+| T83 | Rerun: φρέσκο πέρασμα με φρέσκια κρίση | 16 | T81 |
+| T84 | UI: οι ενέργειες στο Triage Explorer | 16 | T81, T82, T83 |
+| T85 | D33 και τεκμηρίωση των ενεργειών, ADR sync | 16 | T82, T83, T84 |
+| T86 | Replay lab: σχήματα Mongo και shared τύποι | 17 | — |
+| T87 | Replay lab: ουρά, corpus, κύκλος ζωής | 17 | T86 |
+| T88 | Replay lab: εκτέλεση πειράματος ανά μήνυμα | 17 | T87 |
+| T89 | Replay lab: admin API | 17 | T87 |
+| T90 | Replay lab: UI του πειράματος | 17 | T88, T89 |
+| T91 | D34 και τεκμηρίωση του replay lab, ADR sync | 17 | T88, T89, T90 |
 
 ## Ανοιχτά blockers
 
