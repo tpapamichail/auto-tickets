@@ -702,12 +702,17 @@ describe('DiscoveryController', () => {
     });
 
     it('το cache λήγει μετά τα 60 δευτερόλεπτα', async () => {
+      // Το ρολόι παγώνει **πριν** την πρώτη κλήση, όχι μετά: το `expiresAt`
+      // γράφεται με το `Date.now()` της στιγμής που απαντά ο handler, και σε
+      // φορτωμένο μηχάνημα αυτό είναι μερικά ms μετά το `start` — οπότε το
+      // «λήξη +1ms» του δεύτερου βήματος έπεφτε ακόμη μέσα στο παράθυρο και το
+      // test έσπαγε ανάλογα με την ταχύτητα της μηχανής.
       const start = Date.now();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+
       await get('/admin/discovery/desk/departments').expect(200);
 
-      jest
-        .spyOn(Date, 'now')
-        .mockReturnValue(start + DISCOVERY_CACHE_TTL_MS + 1);
+      now.mockReturnValue(start + DISCOVERY_CACHE_TTL_MS + 1);
       await get('/admin/discovery/desk/departments').expect(200);
 
       expect(listDepartments).toHaveBeenCalledTimes(2);

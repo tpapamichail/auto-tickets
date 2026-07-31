@@ -320,6 +320,19 @@ export interface MessageListView {
 export interface ClassificationAuditView {
   readonly zohoMessageId: string;
   readonly redactedInput: string;
+  /**
+   * Το **user message** αυτούσιο, όπως στάλθηκε στο μοντέλο — αποστολέας,
+   * λογοκριμένο θέμα, λογοκριμένο σώμα, οριοθέτες με nonce. Κενό όταν δεν έγινε
+   * ποτέ κλήση.
+   *
+   * Το system μέρος **δεν** αποθηκεύεται: χτίζεται αποκλειστικά από ρυθμίσεις
+   * (καμία συμβολοσειρά του email δεν φτάνει ποτέ εκεί) και ταυτοποιείται από τα
+   * `promptVersion` + `settingsVersion` της ίδιας εγγραφής.
+   *
+   * Ποτέ `undefined` στο wire: οι εγγραφές πριν το T72 δεν έχουν το πεδίο και
+   * διαβάζονται ως `''` — καμία migration.
+   */
+  readonly sentPrompt: string;
   readonly rawResponse: string;
   readonly parsedResult: Record<string, unknown> | null;
   readonly model: string;

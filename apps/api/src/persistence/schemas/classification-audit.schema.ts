@@ -19,6 +19,22 @@ export class ClassificationAudit {
   redactedInput!: string;
 
   /**
+   * T72 — Το **user message** αυτούσιο, όπως στάλθηκε στο μοντέλο: αποστολέας,
+   * λογοκριμένο θέμα, λογοκριμένο σώμα, οριοθέτες με nonce. Κενό όταν δεν έγινε
+   * ποτέ κλήση.
+   *
+   * Το system μέρος **δεν** αποθηκεύεται επίτηδες: χτίζεται αποκλειστικά από
+   * ρυθμίσεις — καμία συμβολοσειρά του email δεν φτάνει ποτέ εκεί (δες το
+   * σχόλιο του `buildSystemPrompt`) — και ταυτοποιείται ήδη από τα
+   * `promptVersion` + `settingsVersion` της ίδιας εγγραφής.
+   *
+   * `default: ''` για τις εγγραφές πριν το T72, με το ίδιο σκεπτικό που έχει
+   * και το `settingsVersion`: καμία migration, καμία backfill.
+   */
+  @Prop({ type: String, required: false, default: '' })
+  sentPrompt!: string;
+
+  /**
    * T20: `required: false` επίτηδες. Όταν η κλήση δεν έγινε ποτέ (circuit
    * breaker ανοιχτό) ή απέτυχε πριν φτάσει απάντηση, το ειλικρινές
    * περιεχόμενο είναι το κενό string — και το `required` της Mongoose

@@ -26,6 +26,8 @@ describe('ClassificationAuditRepository (integration, mongodb-memory-server)', (
   const record: AuditRecord = {
     zohoMessageId: 'msg-audit-1',
     redactedInput: 'input χωρίς ευαίσθητα δεδομένα',
+    sentPrompt:
+      'Αποστολέας: a@b.gr\nΘέμα: δοκιμή\n\ninput χωρίς ευαίσθητα δεδομένα',
     rawResponse: '{}',
     parsedResult: { category: 'test' },
     model: 'some-model',
@@ -80,6 +82,20 @@ describe('ClassificationAuditRepository (integration, mongodb-memory-server)', (
       expect(stored?.model).toBe('some-model');
       expect(stored?.parsedResult).toEqual({ category: 'test' });
       expect(stored?.inputTokens).toBe(10);
+    });
+
+    /**
+     * T72 — Το `sentPrompt` πρέπει να φτάνει **αυτούσιο** στη Mongo: χωρίς
+     * `@Prop` στο σχήμα, το strict mode της Mongoose θα το πέταγε σιωπηλά και
+     * ο χειριστής θα έβλεπε κενό πεδίο εκεί που περίμενε το κείμενο που έφυγε.
+     */
+    it('αποθηκεύει το sentPrompt αυτούσιο, χωρίς περικοπή', async () => {
+      await repository.append(record);
+
+      const stored = await model.collection.findOne({
+        zohoMessageId: 'msg-audit-1',
+      });
+      expect(stored?.sentPrompt).toBe(record.sentPrompt);
     });
 
     it('επιτρέπει πολλαπλές εγγραφές για το ίδιο zohoMessageId (append-only, χωρίς unique constraint)', async () => {

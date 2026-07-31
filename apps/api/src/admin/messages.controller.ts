@@ -301,6 +301,16 @@ function toAuditView(audit: ClassificationAudit): ClassificationAuditView {
   return {
     zohoMessageId: audit.zohoMessageId,
     redactedInput: audit.redactedInput,
+    /**
+     * T72 — Το user message αυτούσιο, όπως στάλθηκε στο μοντέλο: αποστολέας,
+     * λογοκριμένο θέμα, λογοκριμένο σώμα, οριοθέτες με nonce. Κενό όταν δεν
+     * έγινε ποτέ κλήση.
+     *
+     * Η ανάγνωση είναι **αμυντική** επίτηδες: οι εγγραφές πριν το T72 δεν έχουν
+     * καθόλου το πεδίο (καμία migration), και ούτε το endpoint επιτρέπεται να
+     * πέσει γι' αυτό ούτε το wire να βγάλει `undefined`.
+     */
+    sentPrompt: audit.sentPrompt ?? '',
     rawResponse: audit.rawResponse,
     parsedResult: audit.parsedResult,
     model: audit.model,

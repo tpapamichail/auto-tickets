@@ -10,6 +10,8 @@ function audit(
   return {
     zohoMessageId: 'msg-1',
     redactedInput: 'Καλησπέρα, το site δεν ανοίγει.',
+    sentPrompt:
+      'Αποστολέας: pelatis@example.com\nΘέμα: Πρόβλημα\n\nΚαλησπέρα, το site δεν ανοίγει.',
     rawResponse: '{"category":"hosting"}',
     parsedResult: { category: 'hosting', confidence: 0.92 },
     model: 'openai/gpt-4o-mini',
@@ -81,5 +83,42 @@ describe('AuditTimeline', () => {
     });
 
     expect(wrapper.text()).toContain('δεν είναι JSON');
+  });
+
+  it('με sentPrompt γεμάτο δείχνει το αυτούσιο prompt, όχι το redactedInput', async () => {
+    const wrapper = await mountSuspended(AuditTimeline, {
+      props: {
+        audits: [
+          audit({
+            sentPrompt:
+              'Αποστολέας: pelatis@example.com\nΘέμα: Πρόβλημα\n\nΚαλησπέρα, το site δεν ανοίγει.',
+            redactedInput: 'Καλησπέρα, το site δεν ανοίγει.',
+          }),
+        ],
+      },
+    });
+
+    const text = wrapper.text();
+    expect(text).toContain('Τι στάλθηκε στο μοντέλο (αυτούσιο)');
+    expect(text).toContain('Αποστολέας: pelatis@example.com');
+    expect(text).not.toContain('Τι είδε το μοντέλο (καθαρισμένο)');
+  });
+
+  it('με sentPrompt κενό δείχνει το redactedInput με τη σημερινή ετικέτα', async () => {
+    const wrapper = await mountSuspended(AuditTimeline, {
+      props: {
+        audits: [
+          audit({
+            sentPrompt: '',
+            redactedInput: 'Καλησπέρα, το site δεν ανοίγει.',
+          }),
+        ],
+      },
+    });
+
+    const text = wrapper.text();
+    expect(text).toContain('Τι είδε το μοντέλο (καθαρισμένο)');
+    expect(text).toContain('Καλησπέρα, το site δεν ανοίγει.');
+    expect(text).not.toContain('Τι στάλθηκε στο μοντέλο (αυτούσιο)');
   });
 });

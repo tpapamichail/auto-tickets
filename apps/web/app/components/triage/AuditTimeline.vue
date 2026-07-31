@@ -84,7 +84,15 @@ defineProps<{ audits: readonly ClassificationAuditView[] }>();
           >{{ audit.rawResponse }}</pre>
         </details>
 
-        <details class="mt-2">
+        <details v-if="audit.sentPrompt" class="mt-2">
+          <summary class="cursor-pointer text-sm">
+            Τι στάλθηκε στο μοντέλο (αυτούσιο)
+          </summary>
+          <pre
+            class="mt-1 overflow-x-auto rounded bg-elevated p-2 text-xs whitespace-pre-wrap"
+          >{{ audit.sentPrompt }}</pre>
+        </details>
+        <details v-else class="mt-2">
           <summary class="cursor-pointer text-sm">
             Τι είδε το μοντέλο (καθαρισμένο)
           </summary>

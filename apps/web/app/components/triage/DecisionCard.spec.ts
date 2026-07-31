@@ -36,6 +36,8 @@ function audit(
   return {
     zohoMessageId: 'msg-1',
     redactedInput: 'Καλησπέρα, το site δεν ανοίγει.',
+    sentPrompt:
+      'Αποστολέας: pelatis@example.com\nΘέμα: Πρόβλημα\n\nΚαλησπέρα, το site δεν ανοίγει.',
     rawResponse: '{}',
     parsedResult: parsedResult as unknown as Record<string, unknown> | null,
     model: 'openai/gpt-4o-mini',
