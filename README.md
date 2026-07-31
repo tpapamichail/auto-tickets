@@ -570,7 +570,7 @@ triage_settings_problems       gauge    labels: code (MISSING_SETTING, …)
 
 ## Τι λείπει πριν το **πρώτο πραγματικό** τρέξιμο
 
-Ο κώδικας είναι ολοκληρωμένος (2031 unit tests του api, 131 e2e, 404 tests του
+Ο κώδικας είναι ολοκληρωμένος (2037 unit tests του api, 131 e2e, 404 tests του
 web, 84 των scripts — όλα πράσινα). Τα παρακάτω είναι **λειτουργικά** κενά που
 πρέπει να κλείσουν πριν βγει από το shadow mode:
 
@@ -923,7 +923,7 @@ pnpm start:dev                      # μόνο το api, watch mode
 pnpm start:prod                     # το api από το build (:3000) — μετά από pnpm build
 HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # το web (:3001)
 
-pnpm test                           # 2031 unit tests του api (jest, apps/api/src/**/*.spec.ts)
+pnpm test                           # 2037 unit tests του api (jest, apps/api/src/**/*.spec.ts)
 pnpm test:watch                     # watch — προτίμησέ το στον κύκλο TDD
 pnpm test -- path/to/x.spec.ts      # ένα αρχείο (μονοπάτι σχετικό με apps/api)
 pnpm test:cov                       # coverage
