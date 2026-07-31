@@ -640,6 +640,87 @@ describe('API ρυθμίσεων (e2e)', () => {
   });
 
   /**
+   * D31 (αναθεώρηση του D13): η δυναμική λίστα προτεραιοτήτων. Το T75 αφορά
+   * μόνο το σχήμα και τις ρυθμίσεις — το ζωντανό validation «ανήκει στο
+   * picklist του Desk» (`PRIORITY_NOT_IN_ORG`) είναι δουλειά του T76 και δεν
+   * ελέγχεται εδώ.
+   */
+  describe('αντιστοίχιση προτεραιοτήτων (T75/D31)', () => {
+    const PRIORITIES = [
+      {
+        key: 'urgent',
+        label: 'Επείγον',
+        description: 'Πλήρης διακοπή υπηρεσίας ή απώλεια δεδομένων.',
+        zohoPriority: 'High',
+      },
+      {
+        key: 'routine',
+        label: 'Συνήθης',
+        description: 'Ερωτήσεις χωρίς επείγοντα χαρακτήρα.',
+        zohoPriority: 'Normal',
+      },
+    ];
+
+    it('πριν γραφτεί τίποτα, η λίστα είναι κενή — «όπως πριν» (D13)', async () => {
+      const body = await currentSettings();
+
+      expect(body.values.zohoDeskPriorities).toEqual([]);
+    });
+
+    it('PUT γράφει τη λίστα, το GET την επιστρέφει αυτούσια', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoDeskPriorities: PRIORITIES },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.version).toBe(before.version + 1);
+      expect(saved.values.zohoDeskPriorities).toEqual(PRIORITIES);
+
+      const reread = await currentSettings();
+      expect(reread.values.zohoDeskPriorities).toEqual(PRIORITIES);
+      expect(reread.resolvedFrom.zohoDeskPriorities).toBe('db');
+    });
+
+    it('το ιστορικό γράφει τη μεταβολή με from/to ως πραγματικά arrays', async () => {
+      const history = (await get('/admin/settings/history').expect(200))
+        .body as HistoryBody;
+      const change = history.entries
+        .flatMap((entry) => entry.changes)
+        .find((entry) => entry.key === 'zohoDeskPriorities');
+
+      expect(Array.isArray(change?.from)).toBe(true);
+      expect(Array.isArray(change?.to)).toBe(true);
+      expect(change).toEqual({
+        key: 'zohoDeskPriorities',
+        from: [],
+        to: PRIORITIES,
+        fromSource: 'default',
+      });
+    });
+
+    /** Το `hasOwn` μοτίβο του T34, ίδιο με τα τμήματα (T37). */
+    it('ρητή κενή λίστα γράφεται και δεν πέφτει πίσω στο default', async () => {
+      const before = await currentSettings();
+
+      const response = await put({
+        values: { zohoDeskPriorities: [] },
+        expectedVersion: before.version,
+      }).expect(200);
+      const saved = response.body as SettingsViewBody;
+
+      expect(saved.values.zohoDeskPriorities).toEqual([]);
+      expect(saved.resolvedFrom.zohoDeskPriorities).toBe('db');
+
+      const reread = await currentSettings();
+      expect(reread.values.zohoDeskPriorities).toEqual([]);
+      expect(reread.resolvedFrom.zohoDeskPriorities).toBe('db');
+    });
+  });
+
+  /**
    * D24: η έκβαση μπορεί να δηλωθεί με **ετικέτα** αντί για μετακίνηση. Εδώ
    * αποδεικνύεται ολόκληρη η αλυσίδα πάνω σε αληθινή Mongo: το «λείπει
    * προορισμός» μπλοκάρει πριν γραφτεί τίποτα, και μια πλήρης ρύθμιση σε

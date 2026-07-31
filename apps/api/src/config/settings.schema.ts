@@ -5,6 +5,7 @@ import type {
   DepartmentMapping,
   Disposition,
   NumberControl,
+  PriorityMapping,
   SettingControl,
   SettingGroup,
   SettingGroupDefinition,
@@ -26,6 +27,7 @@ export type {
   DepartmentMapping,
   Disposition,
   NumberControl,
+  PriorityMapping,
   SettingControl,
   SettingGroup,
   SettingGroupDefinition,
@@ -243,6 +245,79 @@ const departmentMappingList = () =>
         new Set(departments.map((department) => department.key)).size ===
         departments.length,
       'τα key των τμημάτων πρέπει να είναι μοναδικά',
+    )
+    .default([]);
+
+/**
+ * Το `PriorityMapping` (τύπος στο `@auto-tickets/shared`) είναι το ίδιο
+ * μοτίβο δεδομένων με το `DepartmentMapping`, αλλά με μία σκόπιμη διαφορά
+ * (D31): το `zohoPriority` είναι **ελεύθερο κείμενο**, όχι enum ούτε
+ * περιορισμένο σε `Normal | Medium | High` του D13 — δεν ξέρουμε τι picklist
+ * έχει το org του πελάτη. Το «ανήκει στο picklist του Desk» είναι ζωντανό
+ * validation και ζει στο PUT (T76), όχι εδώ.
+ */
+
+const PRIORITY_DESCRIPTION_MESSAGE =
+  'η περιγραφή της προτεραιότητας είναι υποχρεωτική';
+
+const priorityMapping = () =>
+  z.object(
+    {
+      key: z
+        .string(DEPARTMENT_KEY_MESSAGE)
+        .max(32, 'το key δεν μπορεί να ξεπερνά τους 32 χαρακτήρες')
+        .regex(DEPARTMENT_KEY_PATTERN, DEPARTMENT_KEY_MESSAGE),
+      label: z
+        .string('το όνομα της προτεραιότητας είναι υποχρεωτικό')
+        .min(1, 'το όνομα της προτεραιότητας είναι υποχρεωτικό')
+        .max(
+          60,
+          'το όνομα της προτεραιότητας δεν μπορεί να ξεπερνά τους 60 χαρακτήρες',
+        ),
+      // Υποχρεωτική: χωρίς περιγραφή το LLM δεν έχει βάση να επιλέξει — ίδιος
+      // λόγος με την περιγραφή τμήματος (D20).
+      description: z
+        .string(PRIORITY_DESCRIPTION_MESSAGE)
+        .min(1, PRIORITY_DESCRIPTION_MESSAGE)
+        .max(
+          200,
+          'η περιγραφή της προτεραιότητας δεν μπορεί να ξεπερνά τους 200 ' +
+            'χαρακτήρες',
+        ),
+      // Ελεύθερο κείμενο, σκόπιμα: το picklist `priority` του Desk είναι
+      // παραμετροποιήσιμο ανά org (D31) — κανένα enum δεν το περιορίζει εδώ.
+      zohoPriority: z
+        .string('η τιμή της προτεραιότητας στο Zoho Desk είναι υποχρεωτική')
+        .min(1, 'η τιμή της προτεραιότητας στο Zoho Desk είναι υποχρεωτική')
+        .max(
+          60,
+          'η τιμή της προτεραιότητας στο Zoho Desk δεν μπορεί να ξεπερνά ' +
+            'τους 60 χαρακτήρες',
+        ),
+    },
+    'πρέπει να είναι προτεραιότητα με key, όνομα, περιγραφή και τιμή Zoho Desk',
+  );
+
+/**
+ * Η λίστα των προτεραιοτήτων. Ίδιοι δύο κανόνες με τα τμήματα (D20):
+ *
+ * - Τα `key` είναι **μοναδικά** — δύο ίδια θα έκαναν διφορούμενο το enum που
+ *   βλέπει το μοντέλο (T77).
+ * - Δύο `key` που δείχνουν στην **ίδια** τιμή του Desk **επιτρέπονται**: δύο
+ *   σημασιολογικά σκαλιά, ένα picklist value.
+ *
+ * `.max(10)`: οι προτεραιότητες είναι λιγότερες από τα τμήματα στην πράξη —
+ * ένα org που παραμετροποιεί το `priority` σπάνια ξεπερνά μια χούφτα σκαλιά.
+ */
+const priorityMappingList = () =>
+  z
+    .array(priorityMapping(), 'πρέπει να είναι λίστα από προτεραιότητες')
+    .max(10, 'δεν μπορούν να οριστούν πάνω από 10 προτεραιότητες')
+    .refine(
+      (priorities) =>
+        new Set(priorities.map((priority) => priority.key)).size ===
+        priorities.length,
+      'τα key των προτεραιοτήτων πρέπει να είναι μοναδικά',
     )
     .default([]);
 
@@ -642,6 +717,27 @@ export const SETTINGS_DEFINITION = {
     required: false,
     restartRequired: false,
   },
+  /**
+   * D31 (αναθεώρηση του D13): `required: false` και default `[]` — το κλειδί
+   * της μετάβασης, τρίτη φορά με το ίδιο σχήμα (μετά D20, D28). Κενή λίστα
+   * σημαίνει «όπως πριν»: το μοντέλο βλέπει το `CLASSIFICATION_PRIORITIES` του
+   * D13 και το `act` στέλνει την τιμή αυτούσια στο Desk, χωρίς μεταφραστικό
+   * στρώμα. Κανένα υπάρχον περιβάλλον δεν αλλάζει συμπεριφορά χωρίς ρητή
+   * ενέργεια, και κανένα δεν γίνεται UNCONFIGURED στο πρώτο boot.
+   */
+  zohoDeskPriorities: {
+    schema: priorityMappingList(),
+    env: 'ZOHO_DESK_PRIORITIES',
+    group: 'zohoDesk',
+    control: { type: 'priority-mapping-list' },
+    label: 'Αντιστοίχιση προτεραιοτήτων',
+    help:
+      'Τα σκαλιά προτεραιότητας που κρίνει το μοντέλο και η τιμή καθενός ' +
+      'στο picklist του Zoho Desk. Κενή λίστα σημαίνει Normal, Medium, High ' +
+      'όπως τα δέχεται το Desk χωρίς μετάφραση (D13).',
+    required: false,
+    restartRequired: false,
+  },
 
   // ── OpenRouter ───────────────────────────────────────────────
   openRouterModel: {
@@ -1038,6 +1134,7 @@ function coerceEnvValue(control: SettingControl, raw: string): unknown {
     // ώστε ο `SettingsService` να βγάλει warn αντί να πέσει το boot (D18).
     case 'department-mapping-list':
     case 'skipped-rule-list':
+    case 'priority-mapping-list':
       try {
         return JSON.parse(raw);
       } catch {

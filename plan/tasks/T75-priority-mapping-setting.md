@@ -1,6 +1,6 @@
 # T75 — Ρύθμιση αντιστοίχισης προτεραιοτήτων
 
-    Status: todo
+    Status: done
     Phase: 15
     depends_on: —
     blocks: T76, T77, T78, T79
