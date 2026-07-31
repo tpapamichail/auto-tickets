@@ -84,6 +84,8 @@ function message(
     updatedAt: null,
     lastError: null,
     audits: [],
+    // D33 — το ίχνος ενεργειών χειριστή· κενό όσο κανείς δεν έχει ενεργήσει.
+    operatorActions: [],
     ...overrides,
   };
 }

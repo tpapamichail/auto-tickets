@@ -17,11 +17,17 @@ const RESPONSE = {
   operatorActions: [],
 } as unknown as OperatorActionResponse;
 
+const APPROVE_RESPONSE = {
+  zohoMessageId: MESSAGE_ID,
+  status: 'TICKETED',
+  decisionPath: 'OPERATOR',
+  action: { action: 'APPROVE', at: '2026-07-31T10:00:00.000Z', outcome: 'OK' },
+  operatorActions: [],
+} as unknown as OperatorActionResponse;
+
 async function harness() {
   const dismiss = jest.fn().mockResolvedValue(RESPONSE);
-  const approve = jest
-    .fn()
-    .mockRejectedValue(new NotImplementedException('approve'));
+  const approve = jest.fn().mockResolvedValue(APPROVE_RESPONSE);
   const rerun = jest
     .fn()
     .mockRejectedValue(new NotImplementedException('rerun'));
@@ -51,13 +57,25 @@ describe('ActionsController', () => {
     expect(dismiss).toHaveBeenCalledWith(MESSAGE_ID);
   });
 
-  it('το approve είναι δηλωμένο και απαντά 501 μέχρι το T82', async () => {
+  it('περνά στο approve το zohoMessageId **και** το σώμα του αιτήματος', async () => {
     const { controller, approve } = await harness();
 
-    await expect(controller.approve(MESSAGE_ID)).rejects.toBeInstanceOf(
-      NotImplementedException,
-    );
-    expect(approve).toHaveBeenCalledWith(MESSAGE_ID);
+    await expect(
+      controller.approve(MESSAGE_ID, { category: 'hosting' }),
+    ).resolves.toBe(APPROVE_RESPONSE);
+    expect(approve).toHaveBeenCalledWith(MESSAGE_ID, { category: 'hosting' });
+  });
+
+  /**
+   * `POST` χωρίς σώμα είναι έγκυρο αίτημα (D33): «ενέκρινε ό,τι έκρινε το
+   * μοντέλο». Ο controller δεν το ερμηνεύει — το προωθεί όπως ήρθε.
+   */
+  it('προωθεί και το κενό σώμα, χωρίς να το ερμηνεύσει', async () => {
+    const { controller, approve } = await harness();
+
+    await controller.approve(MESSAGE_ID, undefined);
+
+    expect(approve).toHaveBeenCalledWith(MESSAGE_ID, undefined);
   });
 
   it('το rerun είναι δηλωμένο και απαντά 501 μέχρι το T83', async () => {

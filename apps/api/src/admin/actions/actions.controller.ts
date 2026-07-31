@@ -1,4 +1,11 @@
-import { Controller, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import type { OperatorActionResponse } from '@auto-tickets/shared';
 
 import { BearerGuard } from '../bearer.guard';
@@ -39,16 +46,18 @@ export class ActionsController {
   }
 
   /**
-   * T82 — δηλωμένο από τώρα, με `501` μέχρι να υλοποιηθεί: το route είναι
-   * μέρος του συμβολαίου (το UI του T84 το ξέρει ήδη), και ένα `404` θα το
-   * έκανε αδιάκριτο από τυπογραφικό λάθος στο URL.
+   * Το μήνυμα γίνεται ticket (T82). Το σώμα είναι **προαιρετικό** — χωρίς
+   * αυτό εγκρίνεται ό,τι έκρινε το μοντέλο — και φτάνει εδώ ως `unknown`: η
+   * επικύρωσή του (zod) ζει στο `ActionsService`, μαζί με κάθε άλλη απόφαση.
+   * Ένα DTO με decorators θα ήταν δεύτερο σημείο αλήθειας για το ίδιο σχήμα.
    */
   @Post('approve')
   @HttpCode(200)
   approve(
     @Param('zohoMessageId') zohoMessageId: string,
+    @Body() body: unknown,
   ): Promise<OperatorActionResponse> {
-    return this.actions.approve(zohoMessageId);
+    return this.actions.approve(zohoMessageId, body);
   }
 
   /** T83 — δηλωμένο με `501`, για τον ίδιο λόγο με το approve. */

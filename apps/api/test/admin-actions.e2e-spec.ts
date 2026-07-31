@@ -13,29 +13,51 @@ import type { OperatorActionResponse } from '@auto-tickets/shared';
 
 import { ActionsController } from '../src/admin/actions/actions.controller';
 import { ActionsService } from '../src/admin/actions/actions.service';
+import { ApproveExecutor } from '../src/admin/actions/approve.executor';
 import { DismissExecutor } from '../src/admin/actions/dismiss.executor';
 import { BearerGuard } from '../src/admin/bearer.guard';
 import { AppConfigService } from '../src/config/app-config.service';
 import { SettingsService } from '../src/config/settings.service';
 import type { SettingsSnapshot } from '../src/config/settings.types';
 import { PersistenceModule } from '../src/persistence/persistence.module';
+import { ClassificationAudit } from '../src/persistence/schemas/classification-audit.schema';
 import {
   ProcessedMessage,
   ProcessedMessageDocument,
 } from '../src/persistence/schemas/processed-message.schema';
+import { ZohoDeskClient } from '../src/zoho/desk/zoho-desk.client';
 import { ZohoMailClient } from '../src/zoho/mail/zoho-mail.client';
 
 const ADMIN_TOKEN = 'e2e-admin-token-0123456789';
 const MESSAGE_ID = 'zoho-msg-1';
 const SKIPPED_FOLDER_ID = 'folder-skipped';
+const TICKETED_FOLDER_ID = 'folder-ticketed';
+const INBOX_FOLDER_ID = 'folder-inbox';
+const DEPARTMENT_ID = 'dept-77';
+const TICKET_ID = 'TCK-9';
 
 interface ErrorBody {
   statusCode: number;
   message?: string;
   reason?: string;
+  missing?: string[];
   currentStatus?: string;
   requiredStatus?: string;
 }
+
+/** Η κρίση του μοντέλου, όπως κάθεται στο `classification_audit`. */
+const PARSED_RESULT = {
+  isSupportRequest: true,
+  confidence: 0.62,
+  reasoning: 'δεν είμαι σίγουρο',
+  category: 'hosting',
+  priority: 'urgent',
+  suggestedSubject: 'Το site δεν ανοίγει',
+  summary: 'Ο πελάτης αναφέρει downtime',
+  containsCredentials: false,
+  department: 'hosting-team',
+  departmentConfidence: 0.9,
+};
 
 /**
  * **End-to-end των ενεργειών χειριστή** (T81/D33) πάνω σε αληθινή Mongo.
@@ -53,6 +75,7 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
   let connection: Connection;
   let app: INestApplication<App>;
   let messages: Model<ProcessedMessageDocument>;
+  let audits: Model<ClassificationAudit>;
 
   let snapshot: SettingsSnapshot;
 
@@ -60,6 +83,17 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
     applyLabel: jest.fn().mockResolvedValue(undefined),
     moveToFolder: jest.fn().mockResolvedValue(undefined),
     markAsRead: jest.fn().mockResolvedValue(undefined),
+    getContent: jest.fn().mockResolvedValue('<p>Το site μου δεν ανοίγει</p>'),
+    getOriginalMessage: jest.fn().mockResolvedValue(''),
+  };
+
+  const desk = {
+    findContactByEmail: jest.fn().mockResolvedValue({ id: 'contact-1' }),
+    createContact: jest.fn().mockResolvedValue({ id: 'contact-new' }),
+    createTicket: jest.fn().mockResolvedValue({ id: TICKET_ID }),
+    associateTags: jest.fn().mockResolvedValue(undefined),
+    uploadAttachment: jest.fn().mockResolvedValue({ id: 'att-1' }),
+    addComment: jest.fn().mockResolvedValue(undefined),
   };
 
   const post = (path: string) =>
@@ -69,12 +103,18 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
 
   const dismiss = () => post(`/admin/messages/${MESSAGE_ID}/actions/dismiss`);
 
+  const approve = (body?: Record<string, unknown>) => {
+    const call = post(`/admin/messages/${MESSAGE_ID}/actions/approve`);
+    return body === undefined ? call : call.send(body);
+  };
+
   const seed = async (
     overrides: Partial<ProcessedMessage> = {},
   ): Promise<void> => {
     await messages.create({
       zohoMessageId: MESSAGE_ID,
-      folderId: 'folder-inbox',
+      zohoThreadId: 'thread-9',
+      folderId: INBOX_FOLDER_ID,
       fromAddress: 'pelatis@example.com',
       subject: 'Δεν ανοίγει το site μου',
       receivedTime: new Date('2026-07-30T09:00:00Z'),
@@ -83,6 +123,25 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
       attempts: 1,
       shadowMode: false,
       ...overrides,
+    });
+  };
+
+  /** Μια εγγραφή audit — η κρίση από την οποία ξεκινά το approve. */
+  const seedAudit = async (
+    parsedResult: Record<string, unknown> | null = PARSED_RESULT,
+  ): Promise<void> => {
+    await audits.create({
+      zohoMessageId: MESSAGE_ID,
+      redactedInput: 'λογοκριμένο κείμενο',
+      sentPrompt: 'prompt',
+      rawResponse: '{}',
+      parsedResult,
+      model: 'vendor/model-x',
+      inputTokens: 10,
+      outputTokens: 5,
+      latencyMs: 120,
+      promptVersion: 'v5',
+      settingsVersion: 3,
     });
   };
 
@@ -97,8 +156,10 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
       providers: [
         ActionsService,
         DismissExecutor,
+        ApproveExecutor,
         BearerGuard,
         { provide: ZohoMailClient, useValue: mail },
+        { provide: ZohoDeskClient, useValue: desk },
         {
           provide: SettingsService,
           useValue: { snapshot: () => Promise.resolve(snapshot) },
@@ -113,6 +174,9 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
     connection = moduleRef.get<Connection>(getConnectionToken());
     messages = moduleRef.get<Model<ProcessedMessageDocument>>(
       getModelToken(ProcessedMessage.name),
+    );
+    audits = moduleRef.get<Model<ClassificationAudit>>(
+      getModelToken(ClassificationAudit.name),
     );
     await connection.syncIndexes();
 
@@ -132,12 +196,33 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
 
   beforeEach(async () => {
     await messages.deleteMany({});
+    await audits.deleteMany({});
     jest.clearAllMocks();
     snapshot = {
       shadowMode: false,
       deskWritesEnabled: true,
+      maxContentChars: 4000,
+      zohoDeskDefaultDepartmentId: 'dept-default',
+      zohoDeskDepartments: [
+        {
+          key: 'hosting-team',
+          label: 'Φιλοξενία',
+          description: 'θέματα hosting',
+          zohoDepartmentId: DEPARTMENT_ID,
+        },
+      ],
+      zohoDeskPriorities: [
+        {
+          key: 'urgent',
+          label: 'Επείγον',
+          description: 'κάτι δεν δουλεύει',
+          zohoPriority: 'High',
+        },
+      ],
       zohoMailSkippedDisposition: 'move',
       zohoMailSkippedFolderId: SKIPPED_FOLDER_ID,
+      zohoMailTicketedDisposition: 'move',
+      zohoMailTicketedFolderId: TICKETED_FOLDER_ID,
     } as unknown as SettingsSnapshot;
   });
 
@@ -246,20 +331,250 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
     });
   });
 
-  /**
-   * Τα δύο routes υπάρχουν από το T81 ώστε τα T82/T83 να ξεκινήσουν από
-   * κόκκινο test — και ώστε το UI να μη βλέπει `404`, που θα ήταν αδιάκριτο
-   * από λάθος URL.
-   */
-  describe('approve / rerun — δηλωμένα, ανυλοποίητα', () => {
-    it('το approve απαντά 501', async () => {
+  describe('approve', () => {
+    it('χωρίς σώμα φτιάχνει ticket με τα πεδία της κρίσης του μοντέλου', async () => {
+      await seed();
+      await seedAudit();
+
+      const response = await approve().expect(200);
+      const body = response.body as OperatorActionResponse;
+
+      expect(body.status).toBe('TICKETED');
+      expect(body.decisionPath).toBe('OPERATOR');
+      expect(body.action).toMatchObject({ action: 'APPROVE', outcome: 'OK' });
+
+      expect(mail.getContent).toHaveBeenCalledWith(MESSAGE_ID, INBOX_FOLDER_ID);
+      expect(desk.createTicket).toHaveBeenCalledWith(
+        expect.objectContaining({
+          departmentId: DEPARTMENT_ID,
+          contactId: 'contact-1',
+          subject: 'Το site δεν ανοίγει',
+          priority: 'High',
+          description: expect.stringContaining(
+            'Το site μου δεν ανοίγει',
+          ) as string,
+        }),
+      );
+      expect(desk.associateTags).toHaveBeenCalledWith(TICKET_ID, ['hosting']);
+      expect(mail.moveToFolder).toHaveBeenCalledWith(
+        MESSAGE_ID,
+        TICKETED_FOLDER_ID,
+      );
+
+      const document = await stored();
+      expect(document?.status).toBe('TICKETED');
+      expect(document?.decisionPath).toBe('OPERATOR');
+      expect(document?.deskTicketId).toBe(TICKET_ID);
+      expect(document?.operatorActions?.[0]).toMatchObject({
+        action: 'APPROVE',
+        outcome: 'OK',
+        params: {
+          category: 'hosting',
+          departmentKey: 'hosting-team',
+          priorityKey: 'urgent',
+        },
+      });
+    });
+
+    it('οι διορθώσεις του χειριστή υπερισχύουν και γράφονται στο ίχνος', async () => {
+      await seed();
+      await seedAudit();
+
+      await approve({
+        category: 'billing',
+        subjectOverride: 'Χρέωση που δεν αναγνωρίζει ο πελάτης',
+      }).expect(200);
+
+      expect(desk.createTicket).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: 'Χρέωση που δεν αναγνωρίζει ο πελάτης',
+        }),
+      );
+      expect(desk.associateTags).toHaveBeenCalledWith(TICKET_ID, ['billing']);
+
+      const document = await stored();
+      expect(document?.operatorActions?.[0]?.params).toMatchObject({
+        category: 'billing',
+        subject: 'Χρέωση που δεν αναγνωρίζει ο πελάτης',
+      });
+    });
+
+    it('δεύτερο approve απαντά 409 και δεν ξαναγράφει ticket (idempotency)', async () => {
+      await seed();
+      await seedAudit();
+      await approve().expect(200);
+      jest.clearAllMocks();
+
+      const response = await approve().expect(409);
+
+      expect((response.body as ErrorBody).currentStatus).toBe('TICKETED');
+      expect(desk.createTicket).not.toHaveBeenCalled();
+
+      const document = await stored();
+      expect(document?.operatorActions).toHaveLength(1);
+    });
+
+    it('μήνυμα χωρίς κρίση LLM και χωρίς πλήρες σώμα απαντά 422 με τα πεδία', async () => {
       await seed();
 
-      await post(`/admin/messages/${MESSAGE_ID}/actions/approve`).expect(501);
+      const response = await approve().expect(422);
+      const body = response.body as ErrorBody;
 
+      expect(body.reason).toBe('CLASSIFICATION_REQUIRED');
+      expect(body.missing).toEqual([
+        'category',
+        'departmentKey',
+        'priorityKey',
+      ]);
+      expect(desk.createTicket).not.toHaveBeenCalled();
       expect((await stored())?.status).toBe('NEEDS_REVIEW');
     });
 
+    it('ο χειριστής συμπληρώνει ό,τι λείπει και το approve περνά', async () => {
+      await seed();
+
+      await approve({
+        category: 'hosting',
+        departmentKey: 'hosting-team',
+        priorityKey: 'urgent',
+      }).expect(200);
+
+      expect(desk.createTicket).toHaveBeenCalled();
+      expect((await stored())?.status).toBe('TICKETED');
+    });
+
+    it('άγνωστο departmentKey απαντά 422 τώρα, όχι νέο NEEDS_REVIEW (D20)', async () => {
+      await seed();
+      await seedAudit();
+
+      const response = await approve({ departmentKey: 'δεν-υπάρχει' }).expect(
+        422,
+      );
+
+      expect((response.body as ErrorBody).reason).toBe('UNKNOWN_DEPARTMENT');
+      expect(desk.createTicket).not.toHaveBeenCalled();
+      expect((await stored())?.status).toBe('NEEDS_REVIEW');
+    });
+
+    it('άγνωστο priorityKey απαντά 422 (D31)', async () => {
+      await seed();
+      await seedAudit();
+
+      const response = await approve({ priorityKey: 'δεν-υπάρχει' }).expect(
+        422,
+      );
+
+      expect((response.body as ErrorBody).reason).toBe('UNKNOWN_PRIORITY');
+      expect(desk.createTicket).not.toHaveBeenCalled();
+    });
+
+    it('σε shadow mode απαντά 422, χωρίς να αγγίξει το Desk', async () => {
+      snapshot = { ...snapshot, shadowMode: true };
+      await seed();
+      await seedAudit();
+
+      const response = await approve().expect(422);
+
+      expect((response.body as ErrorBody).reason).toBe('SHADOW_MODE');
+      expect(desk.createTicket).not.toHaveBeenCalled();
+      expect((await stored())?.status).toBe('NEEDS_REVIEW');
+    });
+
+    it('με κλειστές τις εγγραφές προς το Desk απαντά 422 (D29)', async () => {
+      snapshot = { ...snapshot, deskWritesEnabled: false };
+      await seed();
+      await seedAudit();
+
+      const response = await approve().expect(422);
+
+      expect((response.body as ErrorBody).reason).toBe('DESK_WRITES_DISABLED');
+      expect(desk.createTicket).not.toHaveBeenCalled();
+      expect((await stored())?.status).toBe('NEEDS_REVIEW');
+    });
+
+    it('μήνυμα που δεν διαβάζεται πια από το Mail: 502 και επαναφορά', async () => {
+      // `Once`: το `jest.clearAllMocks()` του `beforeEach` καθαρίζει κλήσεις,
+      // όχι υλοποιήσεις — μια μόνιμη απόρριψη θα μόλυνε τα επόμενα tests.
+      mail.getContent.mockRejectedValueOnce(new Error('404'));
+      await seed();
+      await seedAudit();
+
+      const response = await approve().expect(502);
+      const body = response.body as ErrorBody;
+
+      expect(body.reason).toBe('MAIL_UNAVAILABLE');
+      expect(desk.createTicket).not.toHaveBeenCalled();
+
+      const document = await stored();
+      expect(document?.status).toBe('NEEDS_REVIEW');
+      expect(document?.deskTicketId ?? null).toBeNull();
+      expect(document?.operatorActions?.[0]).toMatchObject({
+        action: 'APPROVE',
+        outcome: 'FAILED',
+        error: 'MAIL_UNAVAILABLE',
+      });
+    });
+
+    it('αποτυχία της έκβασης μετά από επιτυχές ticket αφήνει TICKETED', async () => {
+      mail.moveToFolder.mockRejectedValueOnce(new Error('Zoho down'));
+      await seed();
+      await seedAudit();
+
+      const response = await approve().expect(200);
+
+      expect((response.body as OperatorActionResponse).action).toMatchObject({
+        outcome: 'PARTIAL',
+        error: 'MOVE_FAILED',
+      });
+
+      const document = await stored();
+      expect(document?.status).toBe('TICKETED');
+      expect(document?.deskTicketId).toBe(TICKET_ID);
+    });
+
+    it('εγγραφή audit χωρίς κρίση δεν μετράει — απαντά 422', async () => {
+      await seed();
+      await seedAudit(null);
+
+      const response = await approve().expect(422);
+
+      expect((response.body as ErrorBody).reason).toBe(
+        'CLASSIFICATION_REQUIRED',
+      );
+    });
+
+    it('σώμα με άγνωστο πεδίο απορρίπτεται με 400', async () => {
+      await seed();
+      await seedAudit();
+
+      await approve({ priority: 'High' }).expect(400);
+
+      expect(desk.createTicket).not.toHaveBeenCalled();
+      expect((await stored())?.status).toBe('NEEDS_REVIEW');
+    });
+
+    it('χωρίς bearer token δεν εκτελείται τίποτα', async () => {
+      await seed();
+      await seedAudit();
+
+      await request(app.getHttpServer())
+        .post(`/admin/messages/${MESSAGE_ID}/actions/approve`)
+        .expect(401);
+
+      expect(desk.createTicket).not.toHaveBeenCalled();
+      expect((await stored())?.status).toBe('NEEDS_REVIEW');
+    });
+
+    it('μήνυμα που δεν υπάρχει απαντά 404', async () => {
+      await post('/admin/messages/anyparkto/actions/approve').expect(404);
+    });
+  });
+
+  /**
+   * Το route υπάρχει από το T81 ώστε το T83 να ξεκινήσει από κόκκινο test —
+   * και ώστε το UI να μη βλέπει `404`, που θα ήταν αδιάκριτο από λάθος URL.
+   */
+  describe('rerun — δηλωμένο, ανυλοποίητο', () => {
     it('το rerun απαντά 501', async () => {
       await seed();
 

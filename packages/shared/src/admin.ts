@@ -375,6 +375,17 @@ export interface ProcessedMessageDetail
   readonly decision: ClassificationResult | null;
   readonly lastError: string | null;
   readonly audits: readonly ClassificationAuditView[];
+  /**
+   * Το **ίχνος ενεργειών χειριστή** (D33), παλαιότερη γραμμή πρώτη
+   * (append-only). Κενός πίνακας — ποτέ `undefined` — όταν δεν έγινε καμία
+   * ενέργεια· τα documents πριν το D33 δεν έχουν καθόλου το πεδίο και
+   * διαβάζονται έτσι σωστά, χωρίς migration.
+   *
+   * **Μόνο στη λεπτομέρεια**: η λίστα δεν το κουβαλά, με το ίδιο σκεπτικό που
+   * δεν κουβαλά ούτε audits — μια σελίδα 100 μηνυμάτων δεν έχει λόγο να φέρνει
+   * 100 ιστορικά.
+   */
+  readonly operatorActions: readonly OperatorAction[];
 }
 
 // ── GET /admin/stats ───────────────────────────────────────────
@@ -422,19 +433,82 @@ export interface OperatorActionResponse {
 }
 
 /**
- * Γιατί δεν επιτρέπεται η ενέργεια στο τρέχον **σκαλί λειτουργίας** (D29):
- * κωδικός, όχι κείμενο, γιατί πάνω του αποφασίζει το UI τι να προτείνει.
+ * Το σώμα του `POST .../actions/approve` (D33) — **όλα προαιρετικά**: ό,τι
+ * λείπει έρχεται από την τελευταία κρίση του μοντέλου στο
+ * `classification_audit`, και ό,τι δίνεται υπερισχύει.
  *
- * Ο guard ζει στο API και όχι στο UI (D33): το UI δείχνει τα κουμπιά ανενεργά
- * **με εξήγηση**, αλλά το σύνορο είναι εδώ.
+ * Τα `departmentKey`/`priorityKey` είναι **keys των ρυθμίσεων** (τα σταθερά
+ * slugs που βλέπει και το LLM), ποτέ Zoho ids ή τιμές του picklist: η
+ * μετάφραση γίνεται στο api με τους ίδιους resolvers του act stage (D20/D31).
  */
-export type OperatorActionBlockedReason = 'SHADOW_MODE' | 'DESK_WRITES_DISABLED';
+export interface ApproveActionRequest {
+  readonly category?: ClassificationCategory;
+  readonly departmentKey?: string;
+  readonly priorityKey?: string;
+  /** Το θέμα του ticket· ό,τι λείπει έρχεται από το `suggestedSubject`. */
+  readonly subjectOverride?: string;
+}
 
-/** `422` — το σκαλί λειτουργίας δεν επιτρέπει την ενέργεια. */
+/**
+ * Ποιο πεδίο του approve λείπει και πρέπει να το ζητήσει το UI από τον
+ * χειριστή — τα ονόματα είναι ακριβώς αυτά του {@link ApproveActionRequest},
+ * ώστε το UI να δείχνει το σφάλμα στο σωστό control χωρίς μετάφραση.
+ */
+export type OperatorActionField = 'category' | 'departmentKey' | 'priorityKey';
+
+/**
+ * Γιατί δεν επιτρέπεται η ενέργεια: κωδικός, όχι κείμενο, γιατί πάνω του
+ * αποφασίζει το UI τι να προτείνει.
+ *
+ * Οι δύο πρώτοι αφορούν το **σκαλί λειτουργίας** (D29) και ο guard τους ζει
+ * στο API, όχι στο UI (D33): το UI δείχνει τα κουμπιά ανενεργά **με εξήγηση**,
+ * αλλά το σύνορο είναι εδώ. Οι υπόλοιποι αφορούν το **αίτημα** του approve και
+ * λένε τι πρέπει να διορθωθεί επί τόπου:
+ *
+ * - `CLASSIFICATION_REQUIRED` — δεν υπάρχει κρίση του μοντέλου (π.χ.
+ *   `CONTENT_BLOCKED_SENSITIVE`, breaker ανοιχτός) και το σώμα δεν συμπλήρωσε
+ *   τα υποχρεωτικά· ποια είναι, το λέει το `missing`.
+ * - `UNKNOWN_DEPARTMENT` / `UNKNOWN_PRIORITY` — το `key` δεν υπάρχει στη
+ *   λίστα ρυθμίσεων. Απορρίπτεται **τώρα** και όχι με νέο `NEEDS_REVIEW`: ο
+ *   χειριστής είναι μπροστά και το λάθος διορθώνεται επί τόπου (D20/D31 — ποτέ
+ *   σιωπηλό fallback σε προεπιλεγμένο τμήμα ή προτεραιότητα).
+ */
+export type OperatorActionBlockedReason =
+  | 'SHADOW_MODE'
+  | 'DESK_WRITES_DISABLED'
+  | 'CLASSIFICATION_REQUIRED'
+  | 'UNKNOWN_DEPARTMENT'
+  | 'UNKNOWN_PRIORITY';
+
+/** `422` — η ενέργεια δεν επιτρέπεται ή το αίτημα δεν είναι πλήρες. */
 export interface OperatorActionBlockedBody {
   readonly statusCode: 422;
   readonly message: string;
   readonly reason: OperatorActionBlockedReason;
+  /** Μόνο σε `CLASSIFICATION_REQUIRED`: τι να ζητήσει το UI. */
+  readonly missing?: readonly OperatorActionField[];
+}
+
+/**
+ * Ποιο **εξωτερικό** σύστημα δεν απάντησε. Η διάκριση δεν είναι διακοσμητική:
+ * σε `MAIL_UNAVAILABLE` δεν υπάρχει ticket και το μήνυμα γύρισε σε
+ * `NEEDS_REVIEW`, ενώ το `DESK_UNAVAILABLE` λέει στον χειριστή ότι φταίει το
+ * Desk και όχι το ίδιο το email.
+ */
+export type OperatorActionUpstreamReason =
+  | 'MAIL_UNAVAILABLE'
+  | 'DESK_UNAVAILABLE';
+
+/**
+ * `502` — η ενέργεια σταμάτησε σε εξωτερικό σύστημα **πριν** δημιουργηθεί
+ * ticket, και η μετάβαση status αναιρέθηκε: το μήνυμα είναι ξανά
+ * `NEEDS_REVIEW` και η αποτυχία μένει γραμμένη στο ίχνος (D33). Ορατή
+ * αποτυχία, ποτέ μισοτελειωμένη κατάσταση.
+ */
+export interface OperatorActionUpstreamErrorBody {
+  readonly statusCode: 502;
+  readonly message: string;
+  readonly reason: OperatorActionUpstreamReason;
 }
 
 /**

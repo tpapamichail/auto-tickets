@@ -5,6 +5,7 @@ import { ZohoModule } from '../../zoho/zoho.module';
 import { BearerGuard } from '../bearer.guard';
 import { ActionsController } from './actions.controller';
 import { ActionsService } from './actions.service';
+import { ApproveExecutor } from './approve.executor';
 import { DismissExecutor } from './dismiss.executor';
 
 /**
@@ -22,7 +23,7 @@ import { DismissExecutor } from './dismiss.executor';
  * δημόσια μέθοδο
  *
  * ```ts
- * execute(zohoMessageId: string, settings: SettingsSnapshot):
+ * execute(zohoMessageId: string, settings: SettingsSnapshot, request?):
  *   Promise<OperatorActionResponse | null>
  * ```
  *
@@ -31,12 +32,18 @@ import { DismissExecutor } from './dismiss.executor';
  * τρεις ενέργειες. Ο executor δεν διαβάζει ποτέ ρυθμίσεις μόνος του (το
  * snapshot έρχεται έτοιμο, D17) και δεν πετά ποτέ HTTP εξαιρέσεις.
  *
- * Το T82 προσθέτει `ApproveExecutor` και το T83 `RerunExecutor` στους
- * providers εδώ, και αντικαθιστά το αντίστοιχο `501` του `ActionsService` με
- * κλήση του executor. Κανένα injection token: οι executors είναι concrete
- * κλάσεις — ένα token με προαιρετικό provider θα σήμαινε ότι μια ενέργεια
- * μπορεί να λείπει σιωπηλά στο runtime, ενώ έτσι η απουσία της είναι σφάλμα
- * μεταγλώττισης.
+ * Το τρίτο όρισμα υπάρχει για τις ενέργειες που δέχονται σώμα — σήμερα μόνο το
+ * approve (T82), με τις διορθώσεις του χειριστή. Οι **domain** αστοχίες του
+ * (ελλιπές αίτημα, `key` εκτός λίστας, Zoho που δεν απάντησε) ταξιδεύουν ως
+ * `ApproveBlockedError` / `ApproveUpstreamError` και γίνονται `422`/`502`
+ * **στον service**: το «κανένα HTTP στον executor» δεν σπάει επειδή μια
+ * ενέργεια απέκτησε περισσότερους τρόπους να αποτύχει.
+ *
+ * Το T83 προσθέτει `RerunExecutor` στους providers εδώ και αντικαθιστά το
+ * `501` του `ActionsService` με κλήση του executor. Κανένα injection token: οι
+ * executors είναι concrete κλάσεις — ένα token με προαιρετικό provider θα
+ * σήμαινε ότι μια ενέργεια μπορεί να λείπει σιωπηλά στο runtime, ενώ έτσι η
+ * απουσία της είναι σφάλμα μεταγλώττισης.
  *
  * Το `ZohoModule` δίνει τους clients (Mail σήμερα, Desk από το T82) και το
  * `PersistenceModule` το `processed_messages`. Ο `SettingsService` έρχεται από
@@ -45,6 +52,6 @@ import { DismissExecutor } from './dismiss.executor';
 @Module({
   imports: [PersistenceModule, ZohoModule],
   controllers: [ActionsController],
-  providers: [ActionsService, DismissExecutor, BearerGuard],
+  providers: [ActionsService, DismissExecutor, ApproveExecutor, BearerGuard],
 })
 export class ActionsModule {}

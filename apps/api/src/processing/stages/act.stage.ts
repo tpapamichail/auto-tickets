@@ -151,6 +151,92 @@ export class PriorityMismatchError extends Error {
   }
 }
 
+/** Ό,τι χρειάζεται ο {@link resolveDepartmentId} — τίποτα άλλο. */
+export type DepartmentResolverSettings = Pick<
+  ActStageSettings,
+  'zohoDeskDefaultDepartmentId' | 'zohoDeskDepartments'
+>;
+
+/** Ό,τι χρειάζεται ο {@link resolvePriority} — τίποτα άλλο. */
+export type PriorityResolverSettings = Pick<
+  ActStageSettings,
+  'zohoDeskPriorities'
+>;
+
+/**
+ * D20 — μεταφράζει την επιλογή τμήματος (το `key` που έκρινε το LLM στο T38,
+ * ή αυτό που διόρθωσε ο χειριστής στο D33) σε Zoho department id μέσω της
+ * λίστας ρυθμίσεων (T37). Καθαρή αναζήτηση, καμία κρίση, κανένα δίκτυο.
+ *
+ * - **Κενή ή απούσα λίστα** → ό,τι ίσχυε πριν (D3): το προεπιλεγμένο τμήμα
+ *   από τις ρυθμίσεις.
+ * - **Μη κενή λίστα** → βρίσκει τη γραμμή με `key === department`. Καμία
+ *   αντιστοίχιση (λείπει το `department` ή δεν υπάρχει τέτοιο `key`) →
+ *   {@link DepartmentMismatchError}, ποτέ σιωπηλό fallback στο προεπιλεγμένο
+ *   (δες σχόλιο του σφάλματος).
+ *
+ * Είναι **module function** και όχι μέθοδος του stage επειδή έχει δεύτερο
+ * καλούντα: το approve των ενεργειών χειριστή (D33) οφείλει να μεταφράζει με
+ * τον ίδιο ακριβώς κανόνα — αλλιώς το ίδιο key θα κατέληγε σε άλλο τμήμα
+ * ανάλογα με το ποιος ενέκρινε.
+ */
+export function resolveDepartmentId(
+  settings: DepartmentResolverSettings,
+  department: string | undefined,
+): string {
+  const departments = settings.zohoDeskDepartments;
+
+  if (!Array.isArray(departments) || departments.length === 0) {
+    return requireSetting(settings, 'zohoDeskDefaultDepartmentId');
+  }
+
+  const match = departments.find((entry) => entry.key === department);
+
+  if (match === undefined) {
+    throw new DepartmentMismatchError(department);
+  }
+
+  return match.zohoDepartmentId;
+}
+
+/**
+ * D31 — μεταφράζει το `key` προτεραιότητας (T77, ή η διόρθωση του χειριστή
+ * του D33) στην τιμή του picklist `priority` του Desk, μέσω της λίστας
+ * ρυθμίσεων (T75). Ίδιο μοτίβο με το {@link resolveDepartmentId}: καθαρή
+ * αναζήτηση, καμία κρίση.
+ *
+ * - **Κενή ή απούσα λίστα** → ό,τι ίσχυε πριν (D13): η τιμή πάει **αυτούσια**
+ *   στο Desk, γιατί το enum του schema είναι τότε ακριβώς το picklist. Καμία
+ *   μετάφραση, κανένα lookup.
+ * - **Μη κενή λίστα** → βρίσκει τη γραμμή με `key === priority` και επιστρέφει
+ *   το `zohoPriority` της. Το `key` δεν φεύγει ποτέ προς το Desk· είναι
+ *   εσωτερικό slug.
+ *
+ * Καμία αντιστοίχιση → {@link PriorityMismatchError}, ποτέ σιωπηλή πτώση σε
+ * προεπιλεγμένη προτεραιότητα (δες το σχόλιο του σφάλματος).
+ */
+export function resolvePriority(
+  settings: PriorityResolverSettings,
+  priority: string,
+): string {
+  const priorities = settings.zohoDeskPriorities;
+
+  if (!Array.isArray(priorities) || priorities.length === 0) {
+    return priority;
+  }
+
+  const match = priorities.find((entry) => entry.key === priority);
+
+  if (match === undefined) {
+    throw new PriorityMismatchError(
+      priority,
+      priorities.map((entry) => entry.key),
+    );
+  }
+
+  return match.zohoPriority;
+}
+
 /**
  * Μη μοιραίες αστοχίες. Καταγράφονται ως **κωδικοί** (ποτέ περιεχόμενο
  * email) και ταξιδεύουν στο `ActResult`, ώστε το finalize (T22) και οι
@@ -419,10 +505,13 @@ export class ActStage {
     // κενό id θα το απέρριπτε το Desk αφού είχε ήδη δημιουργηθεί η επαφή.
     // D20: όταν υπάρχουν ρυθμισμένα τμήματα (T37), εδώ γίνεται μόνο η
     // αναζήτηση στη λίστα με το key που επέλεξε το LLM (T38) — καμία κρίση.
-    const departmentId = this.resolveDepartmentId(settings, classification);
+    const departmentId = resolveDepartmentId(
+      settings,
+      classification.department,
+    );
     // D31: δίπλα στο τμήμα, για τον **ίδιο** λόγο που εκείνο τρέχει εδώ —
     // καθαρή αναζήτηση στο snapshot, καμία κρίση, κανένα δίκτυο.
-    const priority = this.resolvePriority(settings, classification);
+    const priority = resolvePriority(settings, classification.priority);
 
     // ── D29: εδώ και όχι μια γραμμή πιο πάνω ──
     // Η θέση του guard είναι απαίτηση, όχι προτίμηση. Οι δύο αναζητήσεις από
@@ -505,78 +594,6 @@ export class ActStage {
       );
       return ['TAG_ASSOCIATE_FAILED'];
     }
-  }
-
-  /**
-   * D20 — μεταφράζει την επιλογή τμήματος του LLM (T38) σε Zoho department
-   * id μέσω της λίστας ρυθμίσεων (T37). Καθαρή αναζήτηση, καμία κρίση.
-   *
-   * - **Κενή ή απούσα λίστα** → ό,τι ίσχυε πριν (D3): το προεπιλεγμένο
-   *   τμήμα από τις ρυθμίσεις.
-   * - **Μη κενή λίστα** → βρίσκει τη γραμμή με `key === classification.department`.
-   *   Καμία αντιστοίχιση (λείπει το `department` ή δεν υπάρχει τέτοιο `key`)
-   *   → {@link DepartmentMismatchError}, ποτέ σιωπηλό fallback στο
-   *   προεπιλεγμένο (δες σχόλιο του σφάλματος).
-   */
-  private resolveDepartmentId(
-    settings: ActStageSettings,
-    classification: ClassificationResult,
-  ): string {
-    const departments = settings.zohoDeskDepartments;
-
-    if (!Array.isArray(departments) || departments.length === 0) {
-      return requireSetting(settings, 'zohoDeskDefaultDepartmentId');
-    }
-
-    const match = departments.find(
-      (department) => department.key === classification.department,
-    );
-
-    if (match === undefined) {
-      throw new DepartmentMismatchError(classification.department);
-    }
-
-    return match.zohoDepartmentId;
-  }
-
-  /**
-   * D31 — μεταφράζει το `key` προτεραιότητας που επέλεξε το LLM (T77) στην
-   * τιμή του picklist `priority` του Desk, μέσω της λίστας ρυθμίσεων (T75).
-   * Ίδιο μοτίβο με το {@link resolveDepartmentId}: καθαρή αναζήτηση, καμία
-   * κρίση.
-   *
-   * - **Κενή ή απούσα λίστα** → ό,τι ίσχυε πριν (D13): η τιμή που έκρινε το
-   *   μοντέλο πάει **αυτούσια** στο Desk, γιατί το enum του schema είναι τότε
-   *   ακριβώς το picklist. Καμία μετάφραση, κανένα lookup.
-   * - **Μη κενή λίστα** → βρίσκει τη γραμμή με `key === classification.priority`
-   *   και επιστρέφει το `zohoPriority` της. Το `key` δεν φεύγει ποτέ προς το
-   *   Desk· είναι εσωτερικό slug.
-   *
-   * Καμία αντιστοίχιση → {@link PriorityMismatchError}, ποτέ σιωπηλή πτώση σε
-   * προεπιλεγμένη προτεραιότητα (δες το σχόλιο του σφάλματος).
-   */
-  private resolvePriority(
-    settings: ActStageSettings,
-    classification: ClassificationResult,
-  ): string {
-    const priorities = settings.zohoDeskPriorities;
-
-    if (!Array.isArray(priorities) || priorities.length === 0) {
-      return classification.priority;
-    }
-
-    const match = priorities.find(
-      (priority) => priority.key === classification.priority,
-    );
-
-    if (match === undefined) {
-      throw new PriorityMismatchError(
-        classification.priority,
-        priorities.map((priority) => priority.key),
-      );
-    }
-
-    return match.zohoPriority;
   }
 
   /** Βρες ή δημιούργησε — η απόφαση ανήκει εδώ, όχι στον client (T10). */

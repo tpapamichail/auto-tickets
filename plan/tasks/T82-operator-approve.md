@@ -1,6 +1,6 @@
 # T82 — Approve: το NEEDS_REVIEW γίνεται ticket με ένα κλικ
 
-    Status: todo
+    Status: done
     Phase: 16
     depends_on: T81
     blocks: T84, T85

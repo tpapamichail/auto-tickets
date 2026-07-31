@@ -1,4 +1,6 @@
 import {
+  BadGatewayException,
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -6,18 +8,28 @@ import {
   NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { z } from 'zod';
+import { CLASSIFICATION_CATEGORIES } from '@auto-tickets/shared';
 import type {
+  ApproveActionRequest,
   OperatorActionBlockedBody,
   OperatorActionBlockedReason,
   OperatorActionConflictBody,
+  OperatorActionField,
   OperatorActionResponse,
   OperatorActionType,
+  OperatorActionUpstreamErrorBody,
   ProcessedMessageStatus,
 } from '@auto-tickets/shared';
 
 import { SettingsService } from '../../config/settings.service';
 import type { SettingsSnapshot } from '../../config/settings.types';
 import { ProcessedMessageRepository } from '../../persistence/repositories/processed-message.repository';
+import {
+  ApproveBlockedError,
+  ApproveExecutor,
+  ApproveUpstreamError,
+} from './approve.executor';
 import { DismissExecutor } from './dismiss.executor';
 
 /**
@@ -27,6 +39,51 @@ import { DismissExecutor } from './dismiss.executor';
  * χρειαστεί — αλλά αυτά είναι μελλοντικές αποφάσεις.
  */
 const REQUIRED_STATUS: ProcessedMessageStatus = 'NEEDS_REVIEW';
+
+/**
+ * Το σώμα του approve (D33) — **όλα προαιρετικά**, γιατί το κανονικό αίτημα
+ * είναι «ενέκρινε ό,τι έκρινε το μοντέλο». Ό,τι δίνεται είναι διόρθωση.
+ *
+ * `strict()`: άγνωστο κλειδί απορρίπτεται αντί να αγνοηθεί. Ένα αίτημα με
+ * `priority` αντί για `priorityKey` που περνούσε σιωπηλά θα δημιουργούσε ticket
+ * με **άλλη** προτεραιότητα από αυτή που είδε ο χειριστής στη φόρμα.
+ *
+ * Τα `departmentKey`/`priorityKey` δεν ελέγχονται εδώ ως προς τις λίστες
+ * ρυθμίσεων: αυτό είναι σημασιολογικός έλεγχος και απαντά `422` με κωδικό που
+ * το UI ξέρει να δείξει (D20/D31), όχι `400` «κακό σώμα».
+ */
+const approveRequestSchema = z
+  .object({
+    category: z.enum(CLASSIFICATION_CATEGORIES).optional(),
+    departmentKey: z.string().trim().min(1).optional(),
+    priorityKey: z.string().trim().min(1).optional(),
+    subjectOverride: z.string().trim().min(1).optional(),
+  })
+  .strict();
+
+/**
+ * Το σώμα του αιτήματος, επικυρωμένο. **Απόν σώμα είναι έγκυρο** και σημαίνει
+ * ακριβώς «καμία διόρθωση» — γι' αυτό το `undefined`/`null` γίνεται `{}` αντί
+ * για σφάλμα.
+ */
+export function parseApproveRequest(body: unknown): ApproveActionRequest {
+  const parsed = approveRequestSchema.safeParse(
+    body === undefined || body === null ? {} : body,
+  );
+
+  if (!parsed.success) {
+    throw new BadRequestException({
+      statusCode: 400,
+      message: 'Το σώμα του approve δεν είναι έγκυρο.',
+      errors: parsed.error.issues.map((issue) => ({
+        param: issue.path.join('.') || '(σώμα)',
+        message: issue.message,
+      })),
+    });
+  }
+
+  return parsed.data;
+}
 
 /**
  * **Οι ενέργειες χειριστή** (D33) — μία είσοδος για τις τρεις, με τα κοινά
@@ -53,6 +110,7 @@ export class ActionsService {
     private readonly settings: SettingsService,
     private readonly messages: ProcessedMessageRepository,
     private readonly dismissExecutor: DismissExecutor,
+    private readonly approveExecutor: ApproveExecutor,
   ) {}
 
   /**
@@ -77,13 +135,79 @@ export class ActionsService {
     return result;
   }
 
-  /** T82 — η υλοποίηση έρχεται με το approve. */
-  approve(zohoMessageId: string): Promise<OperatorActionResponse> {
-    return Promise.reject(
-      new NotImplementedException(
-        `Η ενέργεια approve δεν έχει υλοποιηθεί ακόμη (μήνυμα ${zohoMessageId}).`,
-      ),
-    );
+  /**
+   * **Approve** — το `NEEDS_REVIEW` γίνεται ticket, με τα πεδία της κρίσης του
+   * LLM ως αφετηρία και τις διορθώσεις του χειριστή ως υπερίσχυση.
+   *
+   * Ελάχιστο σκαλί λειτουργίας: `shadowMode: false` **και**
+   * `deskWritesEnabled: true` (D33) — σε αντίθεση με το dismiss, εδώ γράφουμε
+   * στο Desk. Οι δύο guards τρέχουν **πριν** από κάθε ανάγνωση audit ή Zoho:
+   * μια ενέργεια που δεν επιτρέπεται δεν πληρώνει ούτε ένα query.
+   *
+   * Η σειρά των αποτυχιών είναι η σειρά των αιτίων: `400` για σώμα που δεν
+   * διαβάζεται, `422` για σκαλί λειτουργίας ή ελλιπές/άκυρο αίτημα, `409`/`404`
+   * όταν η μετάβαση δεν έγινε δεκτή, `502` όταν σταμάτησε το Zoho.
+   */
+  async approve(
+    zohoMessageId: string,
+    body: unknown,
+  ): Promise<OperatorActionResponse> {
+    const request = parseApproveRequest(body);
+    const settings = await this.settings.snapshot();
+
+    this.requireLiveMode(settings, 'APPROVE');
+    this.requireDeskWrites(settings);
+
+    const result = await this.runApprove(zohoMessageId, settings, request);
+
+    if (result === null) {
+      throw await this.transitionRefused(zohoMessageId, 'APPROVE');
+    }
+
+    return result;
+  }
+
+  /**
+   * Ο executor δεν ξέρει από HTTP (συμβόλαιο του `actions.module.ts`): οι
+   * domain αστοχίες του γίνονται **εδώ** απαντήσεις. Ένα σημείο μετάφρασης,
+   * ώστε δύο ενέργειες να μη μπορούν να πουν το ίδιο πράγμα με άλλο status.
+   */
+  private async runApprove(
+    zohoMessageId: string,
+    settings: SettingsSnapshot,
+    request: ApproveActionRequest,
+  ): Promise<OperatorActionResponse | null> {
+    try {
+      return await this.approveExecutor.execute(
+        zohoMessageId,
+        settings,
+        request,
+      );
+    } catch (error) {
+      if (error instanceof ApproveBlockedError) {
+        throw this.blocked(
+          'APPROVE',
+          error.reason,
+          error.message,
+          error.missing,
+        );
+      }
+
+      if (error instanceof ApproveUpstreamError) {
+        this.logger.warn(
+          `[${zohoMessageId}] Η ενέργεια APPROVE σταμάτησε στο Zoho: ` +
+            `${error.reason} — το μήνυμα επέστρεψε σε ${REQUIRED_STATUS}.`,
+        );
+
+        throw new BadGatewayException({
+          statusCode: 502,
+          message: error.message,
+          reason: error.reason,
+        } satisfies OperatorActionUpstreamErrorBody);
+      }
+
+      throw error;
+    }
   }
 
   /** T83 — η υλοποίηση έρχεται με το rerun. */
@@ -116,20 +240,52 @@ export class ActionsService {
     }
   }
 
+  /**
+   * Ο guard των εγγραφών προς το Desk (D29). Ζει **μόνο** στο approve: το
+   * dismiss δεν αγγίζει το Desk, και το rerun αφήνει την pipeline να κρίνει.
+   *
+   * **Fail-safe προς την ενεργή λειτουργία**, ακριβώς όπως στο act stage και
+   * για τον ίδιο λόγο: το επικίνδυνο σενάριο το φράζει ήδη ο shadow guard από
+   * πάνω, που πέφτει σε shadow σε κάθε αμφιβολία. Ό,τι φτάνει ως εδώ έχει ήδη
+   * άδεια να γράψει· το ρίσκο που μένει είναι ένα σιωπηλά κλειστό Desk που
+   * μπλοκάρει τον χειριστή χωρίς λόγο.
+   */
+  private requireDeskWrites(settings: SettingsSnapshot): void {
+    let enabled: boolean;
+
+    try {
+      enabled = settings.deskWritesEnabled !== false;
+    } catch {
+      enabled = true;
+    }
+
+    if (!enabled) {
+      throw this.blocked(
+        'APPROVE',
+        'DESK_WRITES_DISABLED',
+        'Οι εγγραφές προς το Zoho Desk είναι κλειστές: κανένα ticket δεν ' +
+          'δημιουργείται, ούτε με ρητή εντολή χειριστή. Ενεργοποιήστε το ' +
+          '«deskWritesEnabled» στις ρυθμίσεις και δοκιμάστε ξανά.',
+      );
+    }
+  }
+
   private blocked(
     action: OperatorActionType,
     reason: OperatorActionBlockedReason,
     message: string,
+    missing?: readonly OperatorActionField[],
   ): UnprocessableEntityException {
     this.logger.warn(
       `Η ενέργεια ${action} δεν εκτελέστηκε: ${reason} — ο guard του API ` +
-        'κρατά τα σκαλιά λειτουργίας (D29/D33).',
+        'κρατά τα σκαλιά λειτουργίας και το συμβόλαιο του αιτήματος (D29/D33).',
     );
 
     return new UnprocessableEntityException({
       statusCode: 422,
       message,
       reason,
+      ...(missing !== undefined ? { missing } : {}),
     } satisfies OperatorActionBlockedBody);
   }
 
