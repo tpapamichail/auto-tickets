@@ -24,10 +24,36 @@
 - `apps/api/src/processing/stages/act.stage.spec.ts`
 - `apps/api/src/processing/pipeline.types.ts` (αν το `ActStageSettings`
   χρειάζεται το νέο κλειδί)
+- `packages/shared/src/message.ts` (πλάτυνση του τύπου, §0)
+- `apps/api/src/zoho/desk/dto/ticket.dto.ts` (πλάτυνση του τύπου, §0)
+- `apps/api/src/classification/llm/classification.schema.ts` (**μόνο** η
+  αφαίρεση του cast στο `priorityField()`, τίποτε άλλο)
 
-**Μην αγγίξεις** `classification/`, `settings.schema.ts`, `apps/web/`.
+**Μην αγγίξεις** το `prompt.ts`, το `settings.schema.ts`, το `apps/web/`, ούτε
+οτιδήποτε άλλο μέσα στο `classification/`.
 
 ## Τι να κάνεις
+
+### 0. Πρώτα: ο τύπος να λέει την αλήθεια
+
+Το T77 άφησε ένα `as unknown as` μέσα στο `priorityField()`
+(`classification.schema.ts`), επειδή το `ClassificationResult.priority` του
+`packages/shared/src/message.ts` δηλώνει ακόμη `ClassificationPriority` — το
+picklist του D13 — ενώ σε runtime η τιμή είναι πλέον ένα `key` της ρύθμισης.
+
+Διάβασε την ενότητα «Ο τύπος οφείλει να λέει την αλήθεια» του **D31**. Ένα cast
+που κρύβει τη διαφορά είναι χειρότερο από πλατύτερο τύπο: ο compiler σταματά να
+ελέγχει **και** ισχυρίζεται ότι ελέγχει.
+
+- `ClassificationResult.priority` → `string`, όπως ακριβώς το `department` του
+  D20 στο ίδιο αρχείο.
+- `CreateTicketInput.priority` (και το αδελφό πεδίο του `ticket.dto.ts`) → `string`.
+- Αφαίρεσε το `as unknown as` από το `priorityField()`. Αν κάτι άλλο σπάει,
+  αυτό είναι ακριβώς η πληροφορία που το cast έκρυβε — διόρθωσέ το, μην το
+  ξανακρύψεις.
+- Το `CLASSIFICATION_PRIORITIES` και ο τύπος `ClassificationPriority`
+  **μένουν** — είναι η προεπιλογή του D13 και το enum που παράγει το schema με
+  κενή λίστα. Παύουν μόνο να είναι ο τύπος του πεδίου.
 
 ### 1. `resolvePriority(settings, classification): string`
 
@@ -77,6 +103,8 @@ production. Κάτω από εκείνη τη γραμμή αρχίζει το I
 - Test ότι το lookup τρέχει **και σε shadow mode / με `deskWritesEnabled: false`**
   — δηλαδή ότι λάθος αντιστοίχιση φαίνεται στη δοκιμή (D29).
 - Test ότι σε shadow mode **δεν** γίνεται καμία κλήση προς το Desk.
+- Κανένα `as unknown as` δεν απομένει γύρω από το `priority` — ούτε στο
+  `priorityField()`, ούτε καινούργιο κάπου αλλού.
 - `pnpm test`, `pnpm test:e2e`, `pnpm build`, `pnpm typecheck` πράσινα.
 
 ## Μην κάνεις

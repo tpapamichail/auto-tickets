@@ -1,6 +1,6 @@
 # T77 — Δυναμικό enum προτεραιότητας στο LLM schema
 
-    Status: todo
+    Status: done
     Phase: 15
     depends_on: T75
     blocks: T79
