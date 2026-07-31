@@ -177,7 +177,9 @@ classify(input: RedactedMessage): Promise<ClassificationResult | ClassifierFailu
 
 ### `ActStage`
 Το **μοναδικό** σημείο που ελέγχει `SHADOW_MODE`. Κανένα `if (shadowMode)`
-δεν επιτρέπεται μέσα στους Zoho clients.
+δεν επιτρέπεται μέσα στους Zoho clients. Εκεί ζει και ο δεύτερος guard, του
+`deskWritesEnabled` (D29): κόβει μόνο τις εγγραφές προς το Desk, μετά τον
+shadow guard και μετά την αναζήτηση τμήματος.
 
 ## Ροή pipeline
 

@@ -4,7 +4,7 @@
 δομημένο, ποιοι κανόνες δεσμεύουν κάθε αλλαγή, τι τιμήματα δεχτήκαμε και γιατί.
 
 **Δεν αντικαθιστά** τα `DECISIONS.md` και `ARCHITECTURE.md` — τα συνοψίζει. Η
-αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D28), το πλήρες
+αναλυτική αιτιολόγηση κάθε απόφασης μένει στο `DECISIONS.md` (D1–D29), το πλήρες
 δέντρο αρχείων και τα service interfaces στο `ARCHITECTURE.md`.
 
 ## Συγχρονισμός με το knowledge graph
@@ -39,6 +39,12 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 > του κειμένου στο `auto-tickets` πέρασε και επαληθεύτηκε με `mode='get'`.
 > Συμπέρασμα: το γράφημα **δεν** είναι μόνιμη αποθήκη — η επανεγγραφή είναι
 > μέρος της ρουτίνας, όχι εξαίρεση.
+>
+> **Παρατήρηση 2026-07-31 (D29):** ξανά `no_adr` στην αρχή του task, παρότι το
+> D26 είχε επαληθεύσει εγγραφή στο `auto-tickets`. Τρίτη φορά — άρα το
+> `mode='get'` **πριν** την επεξεργασία δεν είναι έλεγχος ρουτίνας αλλά μέρος
+> της διαδικασίας: αν απαντήσει κενό, γράφεται ολόκληρο το κείμενο από το
+> `## PURPOSE` και κάτω, όχι μόνο το delta.
 
 ---
 
@@ -58,7 +64,7 @@ manage_adr(project='Users-thomaspapamichail-projects-auto-tickets', mode='get')
 pipeline, βλέπει τι αποφασίστηκε, και εξηγεί γιατί ένα email κατέληξε εκεί που
 κατέληξε — χωρίς πρόσβαση στο filesystem και χωρίς restart.
 
-Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D28, κλειδωμένες αποφάσεις),
+Το πλάνο ζει στο plan/ — DECISIONS.md (D1-D29, κλειδωμένες αποφάσεις),
 ARCHITECTURE.md, και αυτοτελή task files plan/tasks/T##-*.md.
 
 ## STACK
@@ -101,7 +107,8 @@ Pipeline (7 stages, apps/api/src/processing/stages/):
 fetchContent, normalize, redact, ruleEngine, [llmClassifier], decide, act, finalize
 
 - act.stage.ts είναι το μοναδικό σημείο ελέγχου του shadowMode. Κανένα
-  if (shadowMode) δεν επιτρέπεται μέσα στους Zoho clients.
+  if (shadowMode) δεν επιτρέπεται μέσα στους Zoho clients. Εκεί ζει και ο
+  δεύτερος guard, του deskWritesEnabled (D29).
 - finalize γράφει πρώτα στο Mongo· η σήμανση του email (disposeOf) γίνεται
   τελευταία και η αποτυχία της δεν αλλάζει το status.
 
@@ -113,7 +120,7 @@ CLAIM_REAPER_STALE_MINUTES (D9).
 
 Ρυθμίσεις: Mongo, μετά env, μετά default (D17). Οι λειτουργικές ρυθμίσεις (μοντέλο,
 κατώφλια, folder/label/org/department IDs, disposition ανά έκβαση, blocked domains,
-shadow mode) ζουν στη Mongo
+shadow mode, εγγραφές στο Desk) ζουν στη Mongo
 και διαβάζονται μόνο από τον SettingsService. Οι bootstrap ρυθμίσεις (runtime,
 υποδομή, κρυπτογραφία, secrets, region base URLs, HTTP timeouts,
 QUEUE_CONCURRENCY) μένουν στο .env και διαβάζονται μόνο από τον AppConfigService.
@@ -186,6 +193,15 @@ CommonJS για χάρη του Nest.
   το LLM μέσα στην ίδια κλήση ταξινόμησης (skippedRule, skippedRuleConfidence,
   PROMPT_VERSION v3). Η έκβαση του κανόνα υπερισχύει της γενικής
   zohoMailSkippedDisposition μόνο για SKIP· κενή λίστα σημαίνει «όπως πριν».
+- Τρία σκαλιά λειτουργίας από δύο boolean, όχι enum (D29) — shadowMode true
+  σημαίνει παρατήρηση (τίποτα προς τα έξω), shadowMode false με
+  deskWritesEnabled false σημαίνει διαλογή μόνο στο Mail (ετικέτες, φάκελοι
+  και κανόνες κανονικά, κανένα ticket), και τα δύο false σημαίνει πλήρης
+  λειτουργία. Ο δεύτερος guard μπαίνει μετά το resolveDepartmentId, ώστε η
+  αντιστοίχιση τμημάτων να επικυρώνεται στη δοκιμή. Το executed false
+  παραμένει συνώνυμο του shadow mode· το ίχνος το κρατά πεδίο
+  deskWritesEnabled του processed_messages, αλλιώς ένα TICKETED χωρίς ticket
+  id είναι αδιάκριτο από αποτυχία του Desk.
 - priority ευθυγραμμισμένο με το picklist του Desk (D13) — Normal, Medium, High,
   χωρίς μεταφραστικό στρώμα. Το Low και το Urgent της αρχικής προδιαγραφής θα
   απορρίπτονταν από το Desk.
@@ -336,6 +352,11 @@ CommonJS για χάρη του Nest.
   ανθρώπινος έλεγχος· και το readiness δεν επικυρώνει τους στόχους
   (folder/label) των κανόνων ζωντανά — λάθος id γίνεται ορατό μόνο ως warning
   στο act stage, όχι κλειστό gate.
+- Η κατάσταση λειτουργίας διαβάζεται από δύο boolean μαζί, όχι από έναν τύπο
+  (D29). Ο πίνακας των τριών σκαλιών ζει στην τεκμηρίωση αντί στον compiler,
+  και η δοκιμαστική λειτουργία αφήνει δύο κενά: το APPEND_TO_TICKET μένει
+  αδοκίμαστο (χωρίς ticket δεν γράφεται thread_ticket_map) και η επιλογή
+  τμήματος δεν αποτυπώνεται σε ετικέτα.
 - Το redaction πληρώνεται σε false positives και σε παραδεδεγμένα κενά (D25).
   Τρία false positives τα βρήκαν τα fixtures του T60 και διορθώθηκαν στο T61: το
   σκέτο PHP stack trace που κατέληγε MULTIPLE_SECRETS, η λέξη κώδικα που

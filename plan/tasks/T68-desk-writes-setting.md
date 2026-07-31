@@ -1,6 +1,6 @@
 # T68 — Ρύθμιση `deskWritesEnabled`: ο διακόπτης των εγγραφών στο Desk
 
-    Status: todo
+    Status: done
     Phase: 14
     depends_on: —
     blocks: T69, T70, T71

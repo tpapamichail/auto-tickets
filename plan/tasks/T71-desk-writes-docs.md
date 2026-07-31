@@ -1,6 +1,6 @@
 # T71 — D29 και τεκμηρίωση: τα τρία σκαλιά λειτουργίας
 
-    Status: todo
+    Status: done
     Phase: 14
     depends_on: T69, T70
     blocks: —

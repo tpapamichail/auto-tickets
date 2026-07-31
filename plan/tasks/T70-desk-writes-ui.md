@@ -1,6 +1,6 @@
 # T70 — UI: το μήνυμα που δεν έγινε ticket φαίνεται ως τέτοιο
 
-    Status: todo
+    Status: done
     Phase: 14
     depends_on: T69
     blocks: T71

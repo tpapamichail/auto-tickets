@@ -1,6 +1,6 @@
 # T69 — Act stage: καμία εγγραφή στο Desk, κανονική έκβαση στο Mail
 
-    Status: todo
+    Status: done
     Phase: 14
     depends_on: T68
     blocks: T70, T71

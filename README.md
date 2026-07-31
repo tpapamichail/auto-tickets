@@ -592,7 +592,7 @@ web, 73 των scripts — όλα πράσινα). Τα παρακάτω είν�
   το πλήρες email, το UI σου δίνει το `zohoMessageId` — το ανοίγεις στο Zoho
   Mail.
 
-## Shadow mode
+## Shadow mode και τα τρία σκαλιά λειτουργίας
 
 Το `SHADOW_MODE=true` (**default**) είναι ο τρόπος να μετρήσεις τι *θα* έκανε
 το σύστημα χωρίς να αγγίξει τίποτα έξω. Ο έλεγχος γίνεται σε **ένα** σημείο —
@@ -600,6 +600,33 @@ web, 73 των scripts — όλα πράσινα). Τα παρακάτω είν�
 εγγραφή στο `thread_ticket_map`, και τη μετακίνηση του email. Η pipeline τρέχει
 ολόκληρη κανονικά: το LLM καλείται, το `classification_audit` γεμίζει, το
 `processed_messages` παίρνει status με `shadowMode: true`.
+
+Ανάμεσα στο shadow mode και την πλήρη λειτουργία υπάρχει **τρίτο σκαλί**: το
+`DESK_WRITES_ENABLED=false` κόβει μόνο τις εγγραφές προς το Zoho Desk, ενώ η
+διαλογή στο Zoho Mail —ετικέτες, φάκελοι, κανόνες τακτοποίησης, σήμανση
+διαβασμένου— τρέχει κανονικά (D29). Οι δύο ρυθμίσεις διαβάζονται **μαζί**:
+
+| `SHADOW_MODE` | `DESK_WRITES_ENABLED` | Πώς λέγεται | Τι συμβαίνει |
+|:--:|:--:|---|---|
+| `true` | αδιάφορο | **Παρατήρηση** | Η pipeline τρέχει ολόκληρη· τίποτα δεν αγγίζεται σε Desk ή Mail. Το `shadow-report` γεμίζει. |
+| `false` | `false` | **Διαλογή στο Mail** | Ετικέτες, φάκελοι και κανόνες μπαίνουν στα αληθινά email. **Κανένα ticket.** Το status γράφεται κανονικά (`TICKETED` χωρίς `deskTicketId`). |
+| `false` | `true` | **Πλήρης λειτουργία** | Tickets, σχόλια, `thread_ticket_map` και έκβαση στο Mail. |
+
+Και οι δύο ρυθμίζονται από το UI (ομάδα «Επεξεργασία»), χωρίς restart. Στο
+δεύτερο σκαλί το Triage Explorer δείχνει δικό του badge στα μηνύματα που δεν
+έγιναν ticket — ένα κενό `deskTicketId` δεν διαβάζεται ποτέ ως αποτυχία του
+Desk. Στη Mongo το ίχνος είναι το πεδίο `deskWritesEnabled` του
+`processed_messages`.
+
+Δύο πράγματα **δεν** επικυρώνονται στο δεύτερο σκαλί, εγγενώς: το μονοπάτι
+`APPEND_TO_TICKET` (χωρίς ticket δεν γράφεται `thread_ticket_map`, οπότε κάθε
+απάντηση σε νήμα φαίνεται ως νέο `CREATE_TICKET`) και η **επιλογή** τμήματος,
+που δεν αποτυπώνεται σε ετικέτα — διαβάζεται από τη λεπτομέρεια του μηνύματος
+στο Triage Explorer. Η *ρύθμιση* των τμημάτων πάντως επικυρώνεται: η
+αντιστοίχιση τρέχει πριν κοπούν οι εγγραφές, και λάθος τμήμα δίνει
+`NEEDS_REVIEW` όπως και στην πλήρη λειτουργία.
+
+Η σειρά της σταδιακής έναρξης είναι σενάριο 8 του runbook.
 
 ### Διάβασμα του report
 
@@ -662,7 +689,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 Πηγή αλήθειας: [`apps/api/.env.example`](apps/api/.env.example) (ονόματα) και
 [`apps/api/src/config/env.schema.ts`](apps/api/src/config/env.schema.ts) (defaults, validation).
-**60 μεταβλητές του api, όλες παρακάτω** — συν τις δύο του `apps/web/.env`
+**63 μεταβλητές του api, όλες παρακάτω** — συν τις δύο του `apps/web/.env`
 (`NUXT_API_BASE_URL`, `NUXT_ADMIN_BEARER_TOKEN`, βήμα 1 του setup).
 Το app κάνει crash στο boot αν λείπει
 οποιαδήποτε υποχρεωτική **bootstrap** μεταβλητή (υποδομή, secrets, region) —
@@ -780,6 +807,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 | Μεταβλητή | Τι κάνει | Default | Υποχρ. |
 |---|---|---|:--:|
 | `SHADOW_MODE` | `true` → καμία εγγραφή προς Desk/Mail. Η pipeline τρέχει ολόκληρη και το report γεμίζει. | `true` | — |
+| `DESK_WRITES_ENABLED` | `false` → καμία εγγραφή προς **Zoho Desk**· ετικέτες, φάκελοι και κανόνες του Mail τρέχουν κανονικά (D29). Το τρίτο σκαλί ανάμεσα σε shadow και πλήρη λειτουργία — δες «Shadow mode και τα τρία σκαλιά λειτουργίας». Σε shadow mode είναι αδιάφορο. | `true` | — |
 | `POLLER_ENABLED` | `false` → το instance δεν σαρώνει εισερχόμενα. Worker, reaper και endpoints δουλεύουν κανονικά. Απαραίτητο για τοπικό τρέξιμο χωρίς έγκυρα credentials Zoho. | `true` | — |
 | `POLL_INTERVAL_SECONDS` | Περίοδος του κύκλου polling. Το lock κρατιέται 3 intervals. | `90` | — |
 | `POLL_PAGE_SIZE` | Μηνύματα ανά σελίδα του `messages/view`. **Page size, όχι hard cap** (D8). | `50` | — |
