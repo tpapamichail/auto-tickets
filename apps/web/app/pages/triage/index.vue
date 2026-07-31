@@ -8,7 +8,10 @@ import MessageFilters from '~/components/triage/MessageFilters.vue';
 import StatusBadge from '~/components/triage/StatusBadge.vue';
 import { useTriageStore } from '~/stores/triage';
 import { formatDateTime } from '~/utils/format';
-import { decisionPathLabel } from '~/utils/triage-display';
+import {
+  decisionPathLabel,
+  showsDeskWritesDisabledBadge,
+} from '~/utils/triage-display';
 import type { TriageFilters } from '~/utils/triage-query';
 
 useHead({ title: 'Triage' });
@@ -156,6 +159,20 @@ function onFilters(patch: Partial<TriageFilters>): void {
             label="shadow"
             size="sm"
             title="Έτρεξε σε shadow mode — καμία ενέργεια στο Zoho"
+            variant="subtle"
+          />
+          <UBadge
+            v-if="
+              showsDeskWritesDisabledBadge(
+                row.original.status,
+                row.original.shadowMode,
+                row.original.deskWritesEnabled,
+              )
+            "
+            color="warning"
+            label="χωρίς ticket"
+            size="sm"
+            title="Οι εγγραφές προς το Zoho Desk ήταν κλειστές — δεν δημιουργήθηκε ticket"
             variant="subtle"
           />
         </div>

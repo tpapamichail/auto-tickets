@@ -127,6 +127,7 @@ export type SettingKey =
   | 'claimReaperMaxAttempts'
   // ── Επεξεργασία ──────────────────────────────────────────────
   | 'shadowMode'
+  | 'deskWritesEnabled'
   | 'maxContentChars'
   // ── Κανόνες ──────────────────────────────────────────────────
   | 'blockedDomains'

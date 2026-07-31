@@ -93,6 +93,23 @@ export class ProcessedMessage {
   @Prop({ type: Boolean, required: true, default: false })
   shadowMode!: boolean;
 
+  /**
+   * Ήταν ανοιχτές οι εγγραφές προς το Zoho Desk όταν έτρεξε αυτό το μήνυμα
+   * (D29); Χωρίς αυτό το πεδίο, ένα `TICKETED` με `deskTicketId: null` θα ήταν
+   * για πάντα αδιάκριτο από αποτυχία του Desk — τα warnings του act stage
+   * μένουν στα logs και δεν γράφονται εδώ.
+   *
+   * **Χωρίς default, όπως το `skippedRuleKey`**: τα υπάρχοντα documents δεν
+   * αποκτούν πεδίο και δεν χρειάζονται migration. Η απουσία διαβάζεται ως
+   * `true` — και όντως έτσι ήταν, αφού η ρύθμιση δεν υπήρχε καν όταν
+   * γράφτηκαν.
+   *
+   * Δεν είναι δεύτερο `shadowMode`: εκεί δεν έγινε **τίποτα** προς τα έξω,
+   * ενώ εδώ το Zoho Mail άλλαξε κανονικά.
+   */
+  @Prop({ type: Boolean, required: false })
+  deskWritesEnabled?: boolean;
+
   createdAt?: Date;
   updatedAt?: Date;
 }

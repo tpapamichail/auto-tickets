@@ -63,6 +63,9 @@ function message(
     deskTicketId: '1234',
     attempts: 1,
     shadowMode: false,
+    // D29 — τα fixtures τρέχουν στην πλήρη λειτουργία· η δοκιμαστική
+    // δηλώνεται ρητά όπου κάποιο test τη χρειάζεται.
+    deskWritesEnabled: true,
     skippedRuleKey: null,
     decision: classification(),
     createdAt: null,
@@ -126,6 +129,21 @@ describe('DecisionCard — TICKETED', () => {
   it('χωρίς ticket δεν δείχνει κουμπί αντιγραφής για ticket που δεν υπάρχει', async () => {
     const wrapper = await mount({ deskTicketId: null });
 
+    expect(wrapper.find('[data-testid="copy-desk-ticket"]').exists()).toBe(
+      false,
+    );
+  });
+
+  it('D29 — λέει γιατί λείπει το ticket όταν οι εγγραφές Desk ήταν κλειστές', async () => {
+    const wrapper = await mount({
+      deskTicketId: null,
+      deskWritesEnabled: false,
+    });
+
+    expect(
+      wrapper.find('[data-testid="desk-ticket-missing-reason"]').exists(),
+    ).toBe(true);
+    expect(wrapper.text()).toContain('απενεργοποιημένες');
     expect(wrapper.find('[data-testid="copy-desk-ticket"]').exists()).toBe(
       false,
     );

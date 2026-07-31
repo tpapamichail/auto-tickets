@@ -134,8 +134,10 @@ polling (default 90''). Αν δεν εμφανιστεί, σενάριο 12.
 
 > **Πρώτη φορά: μείνε σε shadow mode.** Το `SHADOW_MODE` είναι `true` by
 > default και ελέγχεται από το ίδιο UI. Η pipeline τρέχει ολόκληρη, το
-> dashboard γεμίζει, αλλά **τίποτα** δεν γράφεται σε Zoho Desk/Mail. Το
-> κλείσιμο του shadow mode είναι σενάριο 8, όχι βήμα εγκατάστασης.
+> dashboard γεμίζει, αλλά **τίποτα** δεν γράφεται σε Zoho Desk/Mail. Η έξοδος
+> γίνεται σε **δύο** βήματα, με ενδιάμεσο σκαλί όπου μπαίνουν ετικέτες χωρίς
+> να παράγονται tickets (`DESK_WRITES_ENABLED=false`, D29) — σενάριο 8, όχι
+> βήμα εγκατάστασης.
 
 ---
 
@@ -746,6 +748,55 @@ m 'db.processed_messages.updateOne({ zohoMessageId: "<ID>" }, { $set: { status: 
 
 ## 8. Πώς κλείνεις το shadow mode
 
+### Τα τρία σκαλιά — και με ποια σειρά τα ανεβαίνεις
+
+Το κλείσιμο του shadow mode δεν είναι ένας διακόπτης, είναι **δύο** (D29):
+
+| `SHADOW_MODE` | `DESK_WRITES_ENABLED` | Πώς λέγεται | Τι αγγίζει έξω |
+|:--:|:--:|---|---|
+| `true` | αδιάφορο | **Παρατήρηση** | Τίποτα |
+| `false` | `false` | **Διαλογή στο Mail** | Ετικέτες, φάκελοι, κανόνες τακτοποίησης — **κανένα ticket** |
+| `false` | `true` | **Πλήρης λειτουργία** | Και tickets |
+
+Η σειρά της σταδιακής έναρξης, με τα κριτήρια κάθε βήματος:
+
+1. **Τα τμήματα πρώτα.** Ρύθμισε την αντιστοίχιση τμημάτων (D20) **πριν**
+   ανοίξεις οτιδήποτε: είναι η μόνη ρύθμιση που ελέγχεται ολόκληρη ήδη από το
+   δεύτερο σκαλί — η αναζήτηση τμήματος τρέχει πριν κοπούν οι εγγραφές, οπότε
+   λάθος ρύθμιση εμφανίζεται εκεί ως `NEEDS_REVIEW` αντί να περιμένει την
+   πρώτη μέρα σε production.
+2. **`shadowMode: false` και `deskWritesEnabled: false`, στην ίδια κίνηση.**
+   Ποτέ μόνο το πρώτο. Από εδώ και πέρα τα αληθινά email σημαίνονται,
+   μετακινούνται και τακτοποιούνται από τους κανόνες — χωρίς να παραχθεί ούτε
+   ένα ticket.
+3. **Επικύρωση των ετικετών στο inbox.** Δούλεψε μερικές μέρες σε αυτό το
+   σκαλί και **κοίτα το inbox σου με το μάτι**: ποια email πήραν ποια ετικέτα,
+   τι κατέληξε στο `Review`, τι έφυγε στο `Skipped`, ποιος κανόνας
+   τακτοποίησης έπιασε τι. Αυτό είναι το βήμα που το `shadow-report` δεν
+   μπορεί να αντικαταστήσει.
+4. **`deskWritesEnabled: true`.** Μόνο όταν η διαλογή στο inbox σου φαίνεται
+   σωστή. Από εδώ αρχίζουν τα tickets — δες «Το κλείσιμο» πιο κάτω για τον
+   ρυθμό της πρώτης ώρας.
+
+Στο δεύτερο σκαλί τα μηνύματα γράφονται κανονικά ως `TICKETED`, με
+`deskTicketId: null` και `deskWritesEnabled: false`. Το Triage Explorer τα
+δείχνει με δικό τους badge· ένα κενό `deskTicketId` **δεν** σημαίνει αποτυχία
+του Desk:
+
+```bash
+m 'db.processed_messages.find({ status: "TICKETED", deskWritesEnabled: false }, { zohoMessageId: 1, decisionPath: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(10).toArray()'
+```
+
+**Τι δεν επικυρώνει το δεύτερο σκαλί** (εγγενώς, όχι bug): το μονοπάτι
+`APPEND_TO_TICKET` — χωρίς ticket δεν γράφεται `thread_ticket_map`, οπότε κάθε
+απάντηση σε νήμα φαίνεται ως νέο `CREATE_TICKET` — και η **επιλογή** τμήματος,
+που δεν αποτυπώνεται σε ετικέτα· τη διαβάζεις από το `classification_audit` και
+τη λεπτομέρεια του μηνύματος στο UI.
+
+Και οι δύο ρυθμίσεις αλλάζουν από το UI (ομάδα «Επεξεργασία») **χωρίς
+restart** — μέσα σε 30'' το TTL cache τις διαδίδει (D17). Οι εντολές πιο κάτω
+δείχνουν τη διαδρομή του `.env`, που χρειάζεται restart.
+
 ### Τι ελέγχεις στο report **πρώτα**
 
 Μη βγεις από shadow mode πριν περάσει αρκετός όγκος (τουλάχιστον μερικές
@@ -815,15 +866,20 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
   "$BASE_URL/admin/shadow-report?from=<ISO>&to=<ISO>" > /tmp/shadow-baseline.json
 
-# 2. SHADOW_MODE=false στο apps/api/.env
+# 2. SHADOW_MODE=false, DESK_WRITES_ENABLED=false στο apps/api/.env
+#    (σκαλί 2 — διαλογή στο Mail. Μερικές μέρες εδώ, δες πιο πάνω.)
 
 # 3. Restart
 
 # 4. Επιβεβαίωση ότι το πρώτο μήνυμα γράφτηκε με shadowMode: false
-m 'db.processed_messages.find({ shadowMode: false }, { zohoMessageId: 1, status: 1, deskTicketId: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(5).toArray()'
+m 'db.processed_messages.find({ shadowMode: false }, { zohoMessageId: 1, status: 1, deskTicketId: 1, deskWritesEnabled: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(5).toArray()'
+
+# 5. Μόνο αφού επικυρωθούν οι ετικέτες: DESK_WRITES_ENABLED=true + restart
+#    (σκαλί 3 — από εδώ βγαίνουν tickets)
+m 'db.processed_messages.find({ deskWritesEnabled: true, deskTicketId: { $ne: null } }, { zohoMessageId: 1, status: 1, deskTicketId: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(5).toArray()'
 ```
 
-**Πρόταση:** βγες από shadow mode με `QUEUE_CONCURRENCY=1` και
+**Πρόταση:** ανέβα στο τρίτο σκαλί με `QUEUE_CONCURRENCY=1` και
 `POLL_INTERVAL_SECONDS` ψηλό για την πρώτη ώρα. Λιγότερα ticket ανά λεπτό =
 περισσότερος χρόνος να το πάρεις πίσω αν κάτι πάει στραβά.
 
@@ -835,10 +891,17 @@ watch -n 30 "curl -s -H 'Authorization: Bearer $ADMIN_TOKEN' $BASE_URL/metrics |
 
 ### Rollback
 
-Το shadow mode ελέγχεται σε **ένα** σημείο (το `act` stage) και δεν έχει καμία
-persistent κατάσταση. Το rollback είναι μία μεταβλητή:
+Και οι δύο διακόπτες ελέγχονται σε **ένα** σημείο (το `act` stage) και δεν
+έχουν καμία persistent κατάσταση. Το rollback είναι μία μεταβλητή — ποια,
+εξαρτάται από το πόσο πίσω θέλεις να γυρίσεις:
 
 ```bash
+# Ένα σκαλί πίσω (σταματούν τα tickets, η διαλογή στο Mail συνεχίζει):
+# 1. DESK_WRITES_ENABLED=false στο apps/api/.env
+# 2. Restart
+m 'db.processed_messages.find({}, { shadowMode: 1, deskWritesEnabled: 1, status: 1, updatedAt: 1 }).sort({ updatedAt: -1 }).limit(3).toArray()'
+
+# Τέρμα πίσω (τίποτα δεν αγγίζεται έξω):
 # 1. SHADOW_MODE=true στο apps/api/.env
 # 2. Restart
 # 3. Επιβεβαίωση
@@ -1201,6 +1264,7 @@ audit της κλήσης στο LLM.
 |---|---|---|
 | **Ticket** (`TICKETED`/`APPENDED`) με `deskTicketId` | Έγινε — απλώς κάπου αλλού από όπου το έψαχνες. Αν το `APPENDED`, μπήκε ως σχόλιο σε **υπάρχον** ticket του ίδιου thread (κανόνας 3) | Άνοιξε το ticket με το id του |
 | Ticket **με `shadowMode: true`** | Η απόφαση ήταν σωστή, αλλά **τίποτα δεν γράφτηκε** στο Desk: το σύστημα είναι σε shadow mode | Σενάριο 8 (κλείσιμο shadow mode) |
+| Ticket **με `deskWritesEnabled: false`** | Η απόφαση ήταν σωστή και το email τακτοποιήθηκε κανονικά στο Mail, αλλά οι εγγραφές στο Desk είναι **ρητά κλειστές** (D29) — το κενό `deskTicketId` δεν είναι αποτυχία. Το UI το δείχνει με δικό του badge | Σενάριο 8, σκαλί 3 (`DESK_WRITES_ENABLED=true`) |
 | **Απορρίφθηκε** με λόγο `AUTO_SUBMITTED`, `DROP_SENDER` ή `BLOCKED_DOMAIN` | Το έκοψε ο rule engine, deterministic — όχι το μοντέλο | `DROP_SENDER`/`BLOCKED_DOMAIN`: βγάλε τον αποστολέα/domain από τις λίστες στο `$UI_URL/settings`. `AUTO_SUBMITTED`: ο αποστολέας στέλνει με header αυτόματης απάντησης — σωστή απόρριψη |
 | **Απορρίφθηκε** με λόγο `NOT_SUPPORT_REQUEST` | Το έκρινε το **μοντέλο** θόρυβο, με confidence πάνω από το `LLM_NOT_SUPPORT_CONFIDENCE_THRESHOLD` | Διάβασε το `reasoning` στη λεπτομέρεια. Αν είναι λάθος, **ανέβασε** το κατώφλι (πιο δύσκολη η απόρριψη) — μην κατεβάσεις το άλλο |
 | **Χρειάζεται κρίση** (`NEEDS_REVIEW`) | Το μήνυμα είναι στον φάκελο `/Review` και περιμένει άνθρωπο. Ο λόγος ξεχωρίζει το «δίστασε» από το «δεν δούλεψε»: `LOW_CONFIDENCE`, `LOW_DEPARTMENT_CONFIDENCE` → δίστασε· `LLM_UNAVAILABLE`, `LLM_ERROR`, `LLM_INVALID_OUTPUT` → δεν δούλεψε· `CONTENT_UNAVAILABLE`, `CONTENT_EMPTY` → δεν υπήρχε τι να ταξινομηθεί | «Δίστασε» → σενάριο 4 (κατώφλια, περιγραφές τμημάτων). «Δεν δούλεψε» → σενάρια 3 και 4. `CONTENT_*` → το `/content` ή το `/originalmessage` δεν έδωσαν κείμενο: σενάριο 5 |

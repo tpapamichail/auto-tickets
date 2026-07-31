@@ -138,6 +138,7 @@ function createHarness(
     return Promise.resolve({
       executed: false,
       wouldBe: CREATE_TICKET.decision,
+      deskWritesEnabled: true,
     });
   });
 

@@ -397,7 +397,11 @@ describe('ActStage — shadow guard', () => {
 
       const result = await harness.execute(context(), decision);
 
-      expect(result).toEqual<ActResult>({ executed: false, wouldBe: decision });
+      expect(result).toEqual<ActResult>({
+        executed: false,
+        wouldBe: decision,
+        deskWritesEnabled: true,
+      });
     },
   );
 
@@ -576,7 +580,10 @@ describe('ActStage — CREATE_TICKET, δρομολόγηση τμήματος (D
       const result = await harness.execute(context(), decision);
 
       expect(harness.desk.createTicket).not.toHaveBeenCalled();
-      expect(result).toEqual<ActResult>({ executed: true });
+      expect(result).toEqual<ActResult>({
+        executed: true,
+        deskWritesEnabled: true,
+      });
     },
   );
 });
@@ -960,6 +967,7 @@ describe('ActStage — APPEND_TO_TICKET', () => {
     expect(harness.desk.addComment).toHaveBeenCalledWith('ticket-42', RAW_BODY);
     expect(result).toEqual<ActResult>({
       executed: true,
+      deskWritesEnabled: true,
       deskTicketId: 'ticket-42',
     });
   });
@@ -1017,9 +1025,291 @@ describe('ActStage — NEEDS_REVIEW / SKIP', () => {
       expect(harness.desk.createContact).not.toHaveBeenCalled();
       expect(harness.desk.createTicket).not.toHaveBeenCalled();
       expect(harness.desk.addComment).not.toHaveBeenCalled();
-      expect(result).toEqual<ActResult>({ executed: true });
+      expect(result).toEqual<ActResult>({
+        executed: true,
+        deskWritesEnabled: true,
+      });
     },
   );
+});
+
+/**
+ * D29 — δοκιμαστική λειτουργία: το Desk μένει άθικτο, το Zoho Mail όχι. Δεν
+ * είναι δεύτερο shadow mode και δεν επιτρέπεται να γίνει: το μήνυμα όντως
+ * τακτοποιείται, απλώς δεν αποκτά ticket.
+ */
+describe('ActStage — deskWritesEnabled: false (D29)', () => {
+  const appendDecision: Decision = {
+    kind: 'APPEND_TO_TICKET',
+    deskTicketId: 'ticket-42',
+  };
+
+  const DEPARTMENTS = [
+    {
+      key: 'sales',
+      label: 'Πωλήσεις',
+      description: 'Ερωτήσεις πριν την αγορά',
+      zohoDepartmentId: 'zoho-dept-sales',
+    },
+  ];
+
+  it('CREATE_TICKET: καμία εγγραφή στο Desk και καμία ανάκτηση πρωτοτύπου', async () => {
+    const harness = await createHarness({ deskWritesEnabled: false });
+
+    await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.findContactByEmail).not.toHaveBeenCalled();
+    expect(harness.desk.createContact).not.toHaveBeenCalled();
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+    expect(harness.desk.associateTags).not.toHaveBeenCalled();
+    expect(harness.desk.uploadAttachment).not.toHaveBeenCalled();
+    expect(harness.threadTicketMap.upsert).not.toHaveBeenCalled();
+    // Η δεύτερη κλήση για τα συνημμένα υπάρχει **μόνο** για το ticket· χωρίς
+    // ticket είναι σκέτο κόστος σε bytes και σε rate limit του Zoho.
+    expect(harness.mail.getOriginalMessage).not.toHaveBeenCalled();
+  });
+
+  it('CREATE_TICKET: executed=true χωρίς deskTicketId, με DESK_WRITES_DISABLED', async () => {
+    const harness = await createHarness({ deskWritesEnabled: false });
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    // `executed: true` επειδή δεν είμαστε σε shadow mode — το finalize γράφει
+    // `shadowMode: !executed` και το μήνυμα όντως θα τακτοποιηθεί.
+    expect(result.executed).toBe(true);
+    expect(result.deskTicketId).toBeUndefined();
+    expect(result.warnings).toEqual(['DESK_WRITES_DISABLED']);
+  });
+
+  it('APPEND_TO_TICKET: κανένα σχόλιο στο υπάρχον ticket, ίδιο σχήμα αποτελέσματος', async () => {
+    const harness = await createHarness({ deskWritesEnabled: false });
+
+    const result = await harness.execute(context(), appendDecision);
+
+    expect(harness.desk.addComment).not.toHaveBeenCalled();
+    expect(harness.desk.uploadAttachment).not.toHaveBeenCalled();
+    expect(harness.mail.getOriginalMessage).not.toHaveBeenCalled();
+    expect(result.executed).toBe(true);
+    expect(result.deskTicketId).toBeUndefined();
+    expect(result.warnings).toEqual(['DESK_WRITES_DISABLED']);
+  });
+
+  /**
+   * Κλειδώνει τη σειρά: ο guard μπαίνει **μετά** το `resolveDepartmentId`.
+   * Ολόκληρο το νόημα της δοκιμαστικής λειτουργίας είναι να βγει η αστοχία
+   * αντιστοίχισης τμημάτων εδώ, όχι την πρώτη μέρα σε production.
+   */
+  it('CREATE_TICKET: τμήμα εκτός λίστας σκάει κανονικά, όπως στην πλήρη λειτουργία', async () => {
+    const harness = await createHarness({
+      deskWritesEnabled: false,
+      zohoDeskDepartments: DEPARTMENTS,
+    });
+
+    await expect(
+      harness.execute(
+        context(),
+        createTicketDecision({
+          department: 'billing',
+          departmentConfidence: 0.9,
+        }),
+      ),
+    ).rejects.toThrow(/αποκλίνουν/);
+
+    expect(harness.desk.createTicket).not.toHaveBeenCalled();
+  });
+
+  it('NEEDS_REVIEW και SKIP δεν αλλάζουν καθόλου — δεν άγγιζαν ποτέ το Desk', async () => {
+    const harness = await createHarness({ deskWritesEnabled: false });
+
+    const review = await harness.execute(context(), {
+      kind: 'NEEDS_REVIEW',
+      reason: 'LOW_CONFIDENCE',
+    });
+    const skip = await harness.execute(context(), {
+      kind: 'SKIP',
+      reason: 'BLOCKED_DOMAIN',
+    });
+
+    expect(review.warnings).toBeUndefined();
+    expect(skip.warnings).toBeUndefined();
+    expect(review.executed).toBe(true);
+    expect(skip.executed).toBe(true);
+  });
+
+  /**
+   * Το ίχνος στη Mongo (D29). Τα warnings μένουν στα logs, οπότε χωρίς δικό
+   * του πεδίο ένα `TICKETED` με `deskTicketId: null` θα ήταν για πάντα
+   * αδιάκριτο από αποτυχία του Desk. Το πεδίο τίθεται σε **κάθε** μονοπάτι:
+   * το finalize δεν επιτρέπεται να μαντεύει.
+   */
+  it.each([
+    ['CREATE_TICKET', createTicketDecision()],
+    ['APPEND_TO_TICKET', appendDecision],
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+    ['SKIP', { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }],
+  ] as const)(
+    'το αποτέλεσμα του %s κουβαλά deskWritesEnabled: false',
+    async (_kind, decision) => {
+      const harness = await createHarness({ deskWritesEnabled: false });
+
+      const result = await harness.execute(context(), decision);
+
+      expect(result).toMatchObject({ deskWritesEnabled: false });
+    },
+  );
+
+  it.each([
+    ['CREATE_TICKET', createTicketDecision()],
+    ['APPEND_TO_TICKET', appendDecision],
+    ['NEEDS_REVIEW', { kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }],
+    ['SKIP', { kind: 'SKIP', reason: 'BLOCKED_DOMAIN' }],
+  ] as const)(
+    'το αποτέλεσμα του %s κουβαλά deskWritesEnabled: true στην πλήρη λειτουργία',
+    async (_kind, decision) => {
+      const harness = await createHarness({ deskWritesEnabled: true });
+
+      const result = await harness.execute(context(), decision);
+
+      expect(result).toMatchObject({ deskWritesEnabled: true });
+    },
+  );
+
+  /**
+   * Και σε shadow mode: η ρύθμιση ίσχυε, απλώς δεν έφτασε να μετρήσει. Το
+   * πεδίο λέει τι **ήταν ρυθμισμένο**, όχι τι εκτελέστηκε — αυτό το λέει το
+   * `executed`.
+   */
+  it('γράφει τη ρύθμιση αυτούσια ακόμη και σε shadow mode', async () => {
+    const off = await createHarness({
+      shadowMode: true,
+      deskWritesEnabled: false,
+    });
+    const on = await createHarness({ shadowMode: true });
+
+    await expect(
+      off.execute(context(), createTicketDecision()),
+    ).resolves.toMatchObject({ executed: false, deskWritesEnabled: false });
+    await expect(
+      on.execute(context(), createTicketDecision()),
+    ).resolves.toMatchObject({ executed: false, deskWritesEnabled: true });
+  });
+
+  // ── Η έκβαση στο Mail τρέχει ακέραιη: αυτό είναι το όλο νόημα ──
+
+  it('disposeOf: ετικέτα και μετακίνηση κανονικά για ticketed', async () => {
+    const harness = await createHarness({
+      deskWritesEnabled: false,
+      zohoMailTicketedDisposition: 'both',
+    });
+
+    const result = await harness.disposeOf(context(), createTicketDecision());
+
+    expect(harness.mailCalls).toEqual([
+      'applyLabel',
+      'moveToFolder',
+      'markAsRead',
+    ]);
+    expect(result).toEqual({
+      applied: ['label', 'move'],
+      folderId: TICKETED_FOLDER_ID,
+      labelId: TICKETED_LABEL_ID,
+    });
+  });
+
+  it('disposeOf: ο κανόνας τακτοποίησης του SKIP εκτελείται ακέραιος', async () => {
+    const harness = await createHarness({
+      deskWritesEnabled: false,
+      zohoMailSkippedRules: [rule({ disposition: 'both', markAsRead: true })],
+    });
+
+    const result = await harness.disposeOf(context(), {
+      kind: 'SKIP',
+      reason: 'NOT_SUPPORT_REQUEST',
+      skippedRuleKey: 'ads',
+    });
+
+    expect(harness.mailCalls).toEqual([
+      'applyLabel',
+      'moveToFolder',
+      'markAsRead',
+    ]);
+    expect(result).toEqual({
+      applied: ['label', 'move'],
+      folderId: RULE_FOLDER_ID,
+      labelId: RULE_LABEL_ID,
+    });
+  });
+
+  // ── Ο shadow guard είναι από πάνω και κερδίζει ──
+
+  it('shadow mode μαζί με κλειστές εγγραφές: κερδίζει το shadow, καμία κλήση πουθενά', async () => {
+    const harness = await createHarness({
+      shadowMode: true,
+      deskWritesEnabled: false,
+    });
+    const decision = createTicketDecision();
+
+    const result = await harness.execute(context(), decision);
+    const disposition = await harness.disposeOf(context(), decision);
+
+    expect(result.executed).toBe(false);
+    expect(result.wouldBe).toEqual(decision);
+    expect(disposition).toEqual({ applied: [] });
+    for (const mock of harness.allMocks) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+  });
+
+  // ── Regression guard: με ενεργές εγγραφές τίποτα δεν αλλάζει ──
+
+  it('deskWritesEnabled: true → το CREATE_TICKET γράφει κανονικά στο Desk', async () => {
+    const harness = await createHarness({ deskWritesEnabled: true });
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.createTicket).toHaveBeenCalledTimes(1);
+    expect(harness.threadTicketMap.upsert).toHaveBeenCalledTimes(1);
+    expect(result.deskTicketId).toBe(TICKET.id);
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('deskWritesEnabled: true → το APPEND_TO_TICKET γράφει κανονικά σχόλιο', async () => {
+    const harness = await createHarness({ deskWritesEnabled: true });
+
+    const result = await harness.execute(context(), appendDecision);
+
+    expect(harness.desk.addComment).toHaveBeenCalledTimes(1);
+    expect(result.deskTicketId).toBe('ticket-42');
+    expect(result.warnings).toBeUndefined();
+  });
+
+  /**
+   * Ρύθμιση που δεν διαβάζεται σημαίνει **κανονική λειτουργία** — αντίστροφα
+   * από το `shadowMode`. Το επικίνδυνο σενάριο το φράζει ήδη ο shadow guard
+   * από πάνω, ενώ ένα σιωπηλά κλειστό Desk θα άφηνε αιτήματα πελατών χωρίς
+   * ticket χωρίς να το ζητήσει κανείς.
+   */
+  it('ρύθμιση που δεν διαβάζεται → οι εγγραφές μένουν ενεργές', async () => {
+    const harness = await createHarness({
+      get deskWritesEnabled(): boolean {
+        throw new Error('το env δεν φορτώθηκε');
+      },
+    });
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.createTicket).toHaveBeenCalledTimes(1);
+    expect(result.deskTicketId).toBe(TICKET.id);
+  });
+
+  it('απούσα ρύθμιση → οι εγγραφές μένουν ενεργές', async () => {
+    const harness = await createHarness({ deskWritesEnabled: undefined });
+
+    const result = await harness.execute(context(), createTicketDecision());
+
+    expect(harness.desk.createTicket).toHaveBeenCalledTimes(1);
+    expect(result.deskTicketId).toBe(TICKET.id);
+  });
 });
 
 describe('ActStage — disposeOf', () => {

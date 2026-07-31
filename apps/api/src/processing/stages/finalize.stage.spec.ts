@@ -47,13 +47,22 @@ function context(): PipelineContext {
   };
 }
 
+/**
+ * Το `ActResult` όπως το γράφουν τα tests: το `deskWritesEnabled` (D29) είναι
+ * υποχρεωτικό στο συμβόλαιο — το finalize δεν επιτρέπεται να μαντεύει — αλλά
+ * εδώ προεπιλέγεται σε `true`, ώστε όποιο test δεν μιλά για τη δοκιμαστική
+ * λειτουργία να μη χρειάζεται να τη δηλώνει.
+ */
+type ActResultInput = Omit<ActResult, 'deskWritesEnabled'> &
+  Partial<Pick<ActResult, 'deskWritesEnabled'>>;
+
 interface Harness {
   stage: FinalizeStage;
   /** Wrapper — υπάρχει για συμμετρία με τα άλλα stages· δεν αλλάζει το ctx. */
   execute: (
     ctx: PipelineContext,
     outcome: DecisionOutcome,
-    actResult: ActResult,
+    actResult: ActResultInput,
   ) => Promise<void>;
   markStatus: jest.Mock<Promise<boolean>, [string, StatusPatch]>;
   disposeOf: jest.Mock<Promise<DispositionResult>, [PipelineContext, Decision]>;
@@ -93,7 +102,10 @@ function createHarness(
   return {
     stage,
     execute: (ctx, decisionOutcome, actResult) =>
-      stage.execute(ctx, decisionOutcome, actResult),
+      stage.execute(ctx, decisionOutcome, {
+        deskWritesEnabled: true,
+        ...actResult,
+      }),
     markStatus,
     disposeOf,
     recordMessage,
@@ -133,6 +145,8 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
       skippedRuleKey: null,
       deskTicketId: 'ticket-99',
       shadowMode: false,
+      // D29 — ό,τι είπε το act stage, αυτούσιο.
+      deskWritesEnabled: true,
       lastError: null,
       zohoThreadId: 'thr-1',
     });
@@ -254,6 +268,71 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
 
     expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
       status: 'NEEDS_REVIEW',
+    });
+  });
+});
+
+/**
+ * D29 — το ρητό ίχνος ότι το μήνυμα έτρεξε με κλειστές τις εγγραφές προς το
+ * Desk. Η πηγή είναι **μόνο** το `actResult`: το finalize δεν διαβάζει
+ * ρυθμίσεις μόνο του (δες το σχόλιο του βήματος 2 στο αρχείο του stage).
+ */
+describe('FinalizeStage — deskWritesEnabled', () => {
+  it.each([[true], [false]])(
+    'γράφει στη Mongo την τιμή %s που του έδωσε το act stage',
+    async (deskWritesEnabled) => {
+      const harness = createHarness();
+
+      await harness.execute(context(), outcome(CREATE_TICKET), {
+        executed: true,
+        deskWritesEnabled,
+      });
+
+      expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+        deskWritesEnabled,
+      });
+    },
+  );
+
+  /**
+   * Το status **δεν** επηρεάζεται: ένα μήνυμα που θα γινόταν ticket γράφεται
+   * `TICKETED`. Ότι δεν υπάρχει ticket id το λέει το νέο πεδίο, όχι μια
+   * τέταρτη τιμή status.
+   */
+  it('κρατά TICKETED με κενό ticket id όταν οι εγγραφές ήταν κλειστές', async () => {
+    const harness = createHarness();
+
+    await harness.execute(context(), outcome(CREATE_TICKET), {
+      executed: true,
+      deskWritesEnabled: false,
+      warnings: ['DESK_WRITES_DISABLED'],
+    });
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'TICKETED',
+      deskTicketId: null,
+      deskWritesEnabled: false,
+      // Δεν είναι shadow: το Zoho Mail όντως άλλαξε.
+      shadowMode: false,
+    });
+  });
+
+  /**
+   * Το `shadowMode` παραμένει **αποκλειστικά** `!executed` — η νέα ρύθμιση δεν
+   * του δίνει δεύτερη πηγή.
+   */
+  it('κρατά το shadowMode δεμένο μόνο με το executed', async () => {
+    const harness = createHarness();
+
+    await harness.execute(context(), outcome(CREATE_TICKET), {
+      executed: false,
+      wouldBe: CREATE_TICKET,
+      deskWritesEnabled: true,
+    });
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      shadowMode: true,
+      deskWritesEnabled: true,
     });
   });
 });

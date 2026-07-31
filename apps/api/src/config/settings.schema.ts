@@ -818,6 +818,25 @@ export const SETTINGS_DEFINITION = {
     required: false,
     restartRequired: false,
   },
+  /**
+   * D29: τρίτο σκαλί ανάμεσα στο shadow mode και την πλήρη λειτουργία —
+   * κόβει μόνο τις εγγραφές προς το Zoho Desk. Default `true`, ίδιο κλειδί
+   * μετάβασης με το D20/D28: κενό σημαίνει «όπως πριν», το fail-safe σκέλος
+   * το καλύπτει ήδη το `shadowMode`.
+   */
+  deskWritesEnabled: {
+    schema: booleanValue(true),
+    env: 'DESK_WRITES_ENABLED',
+    group: 'pipeline',
+    control: { type: 'boolean' },
+    label: 'Εγγραφές στο Zoho Desk',
+    help:
+      'Όταν είναι κλειστό, τα μηνύματα ταξινομούνται και σημαίνονται ' +
+      'κανονικά στο Zoho Mail, αλλά δεν δημιουργείται ticket στο Zoho ' +
+      'Desk. Χρήσιμο για δοκιμή της διαλογής πριν την πλήρη λειτουργία.',
+    required: false,
+    restartRequired: false,
+  },
   maxContentChars: {
     ...positiveInt(6000),
     env: 'MAX_CONTENT_CHARS',

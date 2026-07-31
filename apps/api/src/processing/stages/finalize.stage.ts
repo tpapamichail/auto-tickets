@@ -79,6 +79,13 @@ export class FinalizeStage {
         decision.kind === 'SKIP' ? (decision.skippedRuleKey ?? null) : null,
       deskTicketId: actResult.deskTicketId ?? null,
       shadowMode,
+      // D29 — από το `actResult` και **ποτέ** από τα `ctx.settings`: το
+      // finalize δεν διαβάζει ρυθμίσεις μόνο του (δες το βήμα 2 πιο κάτω).
+      // Μόνο το act stage ξέρει τι ίσχυε τη στιγμή που εκτελούσε, γι' αυτό το
+      // πεδίο του `ActResult` δεν είναι optional. Δεν αγγίζει το `status`: ένα
+      // μήνυμα που θα γινόταν ticket γράφεται `TICKETED` — ότι δεν υπάρχει
+      // ticket id το λέει αυτό το πεδίο, όχι μια τέταρτη τιμή status.
+      deskWritesEnabled: actResult.deskWritesEnabled,
       lastError: null,
     });
 
