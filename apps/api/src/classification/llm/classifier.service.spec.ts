@@ -1105,15 +1105,16 @@ describe('LlmClassifierService — audit', () => {
    * Η D20 άλλαξε τον τρόπο παραγωγής του prompt, οπότε το audit πρέπει να
    * ξεχωρίζει τα «πριν» από τα «μετά» — αλλιώς η επαναχρησιμοποίηση του
    * `llm` stage θα δεχόταν ταξινόμηση που βγήκε με άλλο συμβόλαιο. Η D31 τον
-   * άλλαξε ξανά, στη γραμμή του `priority`: `v3` → `v4`.
+   * άλλαξε ξανά, στη γραμμή του `priority` (`v3` → `v4`), και η D32 στη γραμμή
+   * του `confidence` (`v4` → `v5`).
    */
-  it('γράφει promptVersion v4 στο audit', async () => {
+  it('γράφει promptVersion v5 στο audit', async () => {
     const { service, complete, append } = await createHarness();
     complete.mockResolvedValue(completion(classificationJson()));
 
     await service.classify(context());
 
-    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v4' });
+    expect(append.mock.calls[0][0]).toMatchObject({ promptVersion: 'v5' });
   });
 
   it('γράφει το settingsVersion του snapshot που ταξίδεψε με το context (D17, T30)', async () => {

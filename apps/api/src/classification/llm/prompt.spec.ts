@@ -1071,21 +1071,21 @@ describe('buildClassificationJsonSchema — παράγεται από το zod',
 
 describe('buildClassificationPrompt — δομή', () => {
   /**
-   * `v4` **σε κάθε περίπτωση**, ακόμη και με κενές λίστες: άλλαξε ο τρόπος
-   * παραγωγής του prompt (D20, D28, τώρα D31) και το audit πρέπει να ξεχωρίζει
-   * τα «πριν» από τα «μετά», αλλιώς μια επανάληψη θα επαναχρησιμοποιούσε
-   * ταξινόμηση που βγήκε με άλλο συμβόλαιο.
+   * `v5` **σε κάθε περίπτωση**, ακόμη και με κενές λίστες: άλλαξε ο τρόπος
+   * παραγωγής του prompt (D20, D28, D31, τώρα D32) και το audit πρέπει να
+   * ξεχωρίζει τα «πριν» από τα «μετά», αλλιώς μια επανάληψη θα
+   * επαναχρησιμοποιούσε ταξινόμηση που βγήκε με άλλο συμβόλαιο.
    */
   it('εκθέτει σταθερή έκδοση prompt για το audit trail', () => {
-    expect(PROMPT_VERSION).toBe('v4');
+    expect(PROMPT_VERSION).toBe('v5');
     expect(buildWithBody('γεια').promptVersion).toBe(PROMPT_VERSION);
-    expect(buildWithBody('γεια', DEPARTMENTS).promptVersion).toBe('v4');
+    expect(buildWithBody('γεια', DEPARTMENTS).promptVersion).toBe('v5');
     expect(
       buildWithBody('γεια', NO_DEPARTMENTS, SKIPPED_RULES).promptVersion,
-    ).toBe('v4');
+    ).toBe('v5');
     expect(
       buildWithBody('γεια', NO_DEPARTMENTS, NO_RULES, PRIORITIES).promptVersion,
-    ).toBe('v4');
+    ).toBe('v5');
   });
 
   it('το system prompt είναι σταθερό ανεξάρτητα από το input (cacheable)', () => {

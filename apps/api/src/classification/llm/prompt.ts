@@ -21,7 +21,7 @@ import {
  * έκδοση. Γράφεται σε κάθε `classification_audit` record ώστε να ξέρουμε με
  * ποιο prompt βγήκε κάθε απόφαση.
  */
-export const PROMPT_VERSION = 'v4';
+export const PROMPT_VERSION = 'v5';
 
 /** Το tag του block δεδομένων. */
 export const EMAIL_BLOCK_TAG = 'email_content';
