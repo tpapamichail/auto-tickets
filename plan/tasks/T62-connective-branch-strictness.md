@@ -1,6 +1,6 @@
 # T62 — Ο κλάδος του συνδετικού θέλει ψηφίο ή σύμβολο
 
-    Status: todo
+    Status: done
     Phase: 12
     depends_on: T61
     blocks: —

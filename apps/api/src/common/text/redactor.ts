@@ -260,31 +260,62 @@ function looksLikeSecret(value: string): boolean {
  * «λανθασμένος,» — ο κλάδος συλλαμβάνει `\S+`, άρα την καταπίνει) δεν μετράει
  * ως «σύμβολο»: αλλιώς θα περνούσε ακριβώς το over-redaction που διορθώνει
  * αυτό το task. Ψηφίο σε οποιαδήποτε θέση παραμένει αρκετό από μόνο του.
+ *
+ * **T80 — η εξαίρεση του mixed case.** Το trim παραπάνω μηδένιζε το **μοναδικό**
+ * σύμβολο ενός κωδικού που τέλειωνε σε στίξη: το `MyPassword!` φαινόταν αμιγώς
+ * αλφαβητικό και ξέφευγε, ενώ το `Sunshine#` σβηνόταν κανονικά. Το trim δεν
+ * καταργείται (χωρίς αυτό επιστρέφει το over-redaction), αλλά δεν είναι πια
+ * τελεσίδικο: αν η τιμή είχε σύμβολο **πριν** το trim και δείχνει κωδικός για
+ * **ανεξάρτητο** λόγο — mixed case — γίνεται δεκτή. Το mixed case είναι το
+ * σήμα που δεν το έχει καμία λέξη τρέχοντος λόγου («λάθος!», «ΛΑΘΟΣ!»,
+ * «λανθασμένος,»), και είναι αυτό που επιτρέπει να κρατηθεί το trim χωρίς να
+ * χάνεται ο κωδικός.
+ *
+ * Το `original` είναι η **αυτούσια** τιμή του κειμένου εισόδου: το `value`
+ * έρχεται από το folded κείμενο, δηλαδή πεζοποιημένο, όπου το mixed case έχει
+ * ήδη χαθεί (δες `fold()`). Κάθε άλλο σκέλος κρίνει το `value`, όπως πριν.
  */
-function looksLikeSecretAfterConnective(value: string): boolean {
+function looksLikeSecretAfterConnective(
+  value: string,
+  original: string,
+): boolean {
   if (/\s/.test(value)) return false;
   if (value.length < 4) return false;
   if (/[\p{N}]/u.test(value)) return true;
   const withoutTrailingPunctuation = value.replace(/[.,;:!?…»)\]]+$/u, '');
-  return /[^\p{L}\p{N}]/u.test(withoutTrailingPunctuation);
+  if (/[^\p{L}\p{N}]/u.test(withoutTrailingPunctuation)) return true;
+  return /[^\p{L}\p{N}]/u.test(value) && hasMixedCase(original);
 }
 
-function findPasswords(folded: string): Span[] {
+/**
+ * Κεφαλαίο γράμμα **μετά** τον πρώτο χαρακτήρα **και** πεζό γράμμα κάπου μέσα.
+ * Χρειάζονται **και τα δύο** σκέλη: μόνο το πρώτο θα δεχόταν το «ΛΑΘΟΣ!» (όλα
+ * κεφαλαία), μόνο το δεύτερο το «λάθος!». Το κεφαλαίο της αρχής δεν μετράει —
+ * είναι απλώς αρχή πρότασης ή κύριο όνομα («Λάθος!»).
+ *
+ * `\p{Lu}`/`\p{Ll}` με `u` και όχι `A-Z`: το κείμενο είναι ελληνικό και ο
+ * έλεγχος πρέπει να δουλεύει και στα δύο αλφάβητα.
+ */
+function hasMixedCase(value: string): boolean {
+  const [, ...rest] = [...value];
+  return /\p{Lu}/u.test(rest.join('')) && /\p{Ll}/u.test(value);
+}
+
+/** Το `folded` δίνει τα matches, το `text` την αυτούσια τιμή — δες `fold()`. */
+function findPasswords(text: string, folded: string): Span[] {
   const spans: Span[] = [];
   for (const match of folded.matchAll(PASSWORD_PATTERN)) {
     const [whole, delimiter, delimited, connected, bare] = match;
     // Ένας μόνο κλάδος ταιριάζει ανά match — δες `PASSWORD_PATTERN`.
     const value = delimiter === undefined ? (connected ?? bare) : delimited;
     if (value === undefined) continue;
+    const index = match.index + whole.length - value.length;
     if (connected !== undefined) {
-      if (!looksLikeSecretAfterConnective(connected)) continue;
+      const original = text.slice(index, index + value.length);
+      if (!looksLikeSecretAfterConnective(connected, original)) continue;
     } else if (delimiter === undefined && !looksLikeSecret(value)) continue;
 
-    spans.push({
-      type: 'password',
-      index: match.index + whole.length - value.length,
-      length: value.length,
-    });
+    spans.push({ type: 'password', index, length: value.length });
   }
   return spans;
 }
@@ -751,7 +782,7 @@ function scan(text: string): RedactionResult {
 
   const spans = [
     ...findSecretBlocks(text), // στρώση 1  — T58
-    ...findPasswords(folded), // στρώση 1α — αμετάβλητη
+    ...findPasswords(text, folded), // στρώση 1α — T04/T61/T62/T80
     ...findEntropyTokens(text), // στρώση 1β — T57 entropy
     ...findIbans(text, folded), // στρώση 2  — T57 checksums
     ...findCards(text),
