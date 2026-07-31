@@ -187,6 +187,95 @@ describe('HistoryDiff — department-mapping-list', () => {
   });
 });
 
+describe('HistoryDiff — priority-mapping-list (D31)', () => {
+  const urgent = {
+    key: 'urgent',
+    label: 'Επείγον',
+    description: 'Ο πελάτης έχει σταματήσει να δουλεύει.',
+    zohoPriority: 'High',
+  };
+  const normal = {
+    key: 'normal',
+    label: 'Κανονικό',
+    description: 'Ό,τι δεν είναι επείγον.',
+    zohoPriority: 'Normal',
+  };
+
+  it('νέα προτεραιότητα εμφανίζεται ως προσθήκη, με το label της', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'ρύθμιση-με-λίστα-προτεραιοτήτων',
+        from: [urgent],
+        to: [urgent, normal],
+      }),
+      control: { type: 'priority-mapping-list' },
+    });
+
+    expect(wrapper.text()).toContain('Κανονικό');
+    expect(wrapper.text()).toContain('νέα προτεραιότητα');
+  });
+
+  it('προτεραιότητα που έφυγε εμφανίζεται ως διαγραμμένη', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'ρύθμιση-με-λίστα-προτεραιοτήτων',
+        from: [urgent, normal],
+        to: [urgent],
+      }),
+      control: { type: 'priority-mapping-list' },
+    });
+
+    expect(wrapper.text()).toContain('διαγράφηκε');
+  });
+
+  it('αλλαγή της τιμής του Desk με ίδιο key δείχνει παλιά → νέα τιμή', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'ρύθμιση-με-λίστα-προτεραιοτήτων',
+        from: [urgent],
+        to: [{ ...urgent, zohoPriority: 'Urgent' }],
+      }),
+      control: { type: 'priority-mapping-list' },
+    });
+
+    expect(wrapper.text()).toContain('High');
+    expect(wrapper.text()).toContain('Urgent');
+  });
+
+  it('χωρίς καμία αλλαγή πεδίων δείχνει φιλικό μήνυμα', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'ρύθμιση-με-λίστα-προτεραιοτήτων',
+        from: [urgent],
+        to: [{ ...urgent }],
+      }),
+      control: { type: 'priority-mapping-list' },
+    });
+
+    expect(wrapper.find('[data-testid="priority-diff-empty"]').exists()).toBe(
+      true,
+    );
+  });
+
+  /**
+   * Η κενή λίστα σημαίνει «όπως πριν» (D13 ως προεπιλογή) — το ιστορικό το
+   * λέει με το ίδιο `EMPTY_VALUE` κάθε άλλης κενής λίστας, όχι με άδεια σειρά.
+   */
+  it('σβήσιμο ολόκληρης της λίστας δείχνει ότι δεν έμεινε καμία γραμμή', async () => {
+    const wrapper = await mount({
+      change: change({
+        key: 'ρύθμιση-με-λίστα-προτεραιοτήτων',
+        from: [urgent],
+        to: [],
+      }),
+      control: { type: 'priority-mapping-list' },
+    });
+
+    expect(wrapper.text()).toContain('Επείγον');
+    expect(wrapper.text()).toContain('διαγράφηκε');
+  });
+});
+
 describe('HistoryDiff — skipped-rule-list (D28)', () => {
   const advertising = {
     key: 'advertising',

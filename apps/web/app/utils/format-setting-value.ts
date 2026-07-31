@@ -1,5 +1,6 @@
 import type {
   DepartmentMapping,
+  PriorityMapping,
   SettingControl,
   SkippedRule,
 } from '@auto-tickets/shared';
@@ -8,12 +9,13 @@ import { EMPTY_VALUE, formatJson } from './format';
 
 /**
  * Το ιστορικό ρυθμίσεων (T45) δεν έχει τρεις-τέσσερις μορφές τιμών, έχει
- * αυτές τις πέντε — ίδιες με τα control types του schema (T44):
+ * αυτές τις έξι — ίδιες με τα control types του schema (T44):
  *
  * - `primitive` — string/number/boolean/select (ένα Zoho ID είναι string).
  * - `string-list` — `blockedDomains`, `dropSenders`.
- * - `department-mapping-list` — `zohoDeskDepartments` (D20).
- * - `skipped-rule-list` — `zohoMailSkippedRules` (D28).
+ * - `department-mapping-list` — η αντιστοίχιση τμημάτων (D20).
+ * - `priority-mapping-list` — η αντιστοίχιση προτεραιοτήτων (D31).
+ * - `skipped-rule-list` — οι κανόνες τακτοποίησης (D28).
  * - `object` — οτιδήποτε άλλο· δεν υπάρχει σήμερα στο schema, αλλά ο τύπος
  *   μιας μελλοντικής ρύθμισης δεν πρέπει να σπάσει τη σελίδα ιστορικού.
  */
@@ -21,6 +23,7 @@ export type SettingValueShape =
   | 'primitive'
   | 'string-list'
   | 'department-mapping-list'
+  | 'priority-mapping-list'
   | 'skipped-rule-list'
   | 'object';
 
@@ -40,6 +43,9 @@ export function shapeOf(
   if (controlType === 'department-mapping-list') {
     return 'department-mapping-list';
   }
+  if (controlType === 'priority-mapping-list') {
+    return 'priority-mapping-list';
+  }
   if (controlType === 'skipped-rule-list') {
     return 'skipped-rule-list';
   }
@@ -50,6 +56,9 @@ export function shapeOf(
   if (Array.isArray(value)) {
     if (value.length > 0 && value.every(isSkippedRule)) {
       return 'skipped-rule-list';
+    }
+    if (value.length > 0 && value.every(isPriorityMapping)) {
+      return 'priority-mapping-list';
     }
     return value.length > 0 && value.every(isDepartmentMapping)
       ? 'department-mapping-list'
@@ -69,6 +78,15 @@ function isDepartmentMapping(value: unknown): value is DepartmentMapping {
     typeof entry?.key === 'string' &&
     typeof entry?.label === 'string' &&
     typeof entry?.zohoDepartmentId === 'string'
+  );
+}
+
+function isPriorityMapping(value: unknown): value is PriorityMapping {
+  const entry = value as Partial<PriorityMapping> | null | undefined;
+  return (
+    typeof entry?.key === 'string' &&
+    typeof entry?.label === 'string' &&
+    typeof entry?.zohoPriority === 'string'
   );
 }
 
@@ -127,6 +145,13 @@ export function formatSettingValue(
       return Array.isArray(value) && value.length > 0
         ? value
             .filter(isDepartmentMapping)
+            .map((row) => row.label)
+            .join(', ') || EMPTY_VALUE
+        : EMPTY_VALUE;
+    case 'priority-mapping-list':
+      return Array.isArray(value) && value.length > 0
+        ? value
+            .filter(isPriorityMapping)
             .map((row) => row.label)
             .join(', ') || EMPTY_VALUE
         : EMPTY_VALUE;
@@ -258,6 +283,95 @@ export function diffDepartmentMappings(
 
 function toDepartmentMappings(value: unknown): DepartmentMapping[] {
   return Array.isArray(value) ? value.filter(isDepartmentMapping) : [];
+}
+
+export type PriorityMappingFieldKey = 'label' | 'description' | 'zohoPriority';
+
+export interface PriorityFieldChange {
+  field: PriorityMappingFieldKey;
+  from: string;
+  to: string;
+}
+
+export type PriorityDiffStatus = 'added' | 'removed' | 'changed';
+
+export interface PriorityDiffEntry {
+  key: string;
+  status: PriorityDiffStatus;
+  /** Το όνομα να δείχνεται — της νέας γραμμής, ή της παλιάς αν διαγράφηκε. */
+  label: string;
+  /** Άδειο εκτός από `status: 'changed'`. */
+  fieldChanges: PriorityFieldChange[];
+}
+
+const PRIORITY_FIELDS: PriorityMappingFieldKey[] = [
+  'label',
+  'description',
+  'zohoPriority',
+];
+
+/**
+ * Diff δύο λιστών προτεραιοτήτων **ανά `key`** (D31), ίδιο σκεπτικό με το
+ * `diffDepartmentMappings` (D20): το `key` είναι το σταθερό αναγνωριστικό —
+ * αυτό που βλέπει το μοντέλο — οπότε αλλαγή του `zohoPriority` με το ίδιο key
+ * είναι `changed`, ποτέ remove+add.
+ *
+ * Γραμμές που δεν άλλαξαν καθόλου **δεν** εμφανίζονται στο αποτέλεσμα.
+ */
+export function diffPriorityMappings(
+  from: unknown,
+  to: unknown,
+): PriorityDiffEntry[] {
+  const fromRows = toPriorityMappings(from);
+  const toRows = toPriorityMappings(to);
+  const fromByKey = new Map(fromRows.map((row) => [row.key, row]));
+  const toByKey = new Map(toRows.map((row) => [row.key, row]));
+
+  const entries: PriorityDiffEntry[] = [];
+
+  for (const row of toRows) {
+    const previous = fromByKey.get(row.key);
+
+    if (previous === undefined) {
+      entries.push({
+        key: row.key,
+        status: 'added',
+        label: row.label,
+        fieldChanges: [],
+      });
+      continue;
+    }
+
+    const fieldChanges: PriorityFieldChange[] = PRIORITY_FIELDS.filter(
+      (field) => previous[field] !== row[field],
+    ).map((field) => ({ field, from: previous[field], to: row[field] }));
+
+    if (fieldChanges.length > 0) {
+      entries.push({
+        key: row.key,
+        status: 'changed',
+        label: row.label,
+        fieldChanges,
+      });
+    }
+  }
+
+  for (const row of fromRows) {
+    if (!toByKey.has(row.key)) {
+      entries.push({
+        key: row.key,
+        status: 'removed',
+        label: row.label,
+        fieldChanges: [],
+      });
+    }
+  }
+
+  return entries;
+}
+
+function toPriorityMappings(value: unknown): PriorityMapping[] {
+  return Array.isArray(value) ? value.filter(isPriorityMapping) : [];
 }
 
 export type SkippedRuleFieldKey =

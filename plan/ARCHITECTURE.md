@@ -159,8 +159,16 @@ findContactByEmail(email: string): Promise<DeskContact | null>
 createContact(input: CreateContactInput): Promise<DeskContact>
 createTicket(input: CreateTicketInput): Promise<DeskTicket>
 addComment(ticketId: string, body: string): Promise<void>
+listDepartments(orgId?: string): Promise<DeskDepartment[]>      // D20
+listTicketPriorities(orgId?: string): Promise<string[]>         // D31
 ```
 Header `orgId` σε κάθε κλήση.
+
+Το `listTicketPriorities` διαβάζει το `organizationFields?module=tickets` και
+βγάζει τα `allowedValues[].value` του πεδίου με `apiName` `priority` — το
+picklist είναι παραμετροποιήσιμο ανά οργανισμό, όχι σταθερά του Desk. Πεδίο
+απόν ή χωρίς `allowedValues` → **κενή λίστα, όχι σφάλμα**: «δεν ξέρω» δεν είναι
+«καμία τιμή» (D19).
 
 ### `RuleEngineService`
 ```ts
@@ -181,6 +189,15 @@ classify(input: RedactedMessage): Promise<ClassificationResult | ClassifierFailu
 `deskWritesEnabled` (D29): κόβει μόνο τις εγγραφές προς το Desk, μετά τον
 shadow guard και μετά την αναζήτηση τμήματος.
 
+Εκεί γίνεται και η μετάφραση των δύο λιστών ρύθμισης σε τιμές του Desk —
+καθαρή αναζήτηση, καμία κρίση:
+
+- `resolveDepartmentId` — `key` → `zohoDepartmentId` (D20).
+- `resolvePriority` — `key` → `zohoPriority` (D31). Κενή ή απούσα λίστα
+  σημαίνει «όπως πριν»: η τιμή του μοντέλου πάει **αυτούσια** στο Desk (D13).
+  `key` εκτός λίστας → `PriorityMismatchError` → `NEEDS_REVIEW`, ποτέ σιωπηλή
+  πτώση σε προεπιλεγμένη προτεραιότητα.
+
 ## Ροή pipeline
 
 ```
@@ -189,6 +206,41 @@ fetchContent → normalize → redact → ruleEngine → [llmClassifier] → dec
 
 `finalize` γράφει πάντα στο Mongo **πρώτα**· η μετακίνηση του email γίνεται
 τελευταία και η αποτυχία της δεν αλλάζει το status.
+
+## Ρυθμίσεις-δεδομένα και discovery
+
+Τρεις ρυθμίσεις είναι **λίστες δεδομένων**, όχι κώδικας — αλλάζουν χωρίς
+deploy, και σε όλες η **κενή λίστα σημαίνει «όπως πριν»**:
+
+| Ρύθμιση | Τι ορίζει | Κενή λίστα |
+|---|---|---|
+| `zohoDeskDepartments` (D20) | `key` → `zohoDepartmentId` | κανένα πεδίο τμήματος στο LLM· όλα στο προεπιλεγμένο τμήμα |
+| `zohoDeskPriorities` (D31) | `key` → `zohoPriority` | `Normal \| Medium \| High` του D13, αυτούσια στο Desk |
+| `zohoMailSkippedRules` (D28) | `key` → έκβαση SKIPPED | η προεπιλεγμένη έκβαση των SKIPPED (D24) |
+
+Το μοντέλο βλέπει **μόνο** τα `key` με τις περιγραφές τους — ποτέ Zoho ID ούτε
+τιμή picklist. Η μετάφραση γίνεται deterministic στο `act`.
+
+Η φόρμα ρυθμίσεων τις γεμίζει από τα discovery endpoints — η **μοναδική**
+εξαίρεση του D23, on-demand και με ρητό αίτημα ανθρώπου:
+
+```
+GET /admin/discovery/mail/accounts
+GET /admin/discovery/mail/folders?accountId=
+GET /admin/discovery/mail/labels?accountId=
+GET /admin/discovery/desk/organizations
+GET /admin/discovery/desk/departments?orgId=
+GET /admin/discovery/desk/priorities?orgId=     # D31 — DeskPriorityOption { value }
+GET /admin/discovery/llm/models
+```
+
+Κάθε control της φόρμας δένει στο `control.type` του schema, ποτέ στο κλειδί
+της ρύθμισης: το `priority-mapping-list` ζωγραφίζεται από το
+`PriorityMappingList.vue` και τροφοδοτεί **και** το ιστορικό (`HistoryDiff`),
+ώστε φόρμα και ιστορικό να λένε το ίδιο πράγμα με τα ίδια λόγια. Όταν το
+discovery δεν απαντά ή γυρίζει κενή λίστα, το πεδίο πέφτει σε **ελεύθερο
+κείμενο** με ορατή εξήγηση — ο έλεγχος γίνεται στο PUT
+(`PRIORITY_NOT_IN_ORG`, 422).
 
 ## Κανόνες που ισχύουν παντού
 

@@ -1,6 +1,6 @@
 # T79 — Το UI και η τεκμηρίωση των προτεραιοτήτων
 
-    Status: todo
+    Status: done
     Phase: 15
     depends_on: T75, T76, T77, T78
     blocks: —
