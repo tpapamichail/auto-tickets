@@ -133,6 +133,21 @@ describe('DecisionCard — TICKETED', () => {
       false,
     );
   });
+
+  it('D29 — λέει γιατί λείπει το ticket όταν οι εγγραφές Desk ήταν κλειστές', async () => {
+    const wrapper = await mount({
+      deskTicketId: null,
+      deskWritesEnabled: false,
+    });
+
+    expect(
+      wrapper.find('[data-testid="desk-ticket-missing-reason"]').exists(),
+    ).toBe(true);
+    expect(wrapper.text()).toContain('απενεργοποιημένες');
+    expect(wrapper.find('[data-testid="copy-desk-ticket"]').exists()).toBe(
+      false,
+    );
+  });
 });
 
 describe('DecisionCard — SKIPPED', () => {

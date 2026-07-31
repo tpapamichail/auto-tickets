@@ -120,6 +120,69 @@ export function destinationFolder(
 }
 
 /**
+ * D29 — τα statuses όπου μια εγγραφή προς το Desk θα είχε γίνει: το act
+ * stage περνά από τον `deskWritesEnabled` guard και στα δύο (`createTicket`,
+ * `appendToTicket`). Στα `SKIP`/`NEEDS_REVIEW` το `deskWritesEnabled`
+ * καταγράφεται κι εκεί, αλλά δεν σήμαινε ποτέ ticket — δεν έχει νόημα το
+ * badge σε αυτά.
+ */
+const DESK_WRITE_STATUSES: ReadonlySet<ProcessedMessageStatus> = new Set([
+  'TICKETED',
+  'APPENDED',
+]);
+
+/**
+ * Δείχνει το badge «χωρίς ticket» όταν έτρεξε κανονικά (όχι shadow) αλλά οι
+ * εγγραφές προς το Desk ήταν κλειστές (D29) — αλλιώς ένα `TICKETED` χωρίς
+ * `deskTicketId` διαβάζεται σαν αποτυχία.
+ *
+ * **Ποτέ μαζί με το shadow badge**: εκεί δεν έγινε τίποτα προς τα έξω, οπότε
+ * το `deskWritesEnabled` δεν έχει σημασία.
+ *
+ * `deskWritesEnabled` λείπει μόνο σε ιστορικά documents πριν το T69 — η
+ * απουσία **δεν** σημαίνει `false` (το api τα γεμίζει `true`).
+ */
+export function showsDeskWritesDisabledBadge(
+  status: ProcessedMessageStatus,
+  shadowMode: boolean,
+  deskWritesEnabled: boolean | null | undefined,
+): boolean {
+  return (
+    !shadowMode &&
+    deskWritesEnabled === false &&
+    DESK_WRITE_STATUSES.has(status)
+  );
+}
+
+/**
+ * Ο λόγος που δεν υπάρχει `deskTicketId` σε ένα μήνυμα που κανονικά θα το
+ * είχε (D29) — για να μην αφήνει η λεπτομέρεια κενό ή παύλα εκεί που ο
+ * χειριστής περιμένει το ticket.
+ *
+ * Σε shadow mode επιστρέφει `null`: αυτή η περίπτωση την εξηγεί ήδη το
+ * shadow badge της σελίδας, και τα δύο μηνύματα μαζί θα ήταν αντιφατικά.
+ */
+export function deskTicketMissingReason(
+  status: ProcessedMessageStatus,
+  deskTicketId: string | null,
+  shadowMode: boolean,
+  deskWritesEnabled: boolean | null | undefined,
+): string | null {
+  if (deskTicketId !== null) {
+    return null;
+  }
+
+  if (!showsDeskWritesDisabledBadge(status, shadowMode, deskWritesEnabled)) {
+    return null;
+  }
+
+  return (
+    'Οι εγγραφές προς το Zoho Desk ήταν απενεργοποιημένες όταν έτρεξε αυτό ' +
+    'το μήνυμα — δεν δημιουργήθηκε ticket.'
+  );
+}
+
+/**
  * Τα στάδια της pipeline, όπως τα γράφει το `lastError` (`στάδιο:αιτία`).
  * Αντίγραφο του `PIPELINE_STAGES` του api — δεν εκτίθεται από το
  * `@auto-tickets/shared`, οπότε η λίστα μένει κλειστή και **ρητή**: ό,τι δεν

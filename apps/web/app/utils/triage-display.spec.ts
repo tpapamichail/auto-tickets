@@ -9,9 +9,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   decisionPathLabel,
+  deskTicketMissingReason,
   destinationFolder,
   explainDecision,
   parseLastError,
+  showsDeskWritesDisabledBadge,
   statusMeta,
 } from './triage-display';
 
@@ -133,6 +135,57 @@ describe('destinationFolder (D16)', () => {
     expect(destinationFolder('CLAIMED')).toBeNull();
     expect(destinationFolder('CLASSIFIED')).toBeNull();
     expect(destinationFolder('FAILED')).toBeNull();
+  });
+});
+
+describe('showsDeskWritesDisabledBadge (D29, T70)', () => {
+  it('εμφανίζεται όταν έτρεξε κανονικά αλλά οι εγγραφές Desk ήταν κλειστές', () => {
+    expect(showsDeskWritesDisabledBadge('TICKETED', false, false)).toBe(true);
+  });
+
+  it('ισχύει και για APPEND — το ίδιο guard καλύπτει και τα δύο μονοπάτια', () => {
+    expect(showsDeskWritesDisabledBadge('APPENDED', false, false)).toBe(true);
+  });
+
+  it('ποτέ μαζί με shadow mode — εκεί δεν έγινε τίποτα προς τα έξω', () => {
+    expect(showsDeskWritesDisabledBadge('TICKETED', true, false)).toBe(false);
+  });
+
+  it('δεν εμφανίζεται όταν οι εγγραφές Desk ήταν ενεργές (regression guard)', () => {
+    expect(showsDeskWritesDisabledBadge('TICKETED', false, true)).toBe(false);
+  });
+
+  it('απόν πεδίο (ιστορικό μήνυμα πριν το T69) δεν αλλάζει την εμφάνιση', () => {
+    expect(showsDeskWritesDisabledBadge('TICKETED', false, undefined)).toBe(
+      false,
+    );
+  });
+
+  it('δεν εμφανίζεται σε εκβάσεις που ποτέ δεν περνούν από το Desk', () => {
+    expect(showsDeskWritesDisabledBadge('SKIPPED', false, false)).toBe(false);
+    expect(showsDeskWritesDisabledBadge('NEEDS_REVIEW', false, false)).toBe(
+      false,
+    );
+  });
+});
+
+describe('deskTicketMissingReason (D29, T70)', () => {
+  it('εξηγεί το κενό deskTicketId όταν οι εγγραφές Desk ήταν κλειστές', () => {
+    expect(deskTicketMissingReason('TICKETED', null, false, false)).toContain(
+      'απενεργοποιημένες',
+    );
+  });
+
+  it('δεν λέει τίποτα όταν υπάρχει ήδη deskTicketId', () => {
+    expect(deskTicketMissingReason('TICKETED', '1234', false, false)).toBeNull();
+  });
+
+  it('δεν αποδίδει τον λόγο στο Desk όταν πρόκειται για shadow mode', () => {
+    expect(deskTicketMissingReason('TICKETED', null, true, false)).toBeNull();
+  });
+
+  it('δεν λέει τίποτα σε SKIPPED — εκεί δεν αναμενόταν ποτέ ticket', () => {
+    expect(deskTicketMissingReason('SKIPPED', null, false, false)).toBeNull();
   });
 });
 

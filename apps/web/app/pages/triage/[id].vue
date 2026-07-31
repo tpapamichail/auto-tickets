@@ -8,7 +8,10 @@ import DecisionCard from '~/components/triage/DecisionCard.vue';
 import StatusBadge from '~/components/triage/StatusBadge.vue';
 import { useTriageStore } from '~/stores/triage';
 import { formatDateTime } from '~/utils/format';
-import { destinationFolder } from '~/utils/triage-display';
+import {
+  destinationFolder,
+  showsDeskWritesDisabledBadge,
+} from '~/utils/triage-display';
 
 const route = useRoute();
 const store = useTriageStore();
@@ -85,6 +88,19 @@ const folder = computed(() =>
             color="info"
             icon="i-lucide-eye-off"
             label="shadow mode — καμία ενέργεια στο Zoho"
+            variant="subtle"
+          />
+          <UBadge
+            v-if="
+              showsDeskWritesDisabledBadge(
+                message.status,
+                message.shadowMode,
+                message.deskWritesEnabled,
+              )
+            "
+            color="warning"
+            icon="i-lucide-ticket-x"
+            label="εγγραφές Desk κλειστές — δεν δημιουργήθηκε ticket"
             variant="subtle"
           />
         </div>

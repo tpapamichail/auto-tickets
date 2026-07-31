@@ -3,7 +3,11 @@ import type { ProcessedMessageDetail } from '@auto-tickets/shared';
 import { computed } from 'vue';
 
 import { formatPercent } from '~/utils/format';
-import { decisionPathLabel, explainDecision } from '~/utils/triage-display';
+import {
+  decisionPathLabel,
+  deskTicketMissingReason,
+  explainDecision,
+} from '~/utils/triage-display';
 import CopyValue from './CopyValue.vue';
 
 /**
@@ -24,6 +28,16 @@ const props = withDefaults(
 
 const explanation = computed(() =>
   explainDecision(props.message, props.thresholds),
+);
+
+/** D29 — γιατί λείπει το `deskTicketId`, όταν λείπει για λόγο που αξίζει να ειπωθεί. */
+const missingTicketReason = computed(() =>
+  deskTicketMissingReason(
+    props.message.status,
+    props.message.deskTicketId,
+    props.message.shadowMode,
+    props.message.deskWritesEnabled,
+  ),
 );
 
 const TONE_COLOR = {
@@ -50,6 +64,13 @@ const TONE_COLOR = {
           icon="i-lucide-ticket"
           variant="subtle"
           :label="`Desk #${message.deskTicketId}`"
+        />
+        <UBadge
+          v-else-if="missingTicketReason"
+          color="warning"
+          icon="i-lucide-ticket-x"
+          variant="subtle"
+          label="χωρίς ticket"
         />
       </div>
     </template>
@@ -148,6 +169,11 @@ const TONE_COLOR = {
         <span class="text-sm text-muted">Ticket στο Desk:</span>
         <CopyValue :value="message.deskTicketId" label="ticket" />
       </div>
+    </template>
+    <template v-else-if="missingTicketReason" #footer>
+      <p class="text-sm text-muted" data-testid="desk-ticket-missing-reason">
+        {{ missingTicketReason }}
+      </p>
     </template>
   </UCard>
 </template>
