@@ -78,6 +78,7 @@ function validEnv(): Record<string, string> {
     LLM_CIRCUIT_BREAKER_COOLDOWN_MS: '600000',
 
     SHADOW_MODE: 'true',
+    DESK_WRITES_ENABLED: 'true',
     POLLER_ENABLED: 'true',
     POLL_INTERVAL_SECONDS: '90',
     POLL_PAGE_SIZE: '50',

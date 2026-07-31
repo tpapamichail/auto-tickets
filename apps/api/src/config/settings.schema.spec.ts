@@ -707,6 +707,51 @@ describe('llmSkippedRuleConfidenceThreshold (D28)', () => {
   });
 });
 
+/**
+ * T68/D29: διακόπτης των εγγραφών προς το Zoho Desk — τρίτο σκαλί ανάμεσα
+ * στο shadow mode και την πλήρη λειτουργία. Default `true`: κενό σημαίνει
+ * «όπως πριν», ίδιο μοτίβο μετάβασης με το D20/D28.
+ */
+describe('deskWritesEnabled (D29)', () => {
+  it('έχει default true όταν λείπει το env', () => {
+    expect(SETTINGS_DEFAULTS.deskWritesEnabled).toBe(true);
+    expect(settingsSchema.parse(validSettings()).deskWritesEnabled).toBe(
+      true,
+    );
+  });
+
+  it('διαβάζει DESK_WRITES_ENABLED=false από το env (D17)', () => {
+    const { values, issues } = readSettingsFromEnv({
+      DESK_WRITES_ENABLED: 'false',
+    });
+
+    expect(issues).toEqual([]);
+    expect(values.deskWritesEnabled).toBe(false);
+  });
+
+  it('άκυρη τιμή env δεν πετά exception — γίνεται issue, πέφτει στο default true', () => {
+    const { values, issues } = readSettingsFromEnv({
+      DESK_WRITES_ENABLED: 'ναι',
+    });
+
+    expect(values).toEqual({});
+    expect(issues).toEqual([
+      {
+        setting: 'deskWritesEnabled',
+        env: 'DESK_WRITES_ENABLED',
+        message: 'πρέπει να είναι true ή false',
+      },
+    ]);
+    expect(settingsSchema.parse(validSettings()).deskWritesEnabled).toBe(
+      true,
+    );
+  });
+
+  it('δεν είναι υποχρεωτική ρύθμιση', () => {
+    expect(REQUIRED_SETTINGS).not.toContain('deskWritesEnabled');
+  });
+});
+
 describe('SETTINGS_DEFINITION — παράγωγα', () => {
   it('καλύπτει τις λειτουργικές ρυθμίσεις του D17', () => {
     expect(SETTING_KEYS).toEqual(
