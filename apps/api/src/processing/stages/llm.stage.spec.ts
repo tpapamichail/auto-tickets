@@ -73,6 +73,30 @@ function contextWithRules(): PipelineContext {
   };
 }
 
+/**
+ * Snapshot **με** σκαλιά προτεραιότητας (D31): εκεί η αποθηκευμένη ταξινόμηση
+ * κουβαλά `key` της ρύθμισης στο `priority`, και το schema της επανάληψης
+ * πρέπει να χτιστεί από την ίδια λίστα — αλλιώς το enum του D13 την απορρίπτει.
+ */
+function contextWithPriorities(): PipelineContext {
+  const ctx = context();
+
+  return {
+    ...ctx,
+    settings: {
+      ...SETTINGS,
+      zohoDeskPriorities: [
+        {
+          key: 'critical',
+          label: 'Κρίσιμη',
+          description: 'πλήρης διακοπή υπηρεσίας ή ζήτημα ασφαλείας',
+          zohoPriority: 'Επείγουσα',
+        },
+      ],
+    } as unknown as PipelineContext['settings'],
+  };
+}
+
 interface StageHarness {
   stage: LlmStage;
   classify: jest.Mock<
@@ -338,6 +362,41 @@ describe('LlmStage — ντετερμινιστική επανάληψη', () =>
       reason: 'NOT_SUPPORT_REQUEST',
       skippedRuleKey: 'ads',
     });
+  });
+
+  /**
+   * D31/T77 — με ρυθμισμένα σκαλιά προτεραιότητας η αποθηκευμένη ταξινόμηση
+   * κουβαλά `key` της ρύθμισης. Schema χτισμένο μόνο από τμήματα και κανόνες
+   * κρατά το enum του D13, απορρίπτει το `key`, και κάθε retry ξαναρωτά το
+   * μοντέλο — ακριβώς στα περιβάλλοντα που έχουν τη ρύθμιση.
+   */
+  it('επαναχρησιμοποιεί ταξινόμηση με key προτεραιότητας από τη ρύθμιση, χωρίς νέα κλήση', async () => {
+    const { stage, classify } = createStage(FLIPPED, {
+      ...CLASSIFICATION,
+      priority: 'critical',
+    });
+
+    const outcome = await stage.execute(contextWithPriorities());
+
+    expect(classify).not.toHaveBeenCalled();
+    expect(outcome.decision).toMatchObject({ kind: 'CREATE_TICKET' });
+  });
+
+  /**
+   * Η λίστα διαβάζεται **μόνο** από το immutable snapshot του job (D17): με
+   * snapshot χωρίς προτεραιότητες το ίδιο ακριβώς αποθηκευμένο `key` δεν περνά
+   * το συμβόλαιο. Αν το stage τη ζητούσε από αλλού (π.χ. `SettingsService`),
+   * αυτό το test θα περνούσε κατά λάθος.
+   */
+  it('χτίζει το συμβόλαιο της επανάληψης από το snapshot, όχι από τις τρέχουσες ρυθμίσεις', async () => {
+    const { stage, classify } = createStage(FLIPPED, {
+      ...CLASSIFICATION,
+      priority: 'critical',
+    });
+
+    await stage.execute(context());
+
+    expect(classify).toHaveBeenCalledTimes(1);
   });
 
   it('ξαναρωτά το μοντέλο όταν η αποθηκευμένη ταξινόμηση δεν περνά το schema', async () => {

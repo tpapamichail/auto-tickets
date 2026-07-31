@@ -6,6 +6,7 @@ import {
   type ClassificationPriority,
   type ClassificationResult,
   type DepartmentMapping,
+  type PriorityMapping,
   type SkippedRule,
 } from '@auto-tickets/shared';
 
@@ -146,40 +147,64 @@ const BASE_SCHEMA = z.strictObject(BASE_SHAPE);
  * έχουν οριστεί τμήματα, ή με τιμή εκτός enum, πέφτει εδώ. Δεν χρειάζεται
  * δεύτερο δίχτυ αλλού. Το `skippedRule` (D28) ακολουθεί τον ίδιο κανόνα.
  *
- * Οι δύο λίστες είναι **ανεξάρτητες** μεταξύ τους: κάθε συνδυασμός κενού και
- * μη κενού είναι έγκυρη διαμόρφωση, και μόνο ο συνδυασμός «και οι δύο κενές»
+ * Οι τρεις λίστες είναι **ανεξάρτητες** μεταξύ τους: κάθε συνδυασμός κενού και
+ * μη κενού είναι έγκυρη διαμόρφωση, και μόνο ο συνδυασμός «και οι τρεις κενές»
  * δίνει το schema που ίσχυε πριν.
+ *
+ * Οι δύο πρώτες λίστες **προσθέτουν** πεδία· η τρίτη όχι. Το `priority` (D31)
+ * υπάρχει πάντα και αλλάζει μόνο το enum του, οπότε δεν πολλαπλασιάζει τις
+ * διαμορφώσεις: αντικαθίσταται στη θέση του μέσα στο `BASE_SHAPE`.
  */
 export function buildClassificationSchema(
   departments: readonly DepartmentMapping[],
   skippedRules: readonly SkippedRule[] = [],
+  priorities: readonly PriorityMapping[] = [],
 ) {
   const hasDepartments = departments.length > 0;
   const hasRules = skippedRules.length > 0;
+  const hasPriorities = priorities.length > 0;
 
-  if (!hasDepartments && !hasRules) {
+  if (!hasDepartments && !hasRules && !hasPriorities) {
     return BASE_SCHEMA;
-  }
-
-  if (hasDepartments && !hasRules) {
-    return z.strictObject({
-      ...BASE_SHAPE,
-      ...departmentShape(departments),
-    });
-  }
-
-  if (!hasDepartments && hasRules) {
-    return z.strictObject({
-      ...BASE_SHAPE,
-      ...skippedRuleShape(skippedRules),
-    });
   }
 
   return z.strictObject({
     ...BASE_SHAPE,
-    ...departmentShape(departments),
-    ...skippedRuleShape(skippedRules),
+    // Το spread **δεν** μετακινεί το πεδίο: το `priority` κρατά τη θέση που
+    // έχει στο `BASE_SHAPE`, άρα και τη σειρά των properties του JSON Schema.
+    // Αλλάζει μόνο το enum που βλέπει το μοντέλο.
+    ...(hasPriorities ? { priority: priorityField(priorities) } : {}),
+    ...(hasDepartments ? departmentShape(departments) : {}),
+    ...(hasRules ? skippedRuleShape(skippedRules) : {}),
   });
+}
+
+/**
+ * Το enum των `key` της ρύθμισης, με τις περιγραφές τους (D31, αναθεώρηση του
+ * D13). **Ποτέ** το `zohoPriority`: η τιμή του Desk δεν λέει τίποτα στο
+ * μοντέλο και προσκαλεί παραίσθηση, ακριβώς όπως το `zohoDepartmentId`. Η
+ * μετάφραση `key` → `zohoPriority` γίνεται ντετερμινιστικά στο `act` stage.
+ *
+ * Ο τύπος του πεδίου μένει αυτός του `CLASSIFICATION_PRIORITIES`, γιατί το
+ * `ClassificationResult` του wire δηλώνει ακόμη το picklist του D13· το ίδιο
+ * το D31 δέχεται ρητά αυτό το τίμημα («το `priority` παύει να είναι σταθερά
+ * που ο compiler ελέγχει»). Το runtime το κρίνει το zod, εδώ.
+ */
+function priorityField(
+  priorities: readonly PriorityMapping[],
+): typeof BASE_SHAPE.priority {
+  const keys = priorities.map((priority) => priority.key);
+  const legend = priorities
+    .map((priority) => `${priority.key} = ${priority.description}`)
+    .join(' | ');
+
+  return z
+    .enum(keys as [string, ...string[]], {
+      error: () => 'δεν ανήκει στις ορισμένες προτεραιότητες',
+    })
+    .describe(
+      `Προτεραιότητα του αιτήματος. Σημασία κάθε τιμής: ${legend}.`,
+    ) as unknown as typeof BASE_SHAPE.priority;
 }
 
 function departmentShape(departments: readonly DepartmentMapping[]) {
@@ -352,7 +377,7 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * Το JSON Schema για το `response_format` του OpenRouter — παράγεται από το
- * zod schema της **ίδιας** λίστας τμημάτων, δεν γράφεται στο χέρι.
+ * zod schema των **ίδιων** ρυθμίσεων, δεν γράφεται στο χέρι.
  *
  * Χωρίς cache: ένα `z.toJSONSchema` ανά job κοστίζει ασύγκριτα λιγότερο από
  * την κλήση HTTP που ακολουθεί, ενώ ένα παγκόσμιο cache θα κρατούσε ζωντανό
@@ -361,12 +386,14 @@ function deepFreeze<T>(value: T): T {
 export function buildClassificationJsonSchema(
   departments: readonly DepartmentMapping[],
   skippedRules: readonly SkippedRule[] = [],
+  priorities: readonly PriorityMapping[] = [],
 ): StrictJsonSchema {
   return deepFreeze(
     toStrictJsonSchema(
-      z.toJSONSchema(buildClassificationSchema(departments, skippedRules), {
-        io: 'output',
-      }),
+      z.toJSONSchema(
+        buildClassificationSchema(departments, skippedRules, priorities),
+        { io: 'output' },
+      ),
     ) as StrictJsonSchema,
   );
 }

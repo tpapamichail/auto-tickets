@@ -145,9 +145,16 @@ export class LlmStage {
     const skippedRules = Array.isArray(settings?.zohoMailSkippedRules)
       ? settings.zohoMailSkippedRules
       : [];
+    // Και τα σκαλιά προτεραιότητας (D31): με ρυθμισμένη λίστα το `priority`
+    // της ταξινόμησης είναι `key` της ρύθμισης, και ένα schema χτισμένο χωρίς
+    // αυτήν κρατά το enum του D13 — θα απέρριπτε την ίδια του την ταξινόμηση.
+    const priorities = Array.isArray(settings?.zohoDeskPriorities)
+      ? settings.zohoDeskPriorities
+      : [];
     const parsed = buildClassificationSchema(
       departments,
       skippedRules,
+      priorities,
     ).safeParse(stored);
 
     if (!parsed.success) {
