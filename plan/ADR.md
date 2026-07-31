@@ -196,8 +196,9 @@ CommonJS για χάρη του Nest.
 - Τρία σκαλιά λειτουργίας από δύο boolean, όχι enum (D29) — shadowMode true
   σημαίνει παρατήρηση (τίποτα προς τα έξω), shadowMode false με
   deskWritesEnabled false σημαίνει διαλογή μόνο στο Mail (ετικέτες, φάκελοι
-  και κανόνες κανονικά, κανένα ticket), και τα δύο false σημαίνει πλήρης
-  λειτουργία. Ο δεύτερος guard μπαίνει μετά το resolveDepartmentId, ώστε η
+  και κανόνες κανονικά, κανένα ticket), και shadowMode false με
+  deskWritesEnabled true σημαίνει πλήρης λειτουργία. Ο δεύτερος guard
+  μπαίνει μετά το resolveDepartmentId, ώστε η
   αντιστοίχιση τμημάτων να επικυρώνεται στη δοκιμή. Το executed false
   παραμένει συνώνυμο του shadow mode· το ίχνος το κρατά πεδίο
   deskWritesEnabled του processed_messages, αλλιώς ένα TICKETED χωρίς ticket
