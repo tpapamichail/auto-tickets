@@ -12,7 +12,7 @@ import {
 } from '../persistence/repositories/processed-message.repository';
 import { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
 import { Decision, PipelineContext } from './pipeline.types';
-import { ActResult, ActStage } from './stages/act.stage';
+import { ActResult, ActStage, PriorityMismatchError } from './stages/act.stage';
 import { DecisionOutcome } from './stages/decide.stage';
 import { FetchContentStage } from './stages/fetch-content.stage';
 import { FinalizeStage } from './stages/finalize.stage';
@@ -345,6 +345,29 @@ describe('TriagePipeline — σφάλμα σε stage', () => {
     await expect(harness.pipeline.run('msg-1')).rejects.toThrow();
 
     expect(harness.recordFailure).toHaveBeenCalledWith('act');
+  });
+
+  /**
+   * D31 — η ασυμφωνία προτεραιότητας **δεν** αποκτά δικό της μονοπάτι: περνά
+   * από το ίδιο δίχτυ με κάθε άλλη αστοχία σταδίου και καταλήγει σε
+   * `NEEDS_REVIEW`. Ποτέ σιωπηλή απόρριψη, και ποτέ ticket με λάθος
+   * προτεραιότητα — το `finalize` δεν τρέχει καν.
+   */
+  it('η ασυμφωνία προτεραιότητας του act καταλήγει σε NEEDS_REVIEW', async () => {
+    const harness = createHarness();
+    harness.act.mockRejectedValue(
+      new PriorityMismatchError('High', ['routine', 'critical']),
+    );
+
+    await expect(harness.pipeline.run('msg-1')).rejects.toThrow(
+      PriorityMismatchError,
+    );
+
+    const patch = harness.markStatus.mock.calls[0][1];
+    expect(patch.status).toBe('NEEDS_REVIEW');
+    expect(patch.decisionPath).toBe('FALLBACK');
+    expect(String(patch.lastError)).toContain('act');
+    expect(harness.finalize).not.toHaveBeenCalled();
   });
 
   it('ξαναπετά το σφάλμα ώστε το BullMQ να κάνει retry — καμία σιωπηλή κατάποση', async () => {

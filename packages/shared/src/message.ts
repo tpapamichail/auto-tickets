@@ -66,6 +66,10 @@ export type ClassificationCategory = (typeof CLASSIFICATION_CATEGORIES)[number];
 
 /**
  * D13 — το picklist του Zoho Desk δέχεται **μόνο** αυτές τις τρεις τιμές.
+ *
+ * Παραμένουν η **προεπιλογή** (D31): όταν η ρύθμιση `zohoDeskPriorities` είναι
+ * κενή, αυτό ακριβώς είναι το enum που βλέπει το μοντέλο και αυτό που φτάνει
+ * αυτούσιο στο Desk. Έπαψαν μόνο να είναι ο **τύπος** του πεδίου `priority`.
  */
 export const CLASSIFICATION_PRIORITIES = ['Normal', 'Medium', 'High'] as const;
 
@@ -85,7 +89,16 @@ export interface ClassificationResult {
   confidence: number;
   reasoning: string;
   category: ClassificationCategory;
-  priority: ClassificationPriority;
+  /**
+   * **`string`, όχι `ClassificationPriority`** (D31, «ο τύπος οφείλει να λέει
+   * την αλήθεια»). Με κενή `zohoDeskPriorities` η τιμή είναι μία από τις τρεις
+   * του D13· με ορισμένη λίστα είναι ένα `key` της ρύθμισης, που το `act`
+   * stage μεταφράζει σε `zohoPriority`. Ένας στενότερος τύπος εδώ θα ήταν
+   * ψέμα, και ένα cast που τον κρύβει χειρότερο από τον πλατύ τύπο: ο compiler
+   * θα σταματούσε να ελέγχει **και** θα ισχυριζόταν ότι ελέγχει. Ίδια επιλογή
+   * με το `department` του D20, ένα πεδίο πιο κάτω.
+   */
+  priority: string;
   suggestedSubject: string;
   summary: string;
   containsCredentials: boolean;

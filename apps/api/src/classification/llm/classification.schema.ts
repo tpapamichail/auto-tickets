@@ -77,6 +77,32 @@ const categoryLegend = CLASSIFICATION_CATEGORIES.map(
 ).join(' | ');
 
 /**
+ * Ο τύπος του πεδίου `priority`, **ίδιος και στις δύο διαμορφώσεις**: enum
+ * πάνω σε `string`, γιατί τα `key` της ρύθμισης (D31) δεν είναι γνωστά τη
+ * στιγμή της μεταγλώττισης. Δεν είναι καλλωπισμός ότι το `BASE_PRIORITY`
+ * δηλώνεται με αυτόν και όχι με τον στενό του τύπο: αν οι δύο διαμορφώσεις
+ * είχαν **διαφορετικό** τύπο στο ίδιο πεδίο, ο συμπερασμός του
+ * {@link buildClassificationSchema} θα διασπόταν σε union δύο schemas, και τα
+ * προαιρετικά πεδία των άλλων δύο λιστών θα κατέληγαν `unknown` — ακριβώς η
+ * ζημιά που έκρυβε το παλιό `as unknown as` του {@link priorityField}.
+ */
+type PriorityField = z.ZodEnum<Record<string, string>>;
+
+/**
+ * Η προεπιλογή του D13, όταν η `zohoDeskPriorities` είναι κενή: το picklist
+ * που είδε το discovery, με τη διατύπωση που το μοντέλο διαβάζει από το T13.
+ * Ο **runtime** έλεγχος παραμένει στενός (μόνο οι τρεις τιμές περνούν το zod)·
+ * μόνο ο τύπος πλαταίνει.
+ */
+const BASE_PRIORITY: PriorityField = z
+  .enum(CLASSIFICATION_PRIORITIES, {
+    error: () => 'πρέπει να είναι Normal, Medium ή High',
+  })
+  .describe(
+    'Προτεραιότητα: Normal για συνήθη αιτήματα, Medium όταν επηρεάζεται η εργασία του πελάτη, High σε πλήρη διακοπή ή ζήτημα ασφαλείας.',
+  );
+
+/**
  * Τα πεδία που υπάρχουν **πάντα**, ανεξάρτητα από το αν ο διαχειριστής έχει
  * ορίσει τμήματα. Τα zod schemas είναι immutable, οπότε το shape χτίζεται μία
  * φορά και μοιράζεται σε κάθε κλήση του builder.
@@ -105,13 +131,7 @@ const BASE_SHAPE = {
       error: () => 'δεν ανήκει στο taxonomy κατηγοριών',
     })
     .describe(`Κατηγορία αιτήματος. Σημασία κάθε τιμής: ${categoryLegend}.`),
-  priority: z
-    .enum(CLASSIFICATION_PRIORITIES, {
-      error: () => 'πρέπει να είναι Normal, Medium ή High',
-    })
-    .describe(
-      'Προτεραιότητα: Normal για συνήθη αιτήματα, Medium όταν επηρεάζεται η εργασία του πελάτη, High σε πλήρη διακοπή ή ζήτημα ασφαλείας.',
-    ),
+  priority: BASE_PRIORITY,
   suggestedSubject: z
     .string()
     .max(CLASSIFICATION_LIMITS.suggestedSubject)
@@ -185,14 +205,13 @@ export function buildClassificationSchema(
  * μοντέλο και προσκαλεί παραίσθηση, ακριβώς όπως το `zohoDepartmentId`. Η
  * μετάφραση `key` → `zohoPriority` γίνεται ντετερμινιστικά στο `act` stage.
  *
- * Ο τύπος του πεδίου μένει αυτός του `CLASSIFICATION_PRIORITIES`, γιατί το
- * `ClassificationResult` του wire δηλώνει ακόμη το picklist του D13· το ίδιο
- * το D31 δέχεται ρητά αυτό το τίμημα («το `priority` παύει να είναι σταθερά
- * που ο compiler ελέγχει»). Το runtime το κρίνει το zod, εδώ.
+ * Ο τύπος επιστροφής είναι το {@link PriorityField} — ο **ίδιος** με του
+ * `BASE_SHAPE.priority`. Το `as unknown as` που γεφύρωνε τη διαφορά έφυγε
+ * (D31, «ο τύπος οφείλει να λέει την αλήθεια»): το πεδίο `priority` είναι
+ * πλέον `string` και στο wire contract και στο {@link Classification}, οπότε
+ * δεν υπάρχει διαφορά να κρυφτεί. Το runtime το κρίνει το zod, εδώ.
  */
-function priorityField(
-  priorities: readonly PriorityMapping[],
-): typeof BASE_SHAPE.priority {
+function priorityField(priorities: readonly PriorityMapping[]): PriorityField {
   const keys = priorities.map((priority) => priority.key);
   const legend = priorities
     .map((priority) => `${priority.key} = ${priority.description}`)
@@ -202,9 +221,7 @@ function priorityField(
     .enum(keys as [string, ...string[]], {
       error: () => 'δεν ανήκει στις ορισμένες προτεραιότητες',
     })
-    .describe(
-      `Προτεραιότητα του αιτήματος. Σημασία κάθε τιμής: ${legend}.`,
-    ) as unknown as typeof BASE_SHAPE.priority;
+    .describe(`Προτεραιότητα του αιτήματος. Σημασία κάθε τιμής: ${legend}.`);
 }
 
 function departmentShape(departments: readonly DepartmentMapping[]) {
@@ -277,6 +294,12 @@ function skippedRuleShape(skippedRules: readonly SkippedRule[]) {
  * Υπερσύνολο όλων των διαμορφώσεων: τα δυναμικά πεδία είναι **προαιρετικά**
  * στον τύπο ώστε οι καταναλωτές να μεταγλωττίζονται με κάθε συνδυασμό
  * ρυθμίσεων. Στο runtime την παρουσία τους την κρίνει το schema.
+ *
+ * Το `priority` έρχεται από το `z.infer` ως **`string`** (D31): το enum της
+ * ρύθμισης χτίζεται από `key` που κανείς δεν ξέρει τη στιγμή της
+ * μεταγλώττισης, οπότε ο στενός τύπος θα περιέγραφε **μόνο** τη διαμόρφωση της
+ * κενής λίστας — αυτή ακριβώς τη διαφορά έκρυβε το `as unknown as` του
+ * {@link priorityField}.
  */
 export type Classification = z.infer<typeof BASE_SCHEMA> & {
   department?: string;

@@ -1,6 +1,6 @@
 # T78 — Μετάφραση προτεραιότητας στο act stage
 
-    Status: todo
+    Status: done
     Phase: 15
     depends_on: T75
     blocks: T79
