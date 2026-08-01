@@ -12,6 +12,7 @@ import { useHealthStore } from '~/stores/health';
 const links: NavigationMenuItem[] = [
   { label: 'Dashboard', icon: 'i-lucide-layout-dashboard', to: '/' },
   { label: 'Triage', icon: 'i-lucide-inbox', to: '/triage' },
+  { label: 'Replay', icon: 'i-lucide-flask-conical', to: '/replay' },
   { label: 'Ρυθμίσεις', icon: 'i-lucide-settings', to: '/settings' },
   { label: 'Ιστορικό', icon: 'i-lucide-history', to: '/history' },
 ];
