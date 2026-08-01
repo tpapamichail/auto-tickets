@@ -15,6 +15,7 @@ import { MetricsModule } from './metrics/metrics.module';
 import { PersistenceModule } from './persistence/persistence.module';
 import { PipelineModule } from './processing/pipeline.module';
 import { QueueModule } from './queue/queue.module';
+import { ReplayModule } from './replay/replay.module';
 import { ZohoModule } from './zoho/zoho.module';
 
 /** Η τιμή που αντικαθιστά κάθε redacted πεδίο στα logs. */
@@ -135,6 +136,10 @@ export function buildPinoParams(config: LoggerConfig): Params {
  *   Zoho· ο διακόπτης είναι το `POLLER_ENABLED` (δες `env.schema.ts`).
  * - `PipelineModule` — τα stages και η σύνδεσή τους με τον BullMQ worker.
  *   Φέρνει μαζί του το `ProcessingModule`.
+ * - `ReplayModule` — το replay lab (D34): ο `ReplayService` και ο worker της
+ *   ουράς `replay`. **Προσοχή:** από τη στιγμή που μπαίνει εδώ, κάθε boot
+ *   σηκώνει δεύτερο BullMQ worker — με concurrency 1 και δική του ουρά, ώστε
+ *   να μην ανταγωνίζεται ποτέ το triage.
  * - `HealthModule` / `MetricsModule` / `AdminModule` — τα endpoints.
  *
  * **Το `ScheduleModule.forRoot()` μένει στο `IngestionModule`.** Καλείται μία
@@ -165,6 +170,7 @@ export function buildPinoParams(config: LoggerConfig): Params {
     ReadinessModule,
     IngestionModule,
     PipelineModule,
+    ReplayModule,
     HealthModule,
     MetricsModule,
     AdminModule,

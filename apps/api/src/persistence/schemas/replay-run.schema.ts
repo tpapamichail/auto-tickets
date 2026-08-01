@@ -102,7 +102,8 @@ export class ReplayCounters {
   failed!: number;
 }
 
-export const ReplayCountersSchema = SchemaFactory.createForClass(ReplayCounters);
+export const ReplayCountersSchema =
+  SchemaFactory.createForClass(ReplayCounters);
 
 /**
  * Το πείραμα (D34, T86): φίλτρα corpus, candidate config επιλυμένο, κατάσταση

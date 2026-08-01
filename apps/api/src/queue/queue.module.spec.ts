@@ -4,6 +4,9 @@ import Redis from 'ioredis';
 import { ConfigModule } from '../config/config.module';
 import {
   QUEUE_REDIS_CONNECTION,
+  REPLAY_QUEUE,
+  REPLAY_QUEUE_NAME,
+  ReplayJobData,
   TRIAGE_QUEUE,
   TRIAGE_QUEUE_NAME,
   TriageJobData,
@@ -134,6 +137,18 @@ describe('QueueModule (integration — πραγματικό Redis)', () => {
       : never;
     const typeAssertion: OnlyJobRouting<TriageJobData> = data;
     expect(typeAssertion.zohoMessageId).toBe(jobId);
+  });
+
+  /**
+   * D34: το replay έχει **δική του** ουρά. Αν μοιραζόταν την `triage`, ένα
+   * πείραμα 500 μηνυμάτων θα έμπαινε μπροστά από ζωντανά emails.
+   */
+  it('η ουρά του replay είναι ξεχωριστή και λέγεται "replay"', () => {
+    const replayQueue = moduleRef.get<Queue<ReplayJobData>>(REPLAY_QUEUE);
+
+    expect(replayQueue.name).toBe(REPLAY_QUEUE_NAME);
+    expect(replayQueue.name).not.toBe(TRIAGE_QUEUE_NAME);
+    expect(replayQueue).not.toBe(queue);
   });
 
   it('getQueueDepth() μετράει τα jobs σε αναμονή/ενεργά/καθυστερημένα', async () => {

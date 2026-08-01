@@ -195,6 +195,65 @@ describe('ReplayRunRepository (integration, mongodb-memory-server)', () => {
     });
   });
 
+  /**
+   * T87 — «ένα πείραμα τη φορά»: το concurrency 1 της ουράς σειριοποιεί, δεν
+   * εμποδίζει τη στοίβαξη. Η ερώτηση «τρέχει ήδη κάτι;» γίνεται το `409` του
+   * T89.
+   */
+  describe('findActive', () => {
+    it('επιστρέφει null όταν δεν τρέχει κανένα run', async () => {
+      await model.create({ ...input, status: 'DONE' });
+      await model.create({ ...input, status: 'FAILED' });
+
+      await expect(repository.findActive()).resolves.toBeNull();
+    });
+
+    it('βρίσκει ένα PENDING run', async () => {
+      const created = await repository.create(input);
+
+      const active = await repository.findActive();
+
+      expect(active?.status).toBe('PENDING');
+      expect(String(active?._id)).toBe(String(created._id));
+    });
+
+    it('βρίσκει ένα RUNNING run', async () => {
+      const created = await repository.create(input);
+      await repository.markRunning(String(created._id));
+
+      const active = await repository.findActive();
+
+      expect(active?.status).toBe('RUNNING');
+      expect(String(active?._id)).toBe(String(created._id));
+    });
+
+    it('επιστρέφει το νεότερο όταν —παρά το συμβόλαιο— υπάρχουν δύο ενεργά', async () => {
+      await model.create({
+        ...input,
+        status: 'PENDING',
+        createdAt: new Date('2026-01-01T10:00:00Z'),
+      });
+      await model.create({
+        ...input,
+        status: 'RUNNING',
+        createdAt: new Date('2026-01-01T12:00:00Z'),
+      });
+
+      const active = await repository.findActive();
+
+      expect(active?.status).toBe('RUNNING');
+    });
+
+    it('δεν αλλάζει τίποτα — είναι καθαρή ανάγνωση', async () => {
+      const created = await repository.create(input);
+
+      await repository.findActive();
+
+      const stored = await model.findById(String(created._id)).lean().exec();
+      expect(stored?.status).toBe('PENDING');
+    });
+  });
+
   describe('list', () => {
     it('επιστρέφει τα runs φθίνουσα κατά createdAt, με το σύνολο', async () => {
       await model.create({

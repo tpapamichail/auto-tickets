@@ -33,9 +33,8 @@ export class ReplayDecideOutcome {
   reason?: NeedsReviewReason | SkipReason;
 }
 
-export const ReplayDecideOutcomeSchema = SchemaFactory.createForClass(
-  ReplayDecideOutcome,
-);
+export const ReplayDecideOutcomeSchema =
+  SchemaFactory.createForClass(ReplayDecideOutcome);
 
 /**
  * Η **παλιά** απόφαση, όπως γράφτηκε τότε: η ταξινόμηση του audit record
@@ -89,9 +88,8 @@ export class ReplayUsageSnapshot {
   outputTokens!: number;
 }
 
-export const ReplayUsageSnapshotSchema = SchemaFactory.createForClass(
-  ReplayUsageSnapshot,
-);
+export const ReplayUsageSnapshotSchema =
+  SchemaFactory.createForClass(ReplayUsageSnapshot);
 
 /**
  * Μία γραμμή ανά μήνυμα (D34, T86): η σύγκριση τότε/τώρα, χωρίς κανένα
@@ -125,7 +123,11 @@ export class ReplayResult {
   oldDecision!: ReplayOldDecisionSnapshot;
 
   /** `null` όταν το μήνυμα απέτυχε στο πείραμα — δες `error`. */
-  @Prop({ type: ReplayNewDecisionSnapshotSchema, required: false, default: null })
+  @Prop({
+    type: ReplayNewDecisionSnapshotSchema,
+    required: false,
+    default: null,
+  })
   newDecision!: ReplayNewDecisionSnapshot | null;
 
   @Prop({ type: Boolean, required: true, default: false })

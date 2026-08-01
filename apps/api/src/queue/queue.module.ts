@@ -11,9 +11,13 @@ import { ConfigModule } from '../config/config.module';
 import { AppConfigService } from '../config/app-config.service';
 import {
   QUEUE_REDIS_CONNECTION,
+  REPLAY_QUEUE,
+  REPLAY_QUEUE_NAME,
+  ReplayJobData,
   TRIAGE_QUEUE,
   TRIAGE_QUEUE_NAME,
   TriageJobData,
+  replayDefaultJobOptions,
   triageDefaultJobOptions,
 } from './queue.constants';
 
@@ -59,6 +63,23 @@ export function createTriageQueue(
   });
 }
 
+/**
+ * Το BullMQ `Queue` του replay lab (D34, T87) — **ξεχωριστή ουρά**, ίδιο
+ * connection. Το κοινό connection είναι εντάξει: το `Queue` δεν κάνει blocking
+ * εντολές (ο **worker** είναι που παίρνει δικό του, δες `ReplayProcessor`),
+ * οπότε δύο queues πάνω σε ένα connection δεν ανταγωνίζονται.
+ */
+export function createReplayQueue(
+  connection: Redis,
+  prefix?: string,
+): Queue<ReplayJobData> {
+  return new Queue(REPLAY_QUEUE_NAME, {
+    connection,
+    prefix,
+    defaultJobOptions: replayDefaultJobOptions,
+  });
+}
+
 const redisConnectionProvider: Provider = {
   provide: QUEUE_REDIS_CONNECTION,
   inject: [AppConfigService],
@@ -71,6 +92,13 @@ const triageQueueProvider: Provider = {
   inject: [QUEUE_REDIS_CONNECTION],
   useFactory: (connection: Redis): Queue<TriageJobData> =>
     createTriageQueue(connection),
+};
+
+const replayQueueProvider: Provider = {
+  provide: REPLAY_QUEUE,
+  inject: [QUEUE_REDIS_CONNECTION],
+  useFactory: (connection: Redis): Queue<ReplayJobData> =>
+    createReplayQueue(connection),
 };
 
 /**
@@ -99,13 +127,19 @@ export class TriageQueueMetrics {
  */
 @Module({
   imports: [ConfigModule],
-  providers: [redisConnectionProvider, triageQueueProvider, TriageQueueMetrics],
-  exports: [TRIAGE_QUEUE, TriageQueueMetrics],
+  providers: [
+    redisConnectionProvider,
+    triageQueueProvider,
+    replayQueueProvider,
+    TriageQueueMetrics,
+  ],
+  exports: [TRIAGE_QUEUE, REPLAY_QUEUE, TriageQueueMetrics],
 })
 export class QueueModule implements OnModuleDestroy {
   constructor(
     @Inject(QUEUE_REDIS_CONNECTION) private readonly connection: Redis,
     @Inject(TRIAGE_QUEUE) private readonly triageQueue: Queue<TriageJobData>,
+    @Inject(REPLAY_QUEUE) private readonly replayQueue: Queue<ReplayJobData>,
   ) {}
 
   /**
@@ -116,6 +150,7 @@ export class QueueModule implements OnModuleDestroy {
    */
   async onModuleDestroy(): Promise<void> {
     await this.triageQueue.close();
+    await this.replayQueue.close();
     await this.connection.quit();
   }
 }

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import type {
   DecisionPath,
   DepartmentMapping,
@@ -52,6 +52,13 @@ export interface ReplayRunCounterDelta {
   failed?: number;
 }
 
+/**
+ * Ένα run διαβασμένο με `lean()`, **μαζί** με το `_id` του. Η κλάση `ReplayRun`
+ * περιγράφει μόνο τα πεδία του σχήματος· όποιος χρειάζεται την ταυτότητα του
+ * run (π.χ. για να την επιστρέψει σε `409`) τη χρειάζεται τυπωμένη, όχι με cast.
+ */
+export type ReplayRunWithId = ReplayRun & { _id: Types.ObjectId };
+
 export interface ReplayRunListPage {
   items: ReplayRun[];
   total: number;
@@ -86,7 +93,10 @@ export class ReplayRunRepository {
    */
   async markRunning(id: string): Promise<boolean> {
     const result = await this.model
-      .updateOne({ _id: id, status: 'PENDING' }, { $set: { status: 'RUNNING' } })
+      .updateOne(
+        { _id: id, status: 'PENDING' },
+        { $set: { status: 'RUNNING' } },
+      )
       .exec();
     return result.matchedCount > 0;
   }
@@ -131,6 +141,26 @@ export class ReplayRunRepository {
     }
 
     await this.model.updateOne({ _id: id }, { $inc: inc }).exec();
+  }
+
+  /**
+   * Το run που «τρέχει τώρα» — `PENDING` ή `RUNNING`, νεότερο πρώτο.
+   *
+   * **Γιατί υπάρχει** (T87, πέρα από το T86): το concurrency 1 της ουράς
+   * σειριοποιεί τα runs αλλά δεν τα εμποδίζει να στοιβαχτούν. Το «ένα πείραμα
+   * τη φορά» γίνεται συμβόλαιο του API (T89: `409` με το id του ενεργού run)
+   * μόνο αν κάποιος μπορεί να ρωτήσει «τρέχει ήδη κάτι;» — αυτή είναι η
+   * ερώτηση. Καθαρή ανάγνωση, καμία μετάβαση.
+   *
+   * Επιστρέφει και το `_id`: χωρίς αυτό ο καλών δεν έχει τι να βάλει στο
+   * μήνυμα του `409`.
+   */
+  async findActive(): Promise<ReplayRunWithId | null> {
+    return this.model
+      .findOne({ status: { $in: ['PENDING', 'RUNNING'] } })
+      .sort({ createdAt: -1 })
+      .lean<ReplayRunWithId>()
+      .exec();
   }
 
   async findById(id: string): Promise<ReplayRun | null> {
