@@ -60,7 +60,7 @@ export interface ReplayRunCounterDelta {
 export type ReplayRunWithId = ReplayRun & { _id: Types.ObjectId };
 
 export interface ReplayRunListPage {
-  items: ReplayRun[];
+  items: ReplayRunWithId[];
   total: number;
 }
 
@@ -170,6 +170,10 @@ export class ReplayRunRepository {
   /**
    * Η λίστα του `GET /admin/replay` (T89): φθίνουσα κατά `createdAt`, συν το
    * πλήθος. Ίδιο σχήμα σελίδας με το `ProcessedMessageRepository.list`.
+   *
+   * Τα items έρχονται **με το `_id`** τους — όπως και το `findActive`: χωρίς
+   * αυτό ο καλών δεν έχει τι να βάλει στο `id` της κάθε γραμμής, ούτε πού να
+   * δείξει ο σύνδεσμος προς τη λεπτομέρεια.
    */
   async list(page: number, pageSize: number): Promise<ReplayRunListPage> {
     const skip = (page - 1) * pageSize;
@@ -180,7 +184,7 @@ export class ReplayRunRepository {
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(pageSize)
-        .lean<ReplayRun[]>()
+        .lean<ReplayRunWithId[]>()
         .exec(),
       this.model.countDocuments().exec(),
     ]);

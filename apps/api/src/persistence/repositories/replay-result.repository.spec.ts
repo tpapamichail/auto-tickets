@@ -82,6 +82,9 @@ describe('ReplayResultRepository (integration, mongodb-memory-server)', () => {
 
   afterEach(async () => {
     await model.deleteMany({});
+    // Το join του `list` διαβάζει `processed_messages` — μένουν από test σε
+    // test αν δεν καθαριστούν εδώ.
+    await connection.collection('processed_messages').deleteMany({});
   });
 
   describe('insert', () => {
@@ -198,6 +201,60 @@ describe('ReplayResultRepository (integration, mongodb-memory-server)', () => {
 
       expect(page.total).toBe(1);
       expect(page.items[0].zohoMessageId).toBe('msg-2');
+    });
+
+    /**
+     * T89 — η λίστα diffs διαβάζεται από άνθρωπο: σκέτα `zohoMessageId` δεν
+     * λένε τίποτα. Το join γίνεται **εδώ**, με μία ανάγνωση ανά σελίδα, αντί
+     * για μία κλήση ανά γραμμή από το UI.
+     */
+    it('συνοδεύει κάθε γραμμή με το θέμα και τον αποστολέα του μηνύματος', async () => {
+      await seed('msg-1', true, '2026-01-01T10:00:00Z');
+      await connection.collection('processed_messages').insertOne({
+        zohoMessageId: 'msg-1',
+        subject: 'Δεν ανοίγει το site μου',
+        fromAddress: 'pelatis@example.com',
+        receivedTime: new Date('2025-12-31T08:00:00Z'),
+        status: 'TICKETED',
+      });
+
+      const page = await repository.list({
+        runId: 'run-1',
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(page.items[0].message).toEqual({
+        subject: 'Δεν ανοίγει το site μου',
+        fromAddress: 'pelatis@example.com',
+        receivedTime: new Date('2025-12-31T08:00:00Z'),
+      });
+    });
+
+    /** Ρητό «δεν βρέθηκε», ποτέ κενά πεδία που μοιάζουν με άδειο θέμα. */
+    it('δίνει null message όταν το μήνυμα δεν υπάρχει στο read-model', async () => {
+      await seed('msg-missing', true, '2026-01-01T10:00:00Z');
+
+      const page = await repository.list({
+        runId: 'run-1',
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(page.items[0].message).toBeNull();
+    });
+
+    /** Χωρίς `_id` το wire δεν έχει `id` να δώσει στη γραμμή (T89). */
+    it('επιστρέφει το _id κάθε γραμμής', async () => {
+      await seed('msg-1', true, '2026-01-01T10:00:00Z');
+
+      const page = await repository.list({
+        runId: 'run-1',
+        page: 1,
+        pageSize: 10,
+      });
+
+      expect(page.items[0]._id).toBeDefined();
     });
 
     it('δεν επιστρέφει αποτελέσματα άλλου run', async () => {

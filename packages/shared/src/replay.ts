@@ -251,9 +251,32 @@ export interface ReplayResultsQuery {
   readonly pageSize?: number;
 }
 
+/**
+ * Τα στοιχεία του μηνύματος που συνοδεύουν μια γραμμή αποτελέσματος (T89).
+ *
+ * Είναι **ανάγνωση** από το read-model των `processed_messages` (D23), όχι
+ * αντίγραφο: το `replay_results` δεν τα αποθηκεύει. Υπάρχουν επειδή μια λίστα
+ * diffs με σκέτα `zohoMessageId` δεν διαβάζεται από άνθρωπο — και η
+ * εναλλακτική θα ήταν το UI να κάνει μία κλήση ανά γραμμή.
+ *
+ * `null` σε ολόκληρο το `message` όταν το μήνυμα δεν υπάρχει πια στο
+ * read-model — ρητό «δεν βρέθηκε», ποτέ κενά πεδία που μοιάζουν με άδειο θέμα.
+ */
+export interface ReplayResultMessage {
+  readonly subject: string;
+  readonly fromAddress: string;
+  /** ISO, ή `null` όταν το μήνυμα δεν κουβαλά χρόνο παραλαβής. */
+  readonly receivedTime: string | null;
+}
+
+/** Μία γραμμή του `GET /admin/replay/:id/results` — το diff με το μήνυμά του. */
+export interface ReplayResultView extends ReplayResult {
+  readonly message: ReplayResultMessage | null;
+}
+
 /** Ό,τι επιστρέφει το `GET /admin/replay/:id/results`. */
 export interface ReplayResultsView {
-  readonly items: readonly ReplayResult[];
+  readonly items: readonly ReplayResultView[];
   readonly total: number;
   readonly page: number;
   readonly pageSize: number;

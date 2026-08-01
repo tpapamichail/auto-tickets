@@ -2,12 +2,14 @@ import { Module } from '@nestjs/common';
 
 import { ClassificationModule } from '../classification/classification.module';
 import { PersistenceModule } from '../persistence/persistence.module';
+import { ReplayModule } from '../replay/replay.module';
 import { ZohoModule } from '../zoho/zoho.module';
 import { ActionsModule } from './actions/actions.module';
 import { AdminController } from './admin.controller';
 import { BearerGuard } from './bearer.guard';
 import { DiscoveryController } from './discovery.controller';
 import { MessagesController } from './messages.controller';
+import { ReplayController } from './replay.controller';
 import { SettingsController } from './settings.controller';
 import { ShadowReportService } from './shadow-report.service';
 import { StatsService } from './stats.service';
@@ -31,14 +33,26 @@ import { StatsService } from './stats.service';
  * Οι **ενέργειες** χειριστή (D33) ζουν σε δικό τους `ActionsModule`: είναι το
  * μόνο κομμάτι των `/admin/*` που γράφει, και η διάκριση από το read-model
  * χάνεται αν μοιραστούν providers.
+ *
+ * Το `ReplayModule` (D34/T87) μπαίνει για **έναν** provider: τον
+ * `ReplayService`. Ο `ReplayController` είναι λεπτό στρώμα HTTP από πάνω του —
+ * το «ένα πείραμα τη φορά» και το ψαλίδισμα του `limit` μένουν στον service,
+ * ώστε να ισχύουν και για όποιον τον καλέσει χωρίς HTTP.
  */
 @Module({
-  imports: [PersistenceModule, ZohoModule, ClassificationModule, ActionsModule],
+  imports: [
+    PersistenceModule,
+    ZohoModule,
+    ClassificationModule,
+    ActionsModule,
+    ReplayModule,
+  ],
   controllers: [
     AdminController,
     SettingsController,
     DiscoveryController,
     MessagesController,
+    ReplayController,
   ],
   providers: [ShadowReportService, StatsService, BearerGuard],
 })
