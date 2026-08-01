@@ -143,11 +143,13 @@ export function buildPinoParams(config: LoggerConfig): Params {
  * - `HealthModule` / `MetricsModule` / `AdminModule` — τα endpoints.
  *
  * **Το `ScheduleModule.forRoot()` μένει στο `IngestionModule`.** Καλείται μία
- * φορά ανά εφαρμογή και το ingestion παραμένει το μοναδικό module με
- * χρονισμένη δουλειά (interval του poller, `@Cron` του reaper) — η pipeline
- * του T22 δεν προσθέτει καμία. Η προϋπόθεση που έθετε το T13 για μετακόμιση
- * («αν κι άλλο module αποκτήσει scheduled jobs») δεν έχει συμβεί, και η
- * μετακίνηση θα ήταν αλλαγή χωρίς αιτία σε δύο αρχεία και ένα test.
+ * φορά ανά εφαρμογή (interval του poller, `@Cron` του claim reaper). Με το
+ * T92 (D35) το ingestion **έπαψε** να είναι το μοναδικό module με χρονισμένη
+ * δουλειά: ο `ReplayReaperService` του `ReplayModule` έχει κι αυτός `@Cron`.
+ * Η μετακόμιση εδώ εξακολουθεί να μη χρειάζεται — το `forRoot()` είναι
+ * `global: true` και ο explorer σαρώνει όλους τους providers, όπου κι αν
+ * ζουν· η προϋπόθεση του T13 έγινε πραγματικότητα χωρίς να αλλάξει τίποτα
+ * λειτουργικά.
  */
 @Module({
   imports: [
