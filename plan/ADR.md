@@ -154,8 +154,20 @@ Read-model του UI (D23): GET /admin/messages (φίλτρα status, decisionPa
 from, to, σελιδοποίηση server-side), GET /admin/messages/:zohoMessageId (με το
 classification_audit του μηνύματος) και GET /admin/stats?hours=N, πάνω στα
 processed_messages και classification_audit. Καμία κλήση προς Zoho ανά προβολή —
-μόνο τα discovery endpoints, on-demand μέσα από τη φόρμα ρυθμίσεων. Η v1 είναι
-read-only: καμία ενέργεια πάνω σε μήνυμα.
+μόνο τα discovery endpoints, on-demand μέσα από τη φόρμα ρυθμίσεων. Το
+read-model μένει read-only· οι ενέργειες πάνω σε μήνυμα ζουν σε ξεχωριστά
+POST endpoints (D33, παρακάτω).
+
+Ενέργειες χειριστή (D33): POST /admin/messages/:zohoMessageId/actions/dismiss,
+.../approve και .../rerun, μόνο πάνω σε μήνυμα με status NEEDS_REVIEW — η
+μετάβαση status είναι το conditional update που κλειδώνει την ενέργεια, 404
+ή 409 όταν δεν γίνεται δεκτή. Ζουν σε ξεχωριστό apps/api/src/admin/actions/,
+το μόνο /admin/* που γράφει στη Mongo και στο Zoho, ενώ ο MessagesController
+των read-model endpoints μένει read-only. Το approve κάνει μία ζωντανή
+ανάγνωση Mail τη στιγμή της ενέργειας, η δεύτερη εξαίρεση του D23 μετά το
+discovery. Ο κοινός εφαρμοστής έκβασης disposition-applier
+(apps/api/src/processing/disposition-applier.ts) βγήκε από το act stage και
+τον καλούν τώρα και οι δύο νέοι executors.
 
 Discovery endpoints (η μοναδική εξαίρεση του D23): mail/accounts,
 mail/folders?accountId, mail/labels?accountId, desk/organizations,
@@ -321,6 +333,21 @@ CommonJS για χάρη του Nest.
   ονόματα σε λίστα επιλογής.
 - Κανένα ID hardcoded — org, department, folders, labels, base URLs πάντα από
   env/settings (D1, D14).
+- Η μετάβαση status είναι το κλείδωμα (D33) — κάθε ενέργεια χειριστή (approve,
+  dismiss, rerun) εκτελείται μέσα από conditional update στο
+  processed_messages που αλλάζει status μόνο αν είναι ακόμη NEEDS_REVIEW.
+  Δεύτερο αίτημα, διπλό κλικ, δύο καρτέλες ή retry βρίσκει το status αλλαγμένο
+  και παίρνει 409, χωρίς να εκτελέσει τίποτα δεύτερη φορά· δεν χρειάζεται
+  κατανεμημένο lock, η Mongo δίνει την ατομικότητα.
+- decisionPath OPERATOR (D33) — κάθε απόφαση που προκύπτει από approve ή
+  dismiss γράφεται με αυτό το μονοπάτι, ώστε ένα ticket που ενέκρινε άνθρωπος
+  να μην είναι αδιάκριτο από ticket που έκρινε το μοντέλο. Το rerun δεν το
+  γράφει, γιατί δεν αποφασίζει τίποτα το ίδιο — ζητά απλώς νέο πέρασμα.
+- forceFreshClassification (D33) — το rerun περνά αυτό το flag στο payload
+  του job της ουράς· το llm stage το σέβεται και προσπερνά το replay store
+  μόνο γι' αυτό το πέρασμα. Χωρίς αυτό θα επέστρεφε την παλιά απόφαση από το
+  classification_audit και θα έμοιαζε με κουμπί που δουλεύει χωρίς να κάνει
+  τίποτα· το audit μένει append-only, η νέα κρίση γράφεται δίπλα στην παλιά.
 
 ## TRADEOFFS
 
@@ -371,9 +398,22 @@ CommonJS για χάρη του Nest.
   Ρητός περιορισμός: dev server και τεκμηρίωση δένουν σε localhost. Το
   production build **δεν** το κάνει μόνο του: ο Nitro ακούει σε 0.0.0.0 εκτός
   αν του δοθεί `HOST=127.0.0.1`.
-- Το UI είναι read-only (D23). Ο χειριστής βλέπει την απόφαση αλλά δεν μπορεί να
-  την αλλάξει από εκεί: replay, approve και re-classify θέλουν δικές τους
-  αποφάσεις για idempotency και συνέπεια με τους φακέλους (D16).
+- Το UI ήταν read-only (D23) μέχρι να αποκτήσει τη φάση ενεργειών που η ίδια η
+  D23 προέβλεπε (D33): approve, dismiss και rerun πάνω σε NEEDS_REVIEW, με
+  idempotency από το conditional update της μετάβασης status και συνέπεια με
+  τους φακέλους μέσω του ίδιου disposition-applier (D16/D24). Ό,τι έμεινε
+  read-only είναι το read-model καθαυτό (λίστα, λεπτομέρεια, στατιστικά) και
+  κάθε status εκτός NEEDS_REVIEW — ένα TICKETED ή SKIPPED δεν έχει ενέργεια
+  πάνω του ακόμη.
+- Το UI αποκτά ενέργειες σε ένα web χωρίς authentication (D22, D33). Όσο όλα
+  δένουν σε localhost η επιφάνεια δεν αλλάζει ουσιαστικά — το PUT
+  /admin/settings άλλαζε ήδη τη συμπεριφορά όλων των μηνυμάτων, τώρα
+  προστίθενται ενέργειες σε ένα-ένα. Η έκθεση εκτός localhost γίνεται ακόμη
+  πιο ανεπίτρεπτη.
+- Το approve αντιγράφει τη σειρά εκτέλεσης του act/finalize σε δεύτερο σημείο
+  του κώδικα (D33). Όχι τη λογική — resolvers και clients ξαναχρησιμοποιούνται
+  — αλλά την ορχήστρωση: μια μελλοντική αλλαγή στη σειρά, π.χ. πότε γράφεται
+  το decisionPath, πρέπει να γίνει και στα δύο μονοπάτια.
 - Το UI δεν δείχνει το σώμα του email (D23). Δεν αποθηκεύεται πουθενά· το
   κοντινότερο είναι το sentPrompt του audit (D30), και για τις εγγραφές πριν
   από αυτό το redactedInput. Για το πλήρες κείμενο ο χειριστής ανοίγει το Zoho

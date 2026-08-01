@@ -1,6 +1,6 @@
 # T85 — D33: τεκμηρίωση των ενεργειών χειριστή, ADR sync
 
-    Status: todo
+    Status: done
     Phase: 16
     depends_on: T82, T83, T84
     blocks: —
