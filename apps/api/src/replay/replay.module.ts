@@ -6,6 +6,7 @@ import { PersistenceModule } from '../persistence/persistence.module';
 import { QueueModule } from '../queue/queue.module';
 import { ReplayExecutorService } from './replay-executor.service';
 import { REPLAY_EXECUTOR } from './replay-executor.token';
+import { ReplayReaperService } from './replay-reaper.service';
 import {
   REPLAY_WORKER_OPTIONS,
   ReplayProcessor,
@@ -17,8 +18,13 @@ import { ReplayService } from './replay.service';
 const defaultWorkerOptions: ReplayWorkerOptions = {};
 
 /**
- * Το replay lab (D34): ο `ReplayService` (preview/create) και ο worker της
- * ουράς `replay`.
+ * Το replay lab (D34): ο `ReplayService` (preview/create), ο worker της ουράς
+ * `replay` και ο reaper των κολλημένων run (D35, T92).
+ *
+ * Ο `ReplayReaperService` έχει `@Cron` αλλά **δεν** φέρνει
+ * `ScheduleModule.forRoot()`: καλείται μία φορά ανά εφαρμογή, στο
+ * `IngestionModule`, και είναι global — ο explorer σαρώνει όλους τους
+ * providers του container. Δεύτερο `forRoot()` εδώ θα ήταν διπλή εγγραφή.
  *
  * Δεν κάνει import το `SettingsModule` — είναι global (D17). Κάνει import το
  * `QueueModule` επειδή είναι **producer** της ουράς `replay`· ο worker
@@ -35,6 +41,7 @@ const defaultWorkerOptions: ReplayWorkerOptions = {};
   providers: [
     ReplayService,
     ReplayProcessor,
+    ReplayReaperService,
     { provide: REPLAY_WORKER_OPTIONS, useValue: defaultWorkerOptions },
     { provide: REPLAY_EXECUTOR, useClass: ReplayExecutorService },
   ],

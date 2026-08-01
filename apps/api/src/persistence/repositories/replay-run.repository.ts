@@ -6,6 +6,7 @@ import type {
   DepartmentMapping,
   PriorityMapping,
   ProcessedMessageStatus,
+  ReplayRunStatus,
   SkippedRule,
 } from '@auto-tickets/shared';
 
@@ -118,6 +119,76 @@ export class ReplayRunRepository {
       )
       .exec();
     return result.matchedCount > 0;
+  }
+
+  /**
+   * Runs που δεν έδειξαν πρόοδο πριν από το `olderThan` (D35, T92).
+   *
+   * Το `updatedAt` **είναι** το heartbeat: το `replay_runs` έχει
+   * `timestamps: true` και το `incrementCounters` περνά από `updateOne`, άρα
+   * κάθε επεξεργασμένο μήνυμα το σπρώχνει μπροστά. Κανένα νέο πεδίο.
+   *
+   * Η κατάσταση δίνεται από τον καλούντα και δεν είναι λεπτομέρεια: `RUNNING`
+   * χωρίς πρόοδο σημαίνει «ο worker πέθανε στη μέση», `PENDING` σημαίνει «το
+   * job δεν έφτασε ποτέ σε worker» — άλλο κατώφλι, άλλη αιτία στο `error`.
+   *
+   * Χωρίς index σε `{status, updatedAt}`: η collection κρατά λίγα δεκάδες
+   * documents (ένα run τη φορά, με το χέρι), και ένα ερώτημα ανά πέντε λεπτά
+   * πάνω τους δεν αξίζει index που θα συντηρείται σε κάθε `$inc` μετρητή.
+   */
+  async findStale(
+    status: 'PENDING' | 'RUNNING',
+    olderThan: Date,
+    limit: number,
+  ): Promise<ReplayRunWithId[]> {
+    return this.model
+      .find({ status, updatedAt: { $lt: olderThan } })
+      .limit(limit)
+      .lean<ReplayRunWithId[]>()
+      .exec();
+  }
+
+  /**
+   * `PENDING|RUNNING → FAILED` όταν η προθεσμία έληξε (D35, T92).
+   *
+   * Δύο συνθήκες μέσα στο **ίδιο** `updateOne`, όχι read-then-write:
+   *
+   * - `status`: ο reaper δεν πατά ποτέ πάνω σε ζωντανή μετάβαση του processor
+   *   (`markDone`/`markFailed`) — γι' αυτό δεν χρειάζεται lock.
+   * - `updatedAt < olderThan`: η προθεσμία ξαναελέγχεται τη στιγμή της
+   *   μετάβασης. Ανάμεσα στο `findStale` και σε εδώ ο worker μπορεί να ξύπνησε
+   *   και να έγραψε μετρητή· τότε το run **δεν** είναι νεκρό και δεν αγγίζεται.
+   *
+   * Ξεχωριστό από το `markFailed`: εκείνο είναι η αποτυχία που αναφέρει ο
+   * ίδιος ο processor (πάντα από `RUNNING`, χωρίς προθεσμία).
+   */
+  async failStale(
+    id: string,
+    status: 'PENDING' | 'RUNNING',
+    olderThan: Date,
+    error: string,
+  ): Promise<boolean> {
+    const result = await this.model
+      .updateOne(
+        { _id: id, status, updatedAt: { $lt: olderThan } },
+        { $set: { status: 'FAILED', error } },
+      )
+      .exec();
+    return result.matchedCount > 0;
+  }
+
+  /**
+   * Μόνο η κατάσταση, με projection (T92): ο βρόχος του processor ρωτά «είμαι
+   * ακόμη ζωντανός;» ανά μήνυμα και δεν χρειάζεται ούτε τα φίλτρα ούτε το
+   * candidate snapshot για να πάρει την απάντηση.
+   */
+  async findStatus(id: string): Promise<ReplayRunStatus | null> {
+    const found = await this.model
+      .findById(id)
+      .select('status')
+      .lean<{ status: ReplayRunStatus } | null>()
+      .exec();
+    return found?.status ?? null;
   }
 
   /**

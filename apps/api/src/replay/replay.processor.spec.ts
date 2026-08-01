@@ -1,5 +1,7 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Job } from 'bullmq';
+import type { ReplayRunStatus } from '@auto-tickets/shared';
 
 import { AppConfigService } from '../config/app-config.service';
 import { ConfigModule } from '../config/config.module';
@@ -103,6 +105,7 @@ describe('ReplayProcessor (D34, T87 — ο κύκλος ζωής του run)', (
   let markFailed: jest.Mock<Promise<boolean>, [string, string]>;
   let incrementCounters: jest.Mock;
   let findById: jest.Mock<Promise<ReplayRun | null>, [string]>;
+  let findStatus: jest.Mock<Promise<ReplayRunStatus | null>, [string]>;
   let selectReplayCorpus: jest.Mock<Promise<ReplayCorpus>, [unknown]>;
   let append: jest.Mock;
   let insert: jest.Mock<Promise<unknown>, [InsertReplayResultInput]>;
@@ -119,6 +122,9 @@ describe('ReplayProcessor (D34, T87 — ο κύκλος ζωής του run)', (
     incrementCounters = jest.fn(() => Promise.resolve());
     findById = jest.fn<Promise<ReplayRun | null>, [string]>(() =>
       Promise.resolve(storedRun),
+    );
+    findStatus = jest.fn<Promise<ReplayRunStatus | null>, [string]>(() =>
+      Promise.resolve('RUNNING'),
     );
     selectReplayCorpus = jest.fn<Promise<ReplayCorpus>, [unknown]>(() =>
       Promise.resolve({
@@ -151,6 +157,7 @@ describe('ReplayProcessor (D34, T87 — ο κύκλος ζωής του run)', (
             markFailed,
             incrementCounters,
             findById,
+            findStatus,
           },
         },
         { provide: ReplayResultRepository, useValue: { insert } },
@@ -380,6 +387,66 @@ describe('ReplayProcessor (D34, T87 — ο κύκλος ζωής του run)', (
 
       expect(markFailed).toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * D35/T92 — ο reaper έχει την τελευταία λέξη. Αν κλείσει ένα run ενώ ο
+   * worker του ζει ακόμη (αργούσε, δεν είχε πεθάνει), ο worker δεν επιτρέπεται
+   * να συνεχίσει να γράφει σε νεκρό run.
+   */
+  describe('ο processor σέβεται τον reaper', () => {
+    it('σταματά μόλις το run πάψει να είναι RUNNING, χωρίς να γράψει άλλο αποτέλεσμα', async () => {
+      findStatus
+        .mockResolvedValueOnce('RUNNING')
+        .mockResolvedValueOnce('FAILED');
+
+      await processor.process(job('run-1'));
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(insert).toHaveBeenCalledTimes(1);
+      expect(incrementCounters).toHaveBeenCalledTimes(1);
+    });
+
+    it('δεν κλείνει το run που θέρισε ο reaper — ούτε DONE ούτε δεύτερο FAILED', async () => {
+      findStatus.mockResolvedValue('FAILED');
+
+      await expect(processor.process(job('run-1'))).resolves.toBeUndefined();
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(markDone).not.toHaveBeenCalled();
+      expect(markFailed).not.toHaveBeenCalled();
+    });
+
+    it('η εγκατάλειψη είναι ορατή στο log, ποτέ σιωπηλή', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      findStatus.mockResolvedValue('FAILED');
+
+      await processor.process(job('run-1'));
+
+      const logged = warn.mock.calls.map((call) => String(call[0]));
+      expect(logged.some((line) => line.includes('run-1'))).toBe(true);
+      expect(logged.some((line) => line.includes('FAILED'))).toBe(true);
+
+      warn.mockRestore();
+    });
+
+    it('σταματά και όταν το run εξαφανιστεί εντελώς στη μέση', async () => {
+      findStatus.mockResolvedValueOnce('RUNNING').mockResolvedValueOnce(null);
+
+      await processor.process(job('run-1'));
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(markDone).not.toHaveBeenCalled();
+    });
+
+    it('ένα υγιές run ελέγχεται ανά μήνυμα και ολοκληρώνεται κανονικά', async () => {
+      await processor.process(job('run-1'));
+
+      expect(findStatus).toHaveBeenCalledTimes(2);
+      expect(findStatus).toHaveBeenCalledWith('run-1');
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(markDone).toHaveBeenCalledWith('run-1');
     });
   });
 
