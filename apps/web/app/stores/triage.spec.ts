@@ -1,5 +1,7 @@
 import type {
   MessageListView,
+  OperatorAction,
+  OperatorActionResponse,
   ProcessedMessageDetail,
   ProcessedMessageListItem,
 } from '@auto-tickets/shared';
@@ -574,5 +576,330 @@ describe('useTriageStore — οι ετικέτες τμημάτων', () => {
     await store.loadSettings();
 
     expect(calls).toHaveLength(1);
+  });
+
+  it('διαβάζει τις προτεραιότητες και το σκαλί λειτουργίας από τις ρυθμίσεις', async () => {
+    stubFetch(() =>
+      Promise.resolve({
+        values: {
+          zohoDeskPriorities: [
+            {
+              key: 'urgent',
+              label: 'Επείγον',
+              description: '',
+              zohoPriority: 'High',
+            },
+          ],
+          shadowMode: true,
+          deskWritesEnabled: false,
+        },
+        version: 4,
+        resolvedFrom: {},
+        ready: true,
+        problems: [],
+      }),
+    );
+    const store = useTriageStore();
+
+    await store.loadSettings();
+
+    expect(store.priorities).toHaveLength(1);
+    expect(store.priorities[0]?.label).toBe('Επείγον');
+    expect(store.shadowMode).toBe(true);
+    expect(store.deskWritesEnabled).toBe(false);
+  });
+
+  it('χωρίς ρυθμίσεις το σκαλί λειτουργίας μένει άγνωστο — «δεν ξέρω» δεν είναι «όχι» (D19)', async () => {
+    stubFetch(() => Promise.reject(new Error('fetch failed')));
+    const store = useTriageStore();
+
+    await store.loadSettings();
+
+    expect(store.shadowMode).toBeNull();
+    expect(store.deskWritesEnabled).toBeNull();
+    expect(store.priorities).toEqual([]);
+  });
+});
+
+// ── Ενέργειες χειριστή (D33) ──────────────────────────────────────
+
+interface ActionCall {
+  url: string;
+  options?: { method?: string; body?: unknown };
+}
+
+let actionCalls: ActionCall[] = [];
+
+function operatorAction(
+  overrides: Partial<OperatorAction> = {},
+): OperatorAction {
+  return {
+    action: 'APPROVE',
+    at: '2026-07-31T10:00:00.000Z',
+    outcome: 'OK',
+    ...overrides,
+  };
+}
+
+function actionResponse(
+  overrides: Partial<OperatorActionResponse> = {},
+): OperatorActionResponse {
+  const action = overrides.action ?? operatorAction();
+
+  return {
+    zohoMessageId: 'msg-1',
+    status: 'TICKETED',
+    decisionPath: 'OPERATOR',
+    action,
+    operatorActions: [action],
+    ...overrides,
+  };
+}
+
+/**
+ * Ένα stub που ξεχωρίζει τη λεπτομέρεια από την ενέργεια: η ενέργεια πρέπει να
+ * ακολουθείται από **πραγματικό** ξαναδιάβασμα της λεπτομέρειας (καμία
+ * αισιόδοξη ενημέρωση — D33).
+ */
+function stubActionFetch(
+  action: (url: string) => Promise<unknown>,
+  detail: () => ProcessedMessageDetail = () => detailView(),
+): void {
+  vi.stubGlobal(
+    '$fetch',
+    vi.fn((url: string, options?: { method?: string; body?: unknown }) => {
+      actionCalls.push({ url, ...(options !== undefined ? { options } : {}) });
+
+      return options?.method === 'POST'
+        ? action(url)
+        : Promise.resolve(detail());
+    }),
+  );
+}
+
+describe('useTriageStore — οι ενέργειες χειριστή', () => {
+  beforeEach(() => {
+    calls = [];
+    actionCalls = [];
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('το approve στέλνει POST στο endpoint της ενέργειας με το σώμα του χειριστή', async () => {
+    stubActionFetch(() => Promise.resolve(actionResponse()));
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const ok = await store.approve({
+      category: 'hosting',
+      priorityKey: 'urgent',
+    });
+
+    expect(ok).toBe(true);
+    expect(actionCalls[1]?.url).toBe('/api/admin/messages/msg-1/actions/approve');
+    expect(actionCalls[1]?.options?.method).toBe('POST');
+    expect(actionCalls[1]?.options?.body).toEqual({
+      category: 'hosting',
+      priorityKey: 'urgent',
+    });
+  });
+
+  it('μετά από επιτυχή ενέργεια ξαναφέρνει τη λεπτομέρεια — ποτέ αισιόδοξη ενημέρωση', async () => {
+    stubActionFetch(
+      () => Promise.resolve(actionResponse()),
+      () => detailView({ status: 'TICKETED', deskTicketId: '4711' }),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    await store.approve({});
+
+    expect(actionCalls.map((call) => call.url)).toEqual([
+      '/api/admin/messages/msg-1',
+      '/api/admin/messages/msg-1/actions/approve',
+      '/api/admin/messages/msg-1',
+    ]);
+    expect(store.detail?.status).toBe('TICKETED');
+    expect(store.actionNotice?.tone).toBe('success');
+    expect(store.actionNotice?.message).toContain('4711');
+  });
+
+  it('το dismiss και το rerun χτυπούν το δικό τους endpoint χωρίς σώμα', async () => {
+    stubActionFetch(() => Promise.resolve(actionResponse()));
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    await store.dismiss();
+    await store.rerun();
+
+    expect(actionCalls[1]?.url).toBe('/api/admin/messages/msg-1/actions/dismiss');
+    expect(actionCalls[1]?.options?.body).toBeUndefined();
+    expect(actionCalls[3]?.url).toBe('/api/admin/messages/msg-1/actions/rerun');
+  });
+
+  it('rerun με outcome FAILED είναι αποτυχία, όχι επιτυχία — η ουρά δεν δέχτηκε τίποτα', async () => {
+    stubActionFetch(() =>
+      Promise.resolve(
+        actionResponse({
+          status: 'NEEDS_REVIEW',
+          decisionPath: 'LLM',
+          action: operatorAction({
+            action: 'RERUN',
+            outcome: 'FAILED',
+            error: 'QUEUE_UNAVAILABLE',
+          }),
+        }),
+      ),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const ok = await store.rerun();
+
+    expect(ok).toBe(false);
+    expect(store.actionNotice?.tone).toBe('error');
+    expect(store.actionNotice?.message).toContain('QUEUE_UNAVAILABLE');
+  });
+
+  it('outcome PARTIAL λέει τι δεν έγινε — η ενέργεια στάθηκε, η τακτοποίηση όχι', async () => {
+    stubActionFetch(() =>
+      Promise.resolve(
+        actionResponse({
+          action: operatorAction({ outcome: 'PARTIAL', error: 'MOVE_FAILED' }),
+        }),
+      ),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const ok = await store.approve({});
+
+    expect(ok).toBe(true);
+    expect(store.actionNotice?.tone).toBe('warning');
+    expect(store.actionNotice?.message).toContain('MOVE_FAILED');
+  });
+
+  it('στο 409 λέει ότι η κατάσταση άλλαξε και ξαναφέρνει τη λεπτομέρεια', async () => {
+    stubActionFetch(() =>
+      Promise.reject(
+        fetchError(409, {
+          statusCode: 409,
+          message:
+            'Το μήνυμα δεν είναι σε NEEDS_REVIEW αλλά σε TICKETED — η ' +
+            'κατάσταση άλλαξε στο μεταξύ και η ενέργεια δεν εκτελέστηκε.',
+          currentStatus: 'TICKETED',
+          requiredStatus: 'NEEDS_REVIEW',
+        }),
+      ),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const ok = await store.dismiss();
+
+    expect(ok).toBe(false);
+    expect(store.actionNotice?.tone).toBe('warning');
+    expect(store.actionNotice?.message).toContain('άλλαξε στο μεταξύ');
+    expect(actionCalls).toHaveLength(3);
+    expect(actionCalls[2]?.url).toBe('/api/admin/messages/msg-1');
+  });
+
+  it('στο 422 δείχνει την αιτία του API αυτούσια και ποια πεδία λείπουν', async () => {
+    stubActionFetch(() =>
+      Promise.reject(
+        fetchError(422, {
+          statusCode: 422,
+          message:
+            'Το μήνυμα δεν έχει κρίση του μοντέλου για όλα τα πεδία του ' +
+            'ticket — συμπλήρωσε: category, priorityKey.',
+          reason: 'CLASSIFICATION_REQUIRED',
+          missing: ['category', 'priorityKey'],
+        }),
+      ),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const ok = await store.approve({});
+
+    expect(ok).toBe(false);
+    expect(store.actionNotice?.tone).toBe('error');
+    expect(store.actionNotice?.message).toContain('συμπλήρωσε: category');
+    expect(store.actionMissing).toEqual(['category', 'priorityKey']);
+    // Τίποτα δεν άλλαξε στον server: δεν υπάρχει λόγος να ξαναδιαβαστεί.
+    expect(actionCalls).toHaveLength(2);
+  });
+
+  it('στο 502 δείχνει την αιτία αυτούσια και ξαναφέρνει τη λεπτομέρεια — το ίχνος κρατά την αποτυχία', async () => {
+    stubActionFetch(() =>
+      Promise.reject(
+        fetchError(502, {
+          statusCode: 502,
+          message:
+            'Το Zoho Desk δεν απάντησε — δεν δημιουργήθηκε ticket και το ' +
+            'μήνυμα παραμένει σε NEEDS_REVIEW.',
+          reason: 'DESK_UNAVAILABLE',
+        }),
+      ),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const ok = await store.approve({});
+
+    expect(ok).toBe(false);
+    expect(store.actionNotice?.tone).toBe('error');
+    expect(store.actionNotice?.message).toContain('Το Zoho Desk δεν απάντησε');
+    expect(actionCalls).toHaveLength(3);
+  });
+
+  it('όσο τρέχει μια ενέργεια δεν ξεκινά δεύτερη — το κλείδωμα φαίνεται και στο UI', async () => {
+    let release: (value: unknown) => void = () => {};
+    stubActionFetch(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    const first = store.dismiss();
+    await Promise.resolve();
+
+    expect(store.actionStatus).toBe('running');
+    expect(store.pendingAction).toBe('DISMISS');
+    expect(await store.rerun()).toBe(false);
+
+    release(actionResponse());
+    await first;
+
+    expect(store.actionStatus).toBe('idle');
+    expect(store.pendingAction).toBeNull();
+  });
+
+  it('το άνοιγμα άλλης λεπτομέρειας σβήνει το μήνυμα της προηγούμενης ενέργειας', async () => {
+    stubActionFetch(() => Promise.resolve(actionResponse()));
+    const store = useTriageStore();
+
+    await store.loadDetail('msg-1');
+    await store.dismiss();
+    expect(store.actionNotice).not.toBeNull();
+
+    await store.loadDetail('msg-2');
+
+    expect(store.actionNotice).toBeNull();
+    expect(store.actionMissing).toEqual([]);
+  });
+
+  it('χωρίς φορτωμένη λεπτομέρεια καμία ενέργεια δεν φεύγει', async () => {
+    stubActionFetch(() => Promise.resolve(actionResponse()));
+    const store = useTriageStore();
+
+    expect(await store.approve({})).toBe(false);
+    expect(actionCalls).toHaveLength(0);
   });
 });

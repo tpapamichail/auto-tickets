@@ -1,6 +1,6 @@
 # T84 — UI: οι ενέργειες στο Triage Explorer
 
-    Status: todo
+    Status: done
     Phase: 16
     depends_on: T81, T82, T83
     blocks: T85

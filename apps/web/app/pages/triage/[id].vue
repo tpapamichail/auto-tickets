@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue';
+import type { ApproveActionRequest } from '@auto-tickets/shared';
+import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
+import ApproveDialog from '~/components/triage/ApproveDialog.vue';
 import AuditTimeline from '~/components/triage/AuditTimeline.vue';
 import CopyValue from '~/components/triage/CopyValue.vue';
 import DecisionCard from '~/components/triage/DecisionCard.vue';
+import OperatorActions from '~/components/triage/OperatorActions.vue';
+import OperatorActionsTrace from '~/components/triage/OperatorActionsTrace.vue';
 import StatusBadge from '~/components/triage/StatusBadge.vue';
 import { useTriageStore } from '~/stores/triage';
 import { formatDateTime } from '~/utils/format';
 import {
   destinationFolder,
+  explainDecision,
   showsDeskWritesDisabledBadge,
 } from '~/utils/triage-display';
 
@@ -35,6 +40,60 @@ const message = computed(() => store.detail);
 const folder = computed(() =>
   message.value === null ? null : destinationFolder(message.value.status),
 );
+
+// ── Ενέργειες χειριστή (D33) ────────────────────────────────────
+
+const approveOpen = ref(false);
+
+/**
+ * Η ίδια κρίση που βλέπει η κάρτα απόφασης — και η ίδια που θα διάβαζε το api
+ * αν το σώμα του approve ερχόταν κενό: το `decision` όταν υπάρχει, αλλιώς η
+ * νεότερη εγγραφή audit με `parsedResult`.
+ */
+const judgment = computed(() =>
+  message.value === null
+    ? null
+    : explainDecision(message.value, store.thresholds).classification,
+);
+
+const notice = computed(() => store.actionNotice);
+
+const NOTICE_COLOR = {
+  success: 'success',
+  warning: 'warning',
+  error: 'error',
+} as const;
+
+const NOTICE_ICON = {
+  success: 'i-lucide-circle-check',
+  warning: 'i-lucide-triangle-alert',
+  error: 'i-lucide-octagon-alert',
+} as const;
+
+/** Το σφάλμα του approve ζει μέσα στον διάλογο όσο αυτός είναι ανοιχτός. */
+const approveError = computed(() =>
+  approveOpen.value && notice.value?.tone === 'error'
+    ? notice.value.message
+    : null,
+);
+
+function openApprove(): void {
+  store.clearActionNotice();
+  approveOpen.value = true;
+}
+
+/**
+ * Ο διάλογος κλείνει όταν η ενέργεια πέτυχε — ή όταν δεν έχει πια νόημα να
+ * μείνει ανοιχτός: ένα `409` σημαίνει ότι το μήνυμα δεν είναι πια
+ * `NEEDS_REVIEW`, και καμία διόρθωση στη φόρμα δεν το αλλάζει αυτό.
+ */
+async function submitApprove(request: ApproveActionRequest): Promise<void> {
+  const ok = await store.approve(request);
+
+  if (ok || store.detail?.status !== 'NEEDS_REVIEW') {
+    approveOpen.value = false;
+  }
+}
 </script>
 
 <template>
@@ -124,10 +183,45 @@ const folder = computed(() =>
         variant="subtle"
       />
 
+      <UAlert
+        v-if="notice && !approveOpen"
+        :color="NOTICE_COLOR[notice.tone]"
+        :icon="NOTICE_ICON[notice.tone]"
+        :description="notice.message"
+        :title="
+          notice.tone === 'success' ? 'Η ενέργεια ολοκληρώθηκε' : 'Προσοχή'
+        "
+        variant="subtle"
+        data-testid="action-notice"
+      />
+
       <DecisionCard
         :department-label="store.departmentLabel"
         :message="message"
         :thresholds="store.thresholds"
+      />
+
+      <OperatorActions
+        :busy="store.actionStatus === 'running'"
+        :desk-writes-enabled="store.deskWritesEnabled"
+        :pending="store.pendingAction"
+        :shadow-mode="store.shadowMode"
+        :status="message.status"
+        @approve="openApprove()"
+        @dismiss="store.dismiss()"
+        @rerun="store.rerun()"
+      />
+
+      <ApproveDialog
+        v-model:open="approveOpen"
+        :busy="store.actionStatus === 'running'"
+        :classification="judgment"
+        :departments="store.departments"
+        :error="approveError"
+        :missing="store.actionMissing"
+        :priorities="store.priorities"
+        :subject="message.subject"
+        @submit="submitApprove"
       />
 
       <UCard>
@@ -172,6 +266,8 @@ const folder = computed(() =>
       </UCard>
 
       <AuditTimeline :audits="message.audits" />
+
+      <OperatorActionsTrace :actions="message.operatorActions" />
     </template>
   </div>
 </template>

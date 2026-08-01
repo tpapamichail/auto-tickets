@@ -1,7 +1,13 @@
 import type {
   AdminQueryErrorBody,
+  ApproveActionRequest,
   DepartmentMapping,
   MessageListView,
+  OperatorActionBlockedBody,
+  OperatorActionField,
+  OperatorActionResponse,
+  OperatorActionType,
+  PriorityMapping,
   ProcessedMessageDetail,
   ProcessedMessageListItem,
   SettingsView,
@@ -31,7 +37,23 @@ const SETTINGS_ENDPOINT = '/api/admin/settings';
 export type ListStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type DetailStatus = 'idle' | 'loading' | 'ready' | 'not-found' | 'error';
 
-type Fetcher = (request: string) => Promise<unknown>;
+/** Τρέχει ενέργεια χειριστή αυτή τη στιγμή; (D33) */
+export type ActionStatus = 'idle' | 'running';
+
+/**
+ * Το ένα μήνυμα που βλέπει ο χειριστής μετά από ενέργεια. **Τρεις τόνοι, όχι
+ * δύο**: ένα `PARTIAL` δεν είναι ούτε επιτυχία ούτε αποτυχία, και το να
+ * στρογγυλευόταν προς οποιοδήποτε από τα δύο θα έλεγε ψέματα.
+ */
+export interface ActionNotice {
+  tone: 'success' | 'warning' | 'error';
+  message: string;
+}
+
+type Fetcher = (
+  request: string,
+  options?: { method?: string; body?: unknown },
+) => Promise<unknown>;
 
 /**
  * Η εξερεύνηση του triage (T47) — **read-only**: φίλτρα, σελιδοποίηση και μία
@@ -59,7 +81,23 @@ export const useTriageStore = defineStore('triage', () => {
   const detailError = ref<string | null>(null);
 
   const departments = ref<readonly DepartmentMapping[]>([]);
+  const priorities = ref<readonly PriorityMapping[]>([]);
   const thresholds = ref<Record<string, number>>({});
+
+  /**
+   * Το σκαλί λειτουργίας (D29) **όπως ισχύει τώρα** — όχι όπως ίσχυε όταν
+   * έτρεξε το μήνυμα (αυτό ζει στο ίδιο το document). `null` σημαίνει
+   * «άγνωστο»: οι ρυθμίσεις δεν φόρτωσαν, και το UI δεν απενεργοποιεί τίποτα
+   * γι' αυτό — «δεν ξέρω» δεν είναι «όχι» (D19), και ο guard ζει στο API.
+   */
+  const shadowMode = ref<boolean | null>(null);
+  const deskWritesEnabled = ref<boolean | null>(null);
+
+  const actionStatus = ref<ActionStatus>('idle');
+  const pendingAction = ref<OperatorActionType | null>(null);
+  const actionNotice = ref<ActionNotice | null>(null);
+  /** Ποια πεδία ζήτησε το `422` — ο διάλογος τα σημαδεύει (D33). */
+  const actionMissing = ref<readonly OperatorActionField[]>([]);
 
   /** Τι πρέπει να γράφει το URL για ό,τι βλέπουμε. */
   const routeQuery = computed(() => toRouteQuery(filters.value));
@@ -180,6 +218,13 @@ export const useTriageStore = defineStore('triage', () => {
 
   async function loadDetail(id: string): Promise<void> {
     const requestId = ++detailRequestId;
+
+    // Άλλο μήνυμα, άλλη ιστορία: το μήνυμα της προηγούμενης ενέργειας δεν έχει
+    // καμία δουλειά πάνω από τη λεπτομέρεια ενός άλλου email.
+    if (id !== lastDetailId) {
+      clearActionNotice();
+    }
+
     lastDetailId = id;
 
     // Καθαρίζει **πριν** το αίτημα: μισό δευτερόλεπτο με το προηγούμενο
@@ -220,6 +265,182 @@ export const useTriageStore = defineStore('triage', () => {
     }
   }
 
+  // ── Ενέργειες χειριστή (D33) ──────────────────────────────────
+
+  function clearActionNotice(): void {
+    actionNotice.value = null;
+    actionMissing.value = [];
+  }
+
+  /**
+   * Το approve — το `NEEDS_REVIEW` γίνεται ticket. Στο σώμα φεύγει **μόνο** ό,τι
+   * όρισε ο χειριστής: το zod του api είναι `strict()` και ένα άγνωστο κλειδί
+   * απαντά `400`.
+   */
+  async function approve(request: ApproveActionRequest): Promise<boolean> {
+    return runAction('APPROVE', 'approve', request);
+  }
+
+  async function dismiss(): Promise<boolean> {
+    return runAction('DISMISS', 'dismiss');
+  }
+
+  async function rerun(): Promise<boolean> {
+    return runAction('RERUN', 'rerun');
+  }
+
+  /**
+   * Ο κοινός κορμός των τριών. Δύο κανόνες τον ορίζουν:
+   *
+   * - **Καμία αισιόδοξη ενημέρωση** (D33): το status δεν αλλάζει από την
+   *   απάντηση της ενέργειας αλλά από ξαναδιάβασμα της λεπτομέρειας. Ένα
+   *   λανθασμένο «έγινε ticket» είναι ακριβώς το ψέμα που το έργο απαγορεύει.
+   * - **Επιτυχία HTTP δεν σημαίνει επιτυχία ενέργειας**: το `200` με
+   *   `outcome: 'FAILED'` (π.χ. ουρά που δεν δέχτηκε το rerun) διαβάζεται ως
+   *   αποτυχία, όχι ως πράσινο μήνυμα.
+   */
+  async function runAction(
+    action: OperatorActionType,
+    path: string,
+    body?: ApproveActionRequest,
+  ): Promise<boolean> {
+    const id = lastDetailId;
+
+    // Το δεύτερο κλικ δεν στέλνει δεύτερο αίτημα: το api θα απαντούσε `409`,
+    // αλλά ο χειριστής δεν έχει λόγο να δει σφάλμα για κάτι που ήδη τρέχει.
+    if (id === null || actionStatus.value === 'running') {
+      return false;
+    }
+
+    actionStatus.value = 'running';
+    pendingAction.value = action;
+    clearActionNotice();
+
+    try {
+      const response = (await fetcher()(
+        `${MESSAGES_ENDPOINT}/${encodeURIComponent(id)}/actions/${path}`,
+        { method: 'POST', ...(body !== undefined ? { body } : {}) },
+      )) as OperatorActionResponse;
+
+      await loadDetail(id);
+
+      return applyOutcome(action, response);
+    } catch (error) {
+      await applyActionError(action, id, error);
+      return false;
+    } finally {
+      actionStatus.value = 'idle';
+      pendingAction.value = null;
+    }
+  }
+
+  function applyOutcome(
+    action: OperatorActionType,
+    response: OperatorActionResponse,
+  ): boolean {
+    const outcome = response.action?.outcome;
+    const code = response.action?.error;
+
+    if (outcome === 'FAILED') {
+      actionNotice.value = {
+        tone: 'error',
+        message: `${FAILED_ACTION[action]} (${code ?? 'χωρίς κωδικό'}).`,
+      };
+      return false;
+    }
+
+    if (outcome === 'PARTIAL') {
+      actionNotice.value = {
+        tone: 'warning',
+        message:
+          `${DONE_ACTION[action]} Κάτι όμως δεν ολοκληρώθηκε ` +
+          `(${code ?? 'χωρίς κωδικό'}) — δες το ίχνος ενεργειών παρακάτω.`,
+      };
+      return true;
+    }
+
+    actionNotice.value = { tone: 'success', message: successMessage(action) };
+    return true;
+  }
+
+  /**
+   * Το ticket id δεν έρχεται με την απάντηση της ενέργειας: διαβάζεται από τη
+   * φρέσκια λεπτομέρεια. Όταν λείπει, το μήνυμα δεν το εφευρίσκει.
+   */
+  function successMessage(action: OperatorActionType): string {
+    const ticketId = detail.value?.deskTicketId;
+
+    if (action === 'APPROVE' && typeof ticketId === 'string') {
+      return `${DONE_ACTION.APPROVE} Ticket #${ticketId}.`;
+    }
+
+    return DONE_ACTION[action];
+  }
+
+  /**
+   * Οι τρεις απαντήσεις που το api γράφτηκε για να διαβαστούν (T81/T82):
+   *
+   * - `409` — **δεν φταίει ο χρήστης**: η κατάσταση άλλαξε στο μεταξύ. Το
+   *   μήνυμα είναι προειδοποίηση και η λεπτομέρεια ξαναδιαβάζεται, ώστε η
+   *   οθόνη να δείχνει την πραγματικότητα.
+   * - `422` — η αιτία αυτούσια, μαζί με τα πεδία που ζητά ο διάλογος. Τίποτα
+   *   δεν άλλαξε στον server: κανένα ξαναδιάβασμα.
+   * - `502` — η αιτία αυτούσια, και ξαναδιάβασμα: η μετάβαση αναιρέθηκε αλλά
+   *   το ίχνος κρατά την αποτυχία.
+   */
+  async function applyActionError(
+    action: OperatorActionType,
+    id: string,
+    error: unknown,
+  ): Promise<void> {
+    const code = statusCodeOf(error);
+    const body = (error as { data?: unknown } | null)?.data as
+      | { message?: unknown; missing?: unknown }
+      | undefined;
+    const message =
+      typeof body?.message === 'string' && body.message !== ''
+        ? body.message
+        : null;
+
+    if (code === 409) {
+      await loadDetail(id);
+      actionNotice.value = {
+        tone: 'warning',
+        message:
+          message ??
+          'Η κατάσταση του μηνύματος άλλαξε στο μεταξύ — η ενέργεια δεν ' +
+            'εκτελέστηκε.',
+      };
+      return;
+    }
+
+    if (code === 422) {
+      const blocked = body as OperatorActionBlockedBody | undefined;
+      actionNotice.value = {
+        tone: 'error',
+        message: message ?? `${FAILED_ACTION[action]}.`,
+      };
+      actionMissing.value = Array.isArray(blocked?.missing)
+        ? blocked.missing
+        : [];
+      return;
+    }
+
+    if (code === 502) {
+      await loadDetail(id);
+      actionNotice.value = {
+        tone: 'error',
+        message: message ?? `${FAILED_ACTION[action]}.`,
+      };
+      return;
+    }
+
+    actionNotice.value = {
+      tone: 'error',
+      message: `${FAILED_ACTION[action]}: ${describeError(error)}`,
+    };
+  }
+
   // ── Ρυθμίσεις (lazy, μη κρίσιμες) ─────────────────────────────
 
   /**
@@ -243,6 +464,14 @@ export const useTriageStore = defineStore('triage', () => {
         ? (mappings as DepartmentMapping[])
         : [];
 
+      const priorityMappings = values.zohoDeskPriorities;
+      priorities.value = Array.isArray(priorityMappings)
+        ? (priorityMappings as PriorityMapping[])
+        : [];
+
+      shadowMode.value = asBoolean(values.shadowMode);
+      deskWritesEnabled.value = asBoolean(values.deskWritesEnabled);
+
       thresholds.value = Object.fromEntries(
         Object.entries(values).filter(
           (entry): entry is [string, number] =>
@@ -253,7 +482,10 @@ export const useTriageStore = defineStore('triage', () => {
       );
     } catch {
       departments.value = [];
+      priorities.value = [];
       thresholds.value = {};
+      shadowMode.value = null;
+      deskWritesEnabled.value = null;
     }
   }
 
@@ -272,7 +504,14 @@ export const useTriageStore = defineStore('triage', () => {
     detailStatus,
     detailError,
     departments,
+    priorities,
     thresholds,
+    shadowMode,
+    deskWritesEnabled,
+    actionStatus,
+    pendingAction,
+    actionNotice,
+    actionMissing,
     routeQuery,
     totalPages,
     isFiltered,
@@ -287,8 +526,31 @@ export const useTriageStore = defineStore('triage', () => {
     retryDetail,
     loadSettings,
     departmentLabel,
+    approve,
+    dismiss,
+    rerun,
+    clearActionNotice,
   };
 });
+
+/** Τι λέμε όταν η ενέργεια πέτυχε — μία γραφή, ίδια γλώσσα παντού. */
+const DONE_ACTION: Record<OperatorActionType, string> = {
+  APPROVE: 'Το ticket δημιουργήθηκε.',
+  DISMISS: 'Το μήνυμα απορρίφθηκε και τακτοποιήθηκε στο Zoho Mail.',
+  RERUN: 'Το μήνυμα μπήκε ξανά στην ουρά — η pipeline θα το ξαναπεράσει.',
+};
+
+/** Και τι λέμε όταν δεν πέτυχε. Ποτέ «κάτι πήγε στραβά». */
+const FAILED_ACTION: Record<OperatorActionType, string> = {
+  APPROVE: 'Το ticket δεν δημιουργήθηκε',
+  DISMISS: 'Το μήνυμα δεν απορρίφθηκε',
+  RERUN: 'Το μήνυμα δεν μπήκε ξανά στην ουρά',
+};
+
+/** `null` σημαίνει «άγνωστο» — ποτέ `false` από απουσία τιμής (D19). */
+function asBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
 
 function sameFilters(a: TriageFilters, b: TriageFilters): boolean {
   return (
