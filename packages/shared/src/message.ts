@@ -28,14 +28,21 @@ export type ProcessedMessageStatus =
   (typeof PROCESSED_MESSAGE_STATUSES)[number];
 
 /**
- * Ποιος έκρινε: ο κανόνας, το μοντέλο, το thread matching ή το fallback
- * μονοπάτι όταν όλα τα άλλα απέτυχαν.
+ * Ποιος έκρινε: ο κανόνας, το μοντέλο, το thread matching, το fallback
+ * μονοπάτι όταν όλα τα άλλα απέτυχαν — ή ο **άνθρωπος**.
+ *
+ * Το `OPERATOR` (D33) δεν είναι μονοπάτι της pipeline: το γράφουν οι ενέργειες
+ * χειριστή του `/admin/messages/:id/actions/*`. Χωρίς αυτό, ένα ticket που
+ * ενέκρινε άνθρωπος θα ήταν αδιάκριτο από ticket που έκρινε το μοντέλο, και το
+ * «κάθε απόφαση αναπαραγώγιμη» θα έσπαγε ακριβώς στις αποφάσεις που δεν πήρε
+ * μηχανή.
  */
 export const DECISION_PATHS = [
   'RULE',
   'LLM',
   'THREAD_MATCH',
   'FALLBACK',
+  'OPERATOR',
 ] as const;
 
 export type DecisionPath = (typeof DECISION_PATHS)[number];
@@ -137,6 +144,72 @@ export const NEEDS_REVIEW_REASONS = [
 ] as const;
 
 export type NeedsReviewReason = (typeof NEEDS_REVIEW_REASONS)[number];
+
+// ── Ενέργειες χειριστή (D33) ───────────────────────────────────
+
+/**
+ * Οι τρεις ενέργειες που μπορεί να κάνει ο χειριστής πάνω σε ένα
+ * `NEEDS_REVIEW` μήνυμα (D33) — και **μόνο** σε αυτό.
+ *
+ * | τιμή | τι κάνει |
+ * |---|---|
+ * | `APPROVE` | δημιουργεί το ticket με τα πεδία της κρίσης του LLM |
+ * | `DISMISS` | κλείνει το μήνυμα ως `SKIPPED` και εφαρμόζει την έκβασή τους |
+ * | `RERUN` | ξαναπερνά το μήνυμα από την pipeline με φρέσκια κρίση |
+ */
+export const OPERATOR_ACTION_TYPES = ['APPROVE', 'DISMISS', 'RERUN'] as const;
+
+export type OperatorActionType = (typeof OPERATOR_ACTION_TYPES)[number];
+
+/**
+ * Πώς πήγε η ενέργεια. **Τέσσερις** τιμές και όχι δύο, επειδή η μετάβαση
+ * status και η έκβαση στο Zoho Mail είναι ξεχωριστά βήματα (D33: η αποτυχία
+ * της δεύτερης δεν αναιρεί την πρώτη):
+ *
+ * - `PENDING` — το ίχνος γράφτηκε **μαζί** με τη μετάβαση status, πριν
+ *   εκτελεστεί ό,τι ακολουθεί. Μένει έτσι μόνο αν η διεργασία πέσει στη μέση —
+ *   και τότε λέει ακριβώς αυτό, αντί να ισχυρίζεται επιτυχία.
+ * - `OK` — όλα τα βήματα πέτυχαν.
+ * - `PARTIAL` — η μετάβαση έγινε, η έκβαση εκτελέστηκε **εν μέρει** (π.χ. σε
+ *   `both` μπήκε η ετικέτα αλλά απέτυχε η μετακίνηση).
+ * - `FAILED` — η μετάβαση έγινε, τίποτα από την έκβαση δεν εφαρμόστηκε.
+ */
+export const OPERATOR_ACTION_OUTCOMES = [
+  'PENDING',
+  'OK',
+  'PARTIAL',
+  'FAILED',
+] as const;
+
+export type OperatorActionOutcome = (typeof OPERATOR_ACTION_OUTCOMES)[number];
+
+/**
+ * Μια γραμμή του `operatorActions[]` — του append ίχνους που κρατά το
+ * `processed_messages` για κάθε ενέργεια χειριστή (D33).
+ *
+ * Ό,τι γράφεται στο ίχνος είναι **και** wire type: το UI (T84) το δείχνει
+ * αυτούσιο, χωρίς δεύτερη μορφή και χωρίς μετάφραση.
+ *
+ * **Δεν υπάρχει πεδίο «ποιος χειριστής»**: το web δεν έχει authentication
+ * (D22), άρα ο χειριστής είναι ένας. Όταν αποκτήσει login, το πεδίο
+ * προστίθεται — δική του απόφαση, τότε.
+ */
+export interface OperatorAction {
+  readonly action: OperatorActionType;
+  /** ISO — ποτέ `Date` στο wire. */
+  readonly at: string;
+  /**
+   * Ό,τι ζήτησε ρητά ο χειριστής (π.χ. οι διορθώσεις του approve). Απών όταν η
+   * ενέργεια δεν παίρνει παραμέτρους, όπως το dismiss.
+   */
+  readonly params?: Record<string, unknown>;
+  readonly outcome: OperatorActionOutcome;
+  /**
+   * Γιατί δεν πήγε όλο καλά — **κωδικοί**, όχι ελεύθερο κείμενο σφάλματος:
+   * ποτέ περιεχόμενο email σε αυτό το πεδίο.
+   */
+  readonly error?: string;
+}
 
 /** Οι τιμές του `Decision.kind` ως runtime λίστα (μετρικές, αναφορές). */
 export const DECISION_KINDS = [

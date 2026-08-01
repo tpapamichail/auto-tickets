@@ -445,6 +445,66 @@ describe('MessagesController (T42)', () => {
       });
     });
 
+    /**
+     * D33 — το ίχνος ενεργειών χειριστή ζει **μόνο** στη λεπτομέρεια: η λίστα
+     * δεν το χρειάζεται, και μια σελίδα 100 μηνυμάτων δεν έχει λόγο να κουβαλά
+     * 100 ιστορικά. Οι ημερομηνίες φεύγουν ως ISO, όπως κάθε άλλη.
+     */
+    it('επιστρέφει το ίχνος ενεργειών χειριστή με ISO ημερομηνίες (D33)', async () => {
+      findByMessageId.mockResolvedValue(
+        buildMessage({
+          operatorActions: [
+            {
+              action: 'APPROVE',
+              at: new Date('2026-07-31T10:00:00.000Z'),
+              params: { category: 'hosting' },
+              outcome: 'OK',
+            },
+          ],
+        }),
+      );
+
+      const detail = await controller.detail('msg-1');
+
+      expect(detail.operatorActions).toEqual([
+        {
+          action: 'APPROVE',
+          at: '2026-07-31T10:00:00.000Z',
+          params: { category: 'hosting' },
+          outcome: 'OK',
+        },
+      ]);
+    });
+
+    it('δίνει κενό ίχνος για μήνυμα που δεν δέχτηκε ποτέ ενέργεια', async () => {
+      findByMessageId.mockResolvedValue(buildMessage());
+
+      await expect(controller.detail('msg-1')).resolves.toMatchObject({
+        operatorActions: [],
+      });
+    });
+
+    it('η λίστα **δεν** κουβαλά το ίχνος', async () => {
+      list.mockResolvedValue({
+        items: [
+          buildMessage({
+            operatorActions: [
+              {
+                action: 'DISMISS',
+                at: new Date('2026-07-31T10:00:00.000Z'),
+                outcome: 'OK',
+              },
+            ],
+          }),
+        ],
+        total: 1,
+      });
+
+      const [item] = (await controller.list({})).items;
+
+      expect(Object.keys(item)).not.toContain('operatorActions');
+    });
+
     it('πετά 404 όταν το μήνυμα δεν υπάρχει', async () => {
       await expect(controller.detail('δεν-υπάρχει')).rejects.toThrow(
         NotFoundException,

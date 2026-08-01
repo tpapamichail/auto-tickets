@@ -60,21 +60,6 @@ docs/CLAUDE.md, git εντολές, ή όταν το ζητήσει ρητά ο 
 ρητά ο χρήστης για τη συγκεκριμένη δουλειά. Το repo έχει git flow ρυθμισμένο
 (`master` / `develop`, prefix `feature/`).
 
-### Πριν αγγίξεις κώδικα
-
-1. `git branch --show-current`
-2. Ήδη σε feature branch που ταιριάζει στο task → συνέχισε εκεί, χωρίς νέο branch.
-3. Σε `develop` ή `master` → **σταμάτα**. Φτιάξε πρώτα το branch:
-
-```bash
-git checkout develop && git pull
-git flow feature start {ID}-{slug}      # → feature/{ID}-{slug}
-```
-
-Ονοματολογία: `feature/{ID}-{slug}` για GitHub issue, `feature/{slug}` αλλιώς.
-Το prefix `feature/` μπαίνει πάντα (αλλιώς το `git flow feature finish` δεν το
-βρίσκει) — αλλά **όχι** μέσα στην εντολή `git flow feature start`.
-
 ### Κανόνες
 
 - Ένα branch ανά feature/issue. Παράλληλα issues → ένα worktree ανά branch.
@@ -137,23 +122,16 @@ scripts/        zero-dep εργαλεία (zoho-discover, smoke) — μένου�
 ## Εντολές
 
 ```bash
-pnpm dev                  # api (:3000) + web (:3001) παράλληλα, watch mode
-pnpm build                # -r build: shared → api (nest) → web (nuxt)
-pnpm typecheck            # shared build + tsc --noEmit σε api, vue-tsc σε web
-
 pnpm start:prod           # api από το build (:3000) — cwd apps/api, αλλιώς χάνει το .env
 HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # web (:3001)
 
 pnpm test                 # unit tests του api (jest, rootDir: src, *.spec.ts)
 pnpm test:watch           # watch mode — προτίμησέ το κατά τον κύκλο TDD
 pnpm test -- path/to/x.spec.ts   # ένα αρχείο (σχετικά με apps/api)
-pnpm test:cov             # coverage
 pnpm test:e2e             # e2e του api (apps/api/test/jest-e2e.json)
 pnpm test:web             # vitest του apps/web (components, stores, utils)
 pnpm test:scripts         # helpers του scripts/ (node:test — εκτός jest rootDir)
 
-pnpm lint                 # eslint --fix (apps/api)
-pnpm format               # prettier (apps/api)
 pnpm smoke                # έλεγχος admin API σε ζωντανό instance
 ```
 

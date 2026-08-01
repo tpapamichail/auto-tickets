@@ -216,4 +216,16 @@ export interface PipelineContext {
   redactionHits?: readonly RedactionHit[];
   decision?: Decision;
   decisionPath?: DecisionPath;
+  /**
+   * **Το rerun του χειριστή ζητά φρέσκια κρίση** (D33, T83). Έρχεται από το
+   * payload του job και ισχύει **μόνο** γι' αυτό το πέρασμα: το llm stage
+   * προσπερνά το replay store του `classification_audit` και ρωτά ξανά το
+   * μοντέλο. Χωρίς αυτό, το rerun θα διάβαζε την αποθηκευμένη απόφαση και θα
+   * κατέληγε στο ίδιο `NEEDS_REVIEW` — κουμπί που φαίνεται να δουλεύει και δεν
+   * κάνει τίποτα.
+   *
+   * `readonly` και προαιρετικό: κανένα stage δεν το θέτει, και η απουσία του
+   * είναι η κανονική περίπτωση (κάθε job του poller και κάθε retry).
+   */
+  readonly forceFreshClassification?: boolean;
 }

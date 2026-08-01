@@ -127,6 +127,159 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
   });
 
   /**
+   * D33 — η μετάβαση status **είναι** το κλείδωμα των ενεργειών χειριστή: ένα
+   * `findOneAndUpdate` με το status στη συνθήκη, που ταυτόχρονα κάνει push το
+   * ίχνος. Καμία ανάγνωση πριν το γράψιμο — η ατομικότητα της Mongo είναι το
+   * lock.
+   */
+  describe('applyOperatorAction', () => {
+    const needsReview = async (): Promise<void> => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'LLM',
+      });
+    };
+
+    it('κάνει τη μετάβαση και γράφει το ίχνος στην ίδια πράξη', async () => {
+      await needsReview();
+
+      const updated = await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'SKIPPED',
+        action: 'DISMISS',
+        patch: { decisionPath: 'OPERATOR' },
+      });
+
+      expect(updated?.status).toBe('SKIPPED');
+      expect(updated?.decisionPath).toBe('OPERATOR');
+      expect(updated?.operatorActions).toHaveLength(1);
+      expect(updated?.operatorActions?.[0]).toMatchObject({
+        action: 'DISMISS',
+        outcome: 'PENDING',
+      });
+      expect(updated?.operatorActions?.[0]?.at).toBeInstanceOf(Date);
+    });
+
+    it('γράφει τις παραμέτρους της ενέργειας όταν υπάρχουν', async () => {
+      await needsReview();
+
+      const updated = await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'TICKETED',
+        action: 'APPROVE',
+        params: { category: 'hosting' },
+      });
+
+      expect(updated?.operatorActions?.[0]?.params).toEqual({
+        category: 'hosting',
+      });
+    });
+
+    it('επιστρέφει null και δεν αγγίζει τίποτα όταν το status δεν ταιριάζει', async () => {
+      await needsReview();
+      await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'SKIPPED',
+        action: 'DISMISS',
+      });
+
+      const second = await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'SKIPPED',
+        action: 'DISMISS',
+      });
+
+      expect(second).toBeNull();
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.status).toBe('SKIPPED');
+      expect(stored?.operatorActions).toHaveLength(1);
+    });
+
+    it('επιστρέφει null για μήνυμα που δεν υπάρχει', async () => {
+      const result = await repository.applyOperatorAction({
+        zohoMessageId: 'anyparkto',
+        from: 'NEEDS_REVIEW',
+        to: 'SKIPPED',
+        action: 'DISMISS',
+      });
+
+      expect(result).toBeNull();
+    });
+
+    it('προσθέτει γραμμή στο ίχνος, δεν το αντικαθιστά', async () => {
+      await needsReview();
+      await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'CLAIMED',
+        action: 'RERUN',
+      });
+      await repository.markStatus('msg-1', { status: 'NEEDS_REVIEW' });
+
+      const updated = await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'SKIPPED',
+        action: 'DISMISS',
+      });
+
+      expect(updated?.operatorActions?.map((entry) => entry.action)).toEqual([
+        'RERUN',
+        'DISMISS',
+      ]);
+    });
+  });
+
+  describe('completeOperatorAction', () => {
+    const dismissed = async (): Promise<void> => {
+      await repository.claim(claimInput());
+      await repository.markStatus('msg-1', {
+        status: 'NEEDS_REVIEW',
+        decisionPath: 'LLM',
+      });
+      await repository.applyOperatorAction({
+        zohoMessageId: 'msg-1',
+        from: 'NEEDS_REVIEW',
+        to: 'SKIPPED',
+        action: 'DISMISS',
+      });
+    };
+
+    it('γράφει την έκβαση της ενέργειας χωρίς να αγγίξει το status', async () => {
+      await dismissed();
+
+      await repository.completeOperatorAction('msg-1', 0, 'OK');
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.status).toBe('SKIPPED');
+      expect(stored?.operatorActions?.[0]?.outcome).toBe('OK');
+      expect(stored?.operatorActions?.[0]?.error).toBeUndefined();
+    });
+
+    it('γράφει και το σφάλμα όταν η ενέργεια δεν πήγε ως το τέλος', async () => {
+      await dismissed();
+
+      await repository.completeOperatorAction(
+        'msg-1',
+        0,
+        'FAILED',
+        'MOVE_FAILED',
+      );
+
+      const stored = await model.findOne({ zohoMessageId: 'msg-1' });
+      expect(stored?.operatorActions?.[0]).toMatchObject({
+        outcome: 'FAILED',
+        error: 'MOVE_FAILED',
+      });
+    });
+  });
+
+  /**
    * D28 — η ιχνηλασιμότητα της τακτοποίησης ζει στη Mongo, όχι στα logs: το
    * κλειδί του κανόνα γράφεται όπως το `decision`, και **καθαρίζεται** ρητά
    * ώστε μια επανάληψη να μην κληρονομεί ό,τι έγραψε η προηγούμενη.

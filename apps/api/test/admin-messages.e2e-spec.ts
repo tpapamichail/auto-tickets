@@ -573,6 +573,8 @@ describe('Read-only endpoints του admin (e2e)', () => {
         LLM: 2,
         THREAD_MATCH: 0,
         FALLBACK: 0,
+        // D33 — το μονοπάτι του χειριστή μετριέται όπως κάθε άλλο.
+        OPERATOR: 0,
       });
       expect(body.shadow).toBe(2);
     });
@@ -603,7 +605,13 @@ describe('Read-only endpoints του admin (e2e)', () => {
           NEEDS_REVIEW: 0,
           FAILED: 0,
         },
-        byDecisionPath: { RULE: 0, LLM: 0, THREAD_MATCH: 0, FALLBACK: 0 },
+        byDecisionPath: {
+          RULE: 0,
+          LLM: 0,
+          THREAD_MATCH: 0,
+          FALLBACK: 0,
+          OPERATOR: 0,
+        },
         shadow: 0,
       });
     });

@@ -28,7 +28,10 @@ import type {
 } from '@auto-tickets/shared';
 
 import { ClassificationAuditRepository } from '../persistence/repositories/classification-audit.repository';
-import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
+import {
+  ProcessedMessageRepository,
+  toOperatorActions,
+} from '../persistence/repositories/processed-message.repository';
 import type { MessageListFilter } from '../persistence/repositories/processed-message.repository';
 import type { ClassificationAudit } from '../persistence/schemas/classification-audit.schema';
 import type { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
@@ -394,6 +397,10 @@ export class MessagesController {
       decision: message.decision ?? null,
       lastError: message.lastError ?? null,
       audits: audits.map(toAuditView),
+      // D33 — το ίχνος ενεργειών χειριστή, στη **μορφή του wire** (ISO
+      // ημερομηνίες). Η μετάφραση είναι η ίδια που επιστρέφουν και οι τρεις
+      // ενέργειες, ώστε το UI να διαβάζει ένα σχήμα από δύο πηγές.
+      operatorActions: toOperatorActions(message.operatorActions),
     };
   }
 }

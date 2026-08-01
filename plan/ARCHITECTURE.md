@@ -7,7 +7,9 @@
 - `classification/` είναι **pure** — normalized input → decision, κανένα I/O προς Zoho.
 - Η πηγή αλήθειας είναι το **Mongo**, όχι ο φάκελος email.
 - Το UI είναι **καταναλωτής του admin API** — διαβάζει το read-model της
-  Mongo μέσω proxy, ποτέ ζωντανό Zoho (D23).
+  Mongo μέσω proxy, ποτέ ζωντανό Zoho (D23). Το read-model μένει **read-only**·
+  οι ενέργειες πάνω σε μήνυμα είναι ρητά ξεχωριστά `POST` endpoints
+  (`/admin/messages/:id/actions/*`, D33), ποτέ μεταλλαγή πάνω σε `GET`.
 
 ## Monorepo (D21 — Φάση 10)
 
@@ -26,7 +28,8 @@ auto-tickets/
                           # /settings, /history
         stores/           # Pinia: health, settings, discovery,
                           # dashboard, triage, history
-        components/       # settings/, dashboard/, triage/
+        components/       # settings/, dashboard/, triage/ (D33: OperatorActions,
+                          # ApproveDialog, OperatorActionsTrace στη λεπτομέρεια)
       server/
         api/[...path].ts  # Nitro proxy → api, εγχέει το bearer token
   packages/
@@ -122,6 +125,13 @@ src/
     bearer.guard.ts
     admin.controller.ts
     shadow-report.service.ts
+    actions/                     # D33 — το μόνο /admin/* που γράφει
+      actions.module.ts
+      actions.controller.ts      # POST .../actions/{dismiss,approve,rerun}
+      actions.service.ts         # guards λειτουργίας, μετάφραση σε 404/409
+      dismiss.executor.ts
+      approve.executor.ts        # η δεύτερη ζωντανή ανάγνωση Mail (D23)
+      rerun.executor.ts
 
   health/health.module.ts, health.controller.ts
   metrics/metrics.module.ts, metrics.service.ts, metrics.controller.ts
@@ -241,6 +251,45 @@ GET /admin/discovery/llm/models
 discovery δεν απαντά ή γυρίζει κενή λίστα, το πεδίο πέφτει σε **ελεύθερο
 κείμενο** με ορατή εξήγηση — ο έλεγχος γίνεται στο PUT
 (`PRIORITY_NOT_IN_ORG`, 422).
+
+## Ενέργειες χειριστή πάνω σε NEEDS_REVIEW (D33)
+
+Τρία endpoints, όλα `POST` πάνω στο ίδιο μήνυμα, πίσω από τον ίδιο
+`BearerGuard` με κάθε άλλο `/admin/*`:
+
+```
+POST /admin/messages/:zohoMessageId/actions/dismiss
+POST /admin/messages/:zohoMessageId/actions/approve
+POST /admin/messages/:zohoMessageId/actions/rerun
+```
+
+Μόνο πάνω σε μήνυμα με status `NEEDS_REVIEW`: η μετάβαση status είναι το
+conditional update που κλειδώνει την ενέργεια, `404`/`409` όταν δεν γίνεται
+δεκτή. Ζουν σε δικό τους `apps/api/src/admin/actions/`, ξεχωριστό από το
+`AdminModule` — το **μόνο** σημείο των `/admin/*` που γράφει, στη Mongo και
+στο Zoho· ο `MessagesController` των read-model endpoints δίπλα του μένει
+αυστηρά read-only (D23).
+
+Το **approve** κάνει μία ζωντανή ανάγνωση από το Zoho Mail — content και
+συνημμένα, μέσα από τα ίδια `ZohoMailClient` methods και το ίδιο `normalize`
+του pipeline — τη στιγμή της ενέργειας. Είναι η **δεύτερη** ρητή εξαίρεση στο
+«καμία κλήση Zoho από το UI» του D23, μετά το discovery: on-demand, μετά από
+ρητή ανθρώπινη ενέργεια, ποτέ ανά προβολή σελίδας.
+
+Ο κοινός εφαρμοστής έκβασης — `applyDisposition`/`dispositionPlanFor` στο
+`apps/api/src/processing/disposition-applier.ts` — βγήκε από το
+`act.stage.ts` όταν απέκτησε δεύτερο και τρίτο καλούντα: τον
+`dismiss.executor.ts` (έκβαση `skipped`) και τον `approve.executor.ts`
+(έκβαση `ticketed`). Μία λογική «ετικέτα πριν από μετακίνηση, `markAsRead`
+μόνο μετά από επιτυχή μετακίνηση» για κάθε μονοπάτι — δύο αντίγραφα θα
+σήμαιναν ότι το ίδιο email μπορεί να τακτοποιηθεί αλλιώς ανάλογα με το ποιος
+(pipeline ή χειριστής) το τακτοποίησε.
+
+Στη λεπτομέρεια triage (`apps/web/app/pages/triage/[id].vue`), τα τρία
+κουμπιά — Δημιουργία ticket, Απόρριψη, Ξανατρέξιμο — εμφανίζονται μόνο σε
+`NEEDS_REVIEW`· ανενεργά με ορατή εξήγηση όταν το σκαλί λειτουργίας (D29) δεν
+τα επιτρέπει, ποτέ κρυμμένα (D19: «δεν ξέρω» δεν είναι «όχι»). Ο guard ζει
+στο `ActionsService`, όχι στο UI — το disabled είναι μόνο οπτικό.
 
 ## Κανόνες που ισχύουν παντού
 

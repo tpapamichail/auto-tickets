@@ -417,6 +417,35 @@ describe('TriagePipeline — σύνδεση με τον worker', () => {
 
     expect(harness.fetch).toHaveBeenCalledTimes(1);
   });
+
+  /**
+   * **D33 / T83** — το rerun ζητά φρέσκια κρίση με flag στο payload του job.
+   * Το flag ταξιδεύει ως το llm stage μέσα στο context· χωρίς αυτό, το stage
+   * θα ξαναδιάβαζε την αποθηκευμένη ταξινόμηση και το rerun θα ήταν no-op.
+   */
+  it('περνά το forceFreshClassification του job μέσα στο context', async () => {
+    const harness = createHarness();
+    harness.pipeline.onModuleInit();
+
+    const handler = harness.setPipeline.mock.calls[0][0];
+    await handler({
+      data: { zohoMessageId: 'msg-1', forceFreshClassification: true },
+    } as never);
+
+    expect(harness.llm.mock.calls[0][0].forceFreshClassification).toBe(true);
+  });
+
+  it('χωρίς το flag στο job, το context δεν το κουβαλά', async () => {
+    const harness = createHarness();
+    harness.pipeline.onModuleInit();
+
+    const handler = harness.setPipeline.mock.calls[0][0];
+    await handler({ data: { zohoMessageId: 'msg-1' } } as never);
+
+    expect(
+      harness.llm.mock.calls[0][0].forceFreshClassification,
+    ).toBeUndefined();
+  });
 });
 
 describe('TriagePipeline — logs', () => {

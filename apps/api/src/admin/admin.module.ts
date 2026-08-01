@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { ClassificationModule } from '../classification/classification.module';
 import { PersistenceModule } from '../persistence/persistence.module';
 import { ZohoModule } from '../zoho/zoho.module';
+import { ActionsModule } from './actions/actions.module';
 import { AdminController } from './admin.controller';
 import { BearerGuard } from './bearer.guard';
 import { DiscoveryController } from './discovery.controller';
@@ -26,9 +27,13 @@ import { StatsService } from './stats.service';
  *
  * **Όλα δουλεύουν και σε αρύθμιστο σύστημα** (D18): αλλιώς δεν θα υπήρχε
  * τρόπος να διορθωθεί η ρύθμιση που εμποδίζει το σύστημα να δουλέψει.
+ *
+ * Οι **ενέργειες** χειριστή (D33) ζουν σε δικό τους `ActionsModule`: είναι το
+ * μόνο κομμάτι των `/admin/*` που γράφει, και η διάκριση από το read-model
+ * χάνεται αν μοιραστούν providers.
  */
 @Module({
-  imports: [PersistenceModule, ZohoModule, ClassificationModule],
+  imports: [PersistenceModule, ZohoModule, ClassificationModule, ActionsModule],
   controllers: [
     AdminController,
     SettingsController,

@@ -111,6 +111,19 @@ export class LlmStage {
     ctx: PipelineContext,
     settings: LlmClassifierSettings,
   ): Promise<Decision | null> {
+    // **Το rerun του χειριστή ζητά ρητά φρέσκια κρίση** (D33, T83): η
+    // παράκαμψη είναι στο *διάβασμα* και μόνο — το `classification_audit`
+    // παραμένει append-only (D30), η νέα κρίση γράφεται δίπλα στην παλιά και
+    // τίποτα δεν σβήνεται. Χωρίς αυτόν τον έλεγχο το rerun θα επέστρεφε την
+    // αποθηκευμένη απόφαση και θα κατέληγε στο ίδιο `NEEDS_REVIEW`.
+    if (ctx.forceFreshClassification === true) {
+      this.logger.log(
+        `[${ctx.zohoMessageId}] rerun: παράκαμψη της αποθηκευμένης ` +
+          'ταξινόμησης — φρέσκια κλήση στο μοντέλο.',
+      );
+      return null;
+    }
+
     let stored: Record<string, unknown> | null;
 
     try {
