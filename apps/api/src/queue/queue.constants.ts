@@ -22,6 +22,18 @@ export const TRIAGE_QUEUE = Symbol('TRIAGE_QUEUE');
  */
 export interface TriageJobData {
   zohoMessageId: string;
+  /**
+   * **Μόνο το rerun του χειριστή** (D33, T83): το llm stage προσπερνά το
+   * replay store του `classification_audit` και ρωτά ξανά το μοντέλο.
+   *
+   * Ταξιδεύει **μόνο** μέσα σε αυτό το payload και αφορά **μόνο** αυτό το
+   * πέρασμα: δεν είναι ρύθμιση και δεν υπάρχει καθολικός διακόπτης. Ένα job
+   * χωρίς αυτό (poller, claim reaper, retry του BullMQ) διατηρεί την εγγύηση
+   * «μία ταξινόμηση ανά μήνυμα» αναλλοίωτη — γι' αυτό είναι προαιρετικό και
+   * ποτέ `true` εξ ορισμού. Το audit μένει append-only (D30): η νέα κρίση
+   * γράφεται δίπλα στην παλιά.
+   */
+  forceFreshClassification?: boolean;
 }
 
 /** Αριθμός προσπαθειών πριν το job θεωρηθεί οριστικά αποτυχημένο. */

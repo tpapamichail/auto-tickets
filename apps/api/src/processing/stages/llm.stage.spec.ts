@@ -419,6 +419,42 @@ describe('LlmStage — ντετερμινιστική επανάληψη', () =>
     expect(outcome.decision).toEqual(FLIPPED);
   });
 
+  /**
+   * **D33 / T83** — το rerun του χειριστή ζητά ρητά φρέσκια κρίση. Χωρίς την
+   * παράκαμψη, το stage θα επέστρεφε την αποθηκευμένη απόφαση και το κουμπί θα
+   * φαινόταν να δουλεύει χωρίς να κάνει τίποτα.
+   */
+  it('με forceFreshClassification δεν διαβάζει καν το replay store — μία κλήση στο μοντέλο', async () => {
+    const { stage, classify, findLatestClassification } = createStage(FLIPPED, {
+      ...CLASSIFICATION,
+    });
+
+    const outcome = await stage.execute({
+      ...context(),
+      forceFreshClassification: true,
+    });
+
+    expect(findLatestClassification).not.toHaveBeenCalled();
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(outcome.decision).toEqual(FLIPPED);
+  });
+
+  /**
+   * Το flag ταξιδεύει **μόνο** μέσα στο payload του συγκεκριμένου job: ένα
+   * `false` (ή η απουσία του) πρέπει να αφήνει τη σημερινή συμπεριφορά
+   * αναλλοίωτη — αλλιώς κάθε retry θα ξαναρωτούσε το μοντέλο.
+   */
+  it('χωρίς το flag η επαναχρησιμοποίηση μένει ως έχει', async () => {
+    const { stage, classify, findLatestClassification } = createStage(FLIPPED, {
+      ...CLASSIFICATION,
+    });
+
+    await stage.execute({ ...context(), forceFreshClassification: false });
+
+    expect(findLatestClassification).toHaveBeenCalledTimes(1);
+    expect(classify).not.toHaveBeenCalled();
+  });
+
   it('δεν γράφει περιεχόμενο email στα logs της επανάληψης', async () => {
     const log = jest.spyOn(Logger.prototype, 'log');
     const { stage } = createStage(FLIPPED, { ...CLASSIFICATION });

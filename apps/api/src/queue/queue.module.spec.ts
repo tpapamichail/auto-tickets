@@ -121,11 +121,18 @@ describe('QueueModule (integration — πραγματικό Redis)', () => {
 
     // Compile-time εγγύηση: αν κάποιος προσθέσει π.χ. `subject`/`body` στο
     // TriageJobData, το keyof του δεν θα ισούται πλέον με τη literal ένωση
-    // 'zohoMessageId' και η παρακάτω ανάθεση θα αποτύχει στο typecheck
-    // (ts-jest) — άρα το test κοκκινίζει, όχι απλά «διακοσμητικό» runtime.
-    type OnlyZohoMessageId<T extends { zohoMessageId: string }> =
-      keyof T extends 'zohoMessageId' ? T : never;
-    const typeAssertion: OnlyZohoMessageId<TriageJobData> = data;
+    // και η παρακάτω ανάθεση θα αποτύχει στο typecheck (ts-jest) — άρα το test
+    // κοκκινίζει, όχι απλά «διακοσμητικό» runtime.
+    //
+    // Η ένωση απαριθμεί **ρητά** ό,τι επιτρέπεται να ταξιδέψει: το id και τα
+    // flags δρομολόγησης του περάσματος (`forceFreshClassification`, D33/T83 —
+    // boolean, χωρίς κανένα δεδομένο του μηνύματος). Κάθε νέο κλειδί πρέπει να
+    // περάσει από εδώ συνειδητά· περιεχόμενο email δεν περνά ποτέ (T11).
+    type OnlyJobRouting<T extends { zohoMessageId: string }> = keyof T extends
+      'zohoMessageId' | 'forceFreshClassification'
+      ? T
+      : never;
+    const typeAssertion: OnlyJobRouting<TriageJobData> = data;
     expect(typeAssertion.zohoMessageId).toBe(jobId);
   });
 

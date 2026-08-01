@@ -3,7 +3,6 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
-  NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -20,6 +19,7 @@ import {
   ApproveUpstreamError,
 } from './approve.executor';
 import { DismissExecutor } from './dismiss.executor';
+import { RerunExecutor } from './rerun.executor';
 
 const MESSAGE_ID = 'msg-1';
 
@@ -39,12 +39,21 @@ const APPROVE_RESPONSE = {
   operatorActions: [],
 } as unknown as OperatorActionResponse;
 
+const RERUN_RESPONSE = {
+  zohoMessageId: MESSAGE_ID,
+  status: 'CLAIMED',
+  decisionPath: 'LLM',
+  action: { action: 'RERUN', at: '2026-07-31T10:00:00.000Z', outcome: 'OK' },
+  operatorActions: [],
+} as unknown as OperatorActionResponse;
+
 async function harness(
   options: {
     settings?: Record<string, unknown>;
     dismiss?: OperatorActionResponse | null;
     approve?: OperatorActionResponse | null;
     approveError?: Error;
+    rerun?: OperatorActionResponse | null;
     found?: ProcessedMessage | null;
   } = {},
 ) {
@@ -73,6 +82,12 @@ async function harness(
           )
       : jest.fn().mockRejectedValue(options.approveError);
 
+  const rerunExecute = jest
+    .fn()
+    .mockResolvedValue(
+      options.rerun === undefined ? RERUN_RESPONSE : options.rerun,
+    );
+
   const findByMessageId = jest
     .fn()
     .mockResolvedValue(options.found === undefined ? null : options.found);
@@ -83,6 +98,7 @@ async function harness(
       { provide: SettingsService, useValue: { snapshot } },
       { provide: DismissExecutor, useValue: { execute } },
       { provide: ApproveExecutor, useValue: { execute: approveExecute } },
+      { provide: RerunExecutor, useValue: { execute: rerunExecute } },
       { provide: ProcessedMessageRepository, useValue: { findByMessageId } },
     ],
   }).compile();
@@ -92,6 +108,7 @@ async function harness(
     snapshot,
     execute,
     approveExecute,
+    rerunExecute,
     findByMessageId,
   };
 }
@@ -332,12 +349,57 @@ describe('ActionsService — approve (T82)', () => {
   });
 });
 
-describe('ActionsService — rerun (T83)', () => {
-  it('το rerun απαντά 501 μέχρι να υλοποιηθεί', async () => {
-    const { service } = await harness();
+describe('ActionsService — rerun (D33)', () => {
+  it('εκτελεί το rerun και επιστρέφει την απάντηση του executor', async () => {
+    const { service, rerunExecute } = await harness();
+
+    await expect(service.rerun(MESSAGE_ID)).resolves.toBe(RERUN_RESPONSE);
+    expect(rerunExecute).toHaveBeenCalledWith(MESSAGE_ID);
+  });
+
+  /**
+   * **Κανένας guard λειτουργίας** (D33): το rerun δεν γράφει τίποτα προς τα
+   * έξω το ίδιο — η pipeline θα εφαρμόσει ό,τι επιτρέπει το τρέχον σκαλί του
+   * D29, όπως για κάθε άλλο μήνυμα.
+   */
+  it('επιτρέπεται και σε shadow mode', async () => {
+    const { service, rerunExecute } = await harness({
+      settings: { shadowMode: true },
+    });
+
+    await expect(service.rerun(MESSAGE_ID)).resolves.toBe(RERUN_RESPONSE);
+    expect(rerunExecute).toHaveBeenCalledWith(MESSAGE_ID);
+  });
+
+  it('επιτρέπεται και με κλειστές τις εγγραφές προς το Desk', async () => {
+    const { service, rerunExecute } = await harness({
+      settings: { deskWritesEnabled: false },
+    });
+
+    await service.rerun(MESSAGE_ID);
+
+    expect(rerunExecute).toHaveBeenCalledWith(MESSAGE_ID);
+  });
+
+  it('μετάβαση που δεν έγινε δεκτή σε υπαρκτό μήνυμα → 409 με το status', async () => {
+    const { service } = await harness({
+      rerun: null,
+      found: { status: 'TICKETED' } as ProcessedMessage,
+    });
+
+    const failure = service.rerun(MESSAGE_ID);
+
+    await expect(failure).rejects.toBeInstanceOf(ConflictException);
+    await expect(failure).rejects.toMatchObject({
+      response: { statusCode: 409, currentStatus: 'TICKETED' },
+    });
+  });
+
+  it('μετάβαση που δεν έγινε δεκτή σε ανύπαρκτο μήνυμα → 404', async () => {
+    const { service } = await harness({ rerun: null, found: null });
 
     await expect(service.rerun(MESSAGE_ID)).rejects.toBeInstanceOf(
-      NotImplementedException,
+      NotFoundException,
     );
   });
 });

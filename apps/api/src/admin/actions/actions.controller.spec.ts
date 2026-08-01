@@ -1,4 +1,3 @@
-import { NotImplementedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { OperatorActionResponse } from '@auto-tickets/shared';
 
@@ -25,12 +24,18 @@ const APPROVE_RESPONSE = {
   operatorActions: [],
 } as unknown as OperatorActionResponse;
 
+const RERUN_RESPONSE = {
+  zohoMessageId: MESSAGE_ID,
+  status: 'CLAIMED',
+  decisionPath: 'LLM',
+  action: { action: 'RERUN', at: '2026-07-31T10:00:00.000Z', outcome: 'OK' },
+  operatorActions: [],
+} as unknown as OperatorActionResponse;
+
 async function harness() {
   const dismiss = jest.fn().mockResolvedValue(RESPONSE);
   const approve = jest.fn().mockResolvedValue(APPROVE_RESPONSE);
-  const rerun = jest
-    .fn()
-    .mockRejectedValue(new NotImplementedException('rerun'));
+  const rerun = jest.fn().mockResolvedValue(RERUN_RESPONSE);
 
   const moduleRef = await Test.createTestingModule({
     controllers: [ActionsController],
@@ -78,12 +83,10 @@ describe('ActionsController', () => {
     expect(approve).toHaveBeenCalledWith(MESSAGE_ID, undefined);
   });
 
-  it('το rerun είναι δηλωμένο και απαντά 501 μέχρι το T83', async () => {
+  it('περνά το zohoMessageId στο rerun και επιστρέφει την απάντηση αυτούσια', async () => {
     const { controller, rerun } = await harness();
 
-    await expect(controller.rerun(MESSAGE_ID)).rejects.toBeInstanceOf(
-      NotImplementedException,
-    );
+    await expect(controller.rerun(MESSAGE_ID)).resolves.toBe(RERUN_RESPONSE);
     expect(rerun).toHaveBeenCalledWith(MESSAGE_ID);
   });
 });

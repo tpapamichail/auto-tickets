@@ -15,11 +15,13 @@ import { ActionsController } from '../src/admin/actions/actions.controller';
 import { ActionsService } from '../src/admin/actions/actions.service';
 import { ApproveExecutor } from '../src/admin/actions/approve.executor';
 import { DismissExecutor } from '../src/admin/actions/dismiss.executor';
+import { RerunExecutor } from '../src/admin/actions/rerun.executor';
 import { BearerGuard } from '../src/admin/bearer.guard';
 import { AppConfigService } from '../src/config/app-config.service';
 import { SettingsService } from '../src/config/settings.service';
 import type { SettingsSnapshot } from '../src/config/settings.types';
 import { PersistenceModule } from '../src/persistence/persistence.module';
+import { TRIAGE_QUEUE } from '../src/queue/queue.constants';
 import { ClassificationAudit } from '../src/persistence/schemas/classification-audit.schema';
 import {
   ProcessedMessage,
@@ -87,6 +89,12 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
     getOriginalMessage: jest.fn().mockResolvedValue(''),
   };
 
+  /**
+   * Η ουρά είναι mock — καμία σύνδεση Redis σε e2e: ό,τι μας ενδιαφέρει είναι
+   * **τι** ζητήθηκε να μπει (jobId, payload), όχι το BullMQ.
+   */
+  const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+
   const desk = {
     findContactByEmail: jest.fn().mockResolvedValue({ id: 'contact-1' }),
     createContact: jest.fn().mockResolvedValue({ id: 'contact-new' }),
@@ -107,6 +115,8 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
     const call = post(`/admin/messages/${MESSAGE_ID}/actions/approve`);
     return body === undefined ? call : call.send(body);
   };
+
+  const rerun = () => post(`/admin/messages/${MESSAGE_ID}/actions/rerun`);
 
   const seed = async (
     overrides: Partial<ProcessedMessage> = {},
@@ -157,7 +167,9 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
         ActionsService,
         DismissExecutor,
         ApproveExecutor,
+        RerunExecutor,
         BearerGuard,
+        { provide: TRIAGE_QUEUE, useValue: queue },
         { provide: ZohoMailClient, useValue: mail },
         { provide: ZohoDeskClient, useValue: desk },
         {
@@ -570,16 +582,137 @@ describe('Ενέργειες χειριστή στο /admin/messages/:id/actions
     });
   });
 
-  /**
-   * Το route υπάρχει από το T81 ώστε το T83 να ξεκινήσει από κόκκινο test —
-   * και ώστε το UI να μη βλέπει `404`, που θα ήταν αδιάκριτο από λάθος URL.
-   */
-  describe('rerun — δηλωμένο, ανυλοποίητο', () => {
-    it('το rerun απαντά 501', async () => {
+  describe('rerun', () => {
+    it('βάζει το μήνυμα ξανά στην ουρά με φρέσκια κρίση και το γράφει CLAIMED', async () => {
       await seed();
 
-      await post(`/admin/messages/${MESSAGE_ID}/actions/rerun`).expect(501);
+      const response = await rerun().expect(200);
+      const body = response.body as OperatorActionResponse;
 
+      expect(body.status).toBe('CLAIMED');
+      expect(body.action).toMatchObject({ action: 'RERUN', outcome: 'OK' });
+
+      expect(queue.add).toHaveBeenCalledTimes(1);
+      expect(queue.add).toHaveBeenCalledWith(
+        'triage',
+        { zohoMessageId: MESSAGE_ID, forceFreshClassification: true },
+        { jobId: `mail-${MESSAGE_ID}-rerun-1` },
+      );
+
+      const document = await stored();
+      expect(document?.status).toBe('CLAIMED');
+      // Η απόφαση ανήκει στην pipeline που θα τρέξει — τίποτα δεν προδικάζεται.
+      expect(document?.decisionPath).toBe('LLM');
+      expect(document?.operatorActions?.[0]).toMatchObject({
+        action: 'RERUN',
+        outcome: 'OK',
+      });
+    });
+
+    it('δεύτερο rerun πριν ολοκληρωθεί το πρώτο απαντά 409, χωρίς δεύτερο job', async () => {
+      await seed();
+      await rerun().expect(200);
+      jest.clearAllMocks();
+
+      const response = await rerun().expect(409);
+      const body = response.body as ErrorBody;
+
+      expect(body.currentStatus).toBe('CLAIMED');
+      expect(body.requiredStatus).toBe('NEEDS_REVIEW');
+      expect(queue.add).not.toHaveBeenCalled();
+
+      const document = await stored();
+      expect(document?.operatorActions).toHaveLength(1);
+    });
+
+    /**
+     * Το BullMQ κάνει dedup στο `jobId` και κρατά τα completed 24 ώρες: δύο
+     * rerun με το ίδιο id σημαίνει ότι το δεύτερο αγνοείται **σιωπηλά**.
+     */
+    it('δεύτερος κύκλος rerun παίρνει διαφορετικό jobId από τον πρώτο', async () => {
+      await seed();
+      await rerun().expect(200);
+
+      // Η pipeline έτρεξε και το μήνυμα ξανακατέληξε σε NEEDS_REVIEW.
+      await messages.updateOne(
+        { zohoMessageId: MESSAGE_ID },
+        { $set: { status: 'NEEDS_REVIEW' } },
+      );
+
+      await rerun().expect(200);
+
+      expect(queue.add).toHaveBeenNthCalledWith(
+        1,
+        'triage',
+        expect.anything(),
+        { jobId: `mail-${MESSAGE_ID}-rerun-1` },
+      );
+      expect(queue.add).toHaveBeenNthCalledWith(
+        2,
+        'triage',
+        expect.anything(),
+        { jobId: `mail-${MESSAGE_ID}-rerun-2` },
+      );
+    });
+
+    /**
+     * Κανένας guard λειτουργίας (D33): το rerun δεν γράφει τίποτα προς τα έξω
+     * το ίδιο — η pipeline θα εφαρμόσει ό,τι επιτρέπει το τρέχον σκαλί.
+     */
+    it('επιτρέπεται και σε shadow mode', async () => {
+      snapshot = { ...snapshot, shadowMode: true, deskWritesEnabled: false };
+      await seed();
+
+      await rerun().expect(200);
+
+      expect(queue.add).toHaveBeenCalledTimes(1);
+      expect((await stored())?.status).toBe('CLAIMED');
+    });
+
+    it('ουρά που δεν δέχτηκε το job: το μήνυμα γυρίζει σε NEEDS_REVIEW με το σφάλμα στο ίχνος', async () => {
+      queue.add.mockRejectedValueOnce(new Error('redis κάτω'));
+      await seed();
+
+      const response = await rerun().expect(200);
+
+      expect((response.body as OperatorActionResponse).action).toMatchObject({
+        outcome: 'FAILED',
+        error: 'QUEUE_UNAVAILABLE',
+      });
+
+      const document = await stored();
+      expect(document?.status).toBe('NEEDS_REVIEW');
+      expect(document?.lastError).toBe('QUEUE_UNAVAILABLE');
+      expect(document?.operatorActions?.[0]).toMatchObject({
+        action: 'RERUN',
+        outcome: 'FAILED',
+        error: 'QUEUE_UNAVAILABLE',
+      });
+    });
+
+    it('μήνυμα σε TICKETED δεν δέχεται rerun (D33 v1)', async () => {
+      await seed({ status: 'TICKETED', deskTicketId: 'ticket-1' });
+
+      const response = await rerun().expect(409);
+
+      expect((response.body as ErrorBody).currentStatus).toBe('TICKETED');
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('μήνυμα που δεν υπάρχει απαντά 404', async () => {
+      await post('/admin/messages/anyparkto/actions/rerun').expect(404);
+
+      expect(queue.add).not.toHaveBeenCalled();
+    });
+
+    it('χωρίς bearer token δεν εκτελείται τίποτα', async () => {
+      await seed();
+
+      await request(app.getHttpServer())
+        .post(`/admin/messages/${MESSAGE_ID}/actions/rerun`)
+        .expect(401);
+
+      expect(queue.add).not.toHaveBeenCalled();
       expect((await stored())?.status).toBe('NEEDS_REVIEW');
     });
   });

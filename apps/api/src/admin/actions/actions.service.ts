@@ -5,7 +5,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  NotImplementedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -31,6 +30,7 @@ import {
   ApproveUpstreamError,
 } from './approve.executor';
 import { DismissExecutor } from './dismiss.executor';
+import { RerunExecutor } from './rerun.executor';
 
 /**
  * Το status από το οποίο — και **μόνο** από το οποίο — ξεκινά κάθε ενέργεια
@@ -111,6 +111,7 @@ export class ActionsService {
     private readonly messages: ProcessedMessageRepository,
     private readonly dismissExecutor: DismissExecutor,
     private readonly approveExecutor: ApproveExecutor,
+    private readonly rerunExecutor: RerunExecutor,
   ) {}
 
   /**
@@ -210,13 +211,26 @@ export class ActionsService {
     }
   }
 
-  /** T83 — η υλοποίηση έρχεται με το rerun. */
-  rerun(zohoMessageId: string): Promise<OperatorActionResponse> {
-    return Promise.reject(
-      new NotImplementedException(
-        `Η ενέργεια rerun δεν έχει υλοποιηθεί ακόμη (μήνυμα ${zohoMessageId}).`,
-      ),
-    );
+  /**
+   * **Rerun** — το μήνυμα ξαναμπαίνει στην ουρά για πλήρες πέρασμα από την
+   * pipeline, με φρέσκια κρίση του μοντέλου.
+   *
+   * **Κανένα σκαλί λειτουργίας** (D29/D33) και **κανένα snapshot**: η ενέργεια
+   * δεν γράφει τίποτα προς τα έξω το ίδιο και δεν διαβάζει καμία ρύθμιση — η
+   * pipeline θα πάρει το δικό της snapshot όταν τρέξει (D17) και θα εφαρμόσει
+   * ό,τι επιτρέπει το σκαλί **εκείνης** της στιγμής, όπως για κάθε μήνυμα.
+   * Ένας guard εδώ θα απαγόρευε στον χειριστή να ξαναδοκιμάσει ακριβώς εκεί
+   * που το χρειάζεται περισσότερο: σε shadow mode, όπου τίποτα δεν φεύγει
+   * προς τα έξω ούτως ή άλλως.
+   */
+  async rerun(zohoMessageId: string): Promise<OperatorActionResponse> {
+    const result = await this.rerunExecutor.execute(zohoMessageId);
+
+    if (result === null) {
+      throw await this.transitionRefused(zohoMessageId, 'RERUN');
+    }
+
+    return result;
   }
 
   /**

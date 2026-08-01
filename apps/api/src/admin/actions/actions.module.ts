@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 
 import { PersistenceModule } from '../../persistence/persistence.module';
+import { QueueModule } from '../../queue/queue.module';
 import { ZohoModule } from '../../zoho/zoho.module';
 import { BearerGuard } from '../bearer.guard';
 import { ActionsController } from './actions.controller';
 import { ActionsService } from './actions.service';
 import { ApproveExecutor } from './approve.executor';
 import { DismissExecutor } from './dismiss.executor';
+import { RerunExecutor } from './rerun.executor';
 
 /**
  * **Οι ενέργειες χειριστή** (D33, Φάση 16): `POST /admin/messages/:id/actions/*`.
@@ -39,19 +41,25 @@ import { DismissExecutor } from './dismiss.executor';
  * **στον service**: το «κανένα HTTP στον executor» δεν σπάει επειδή μια
  * ενέργεια απέκτησε περισσότερους τρόπους να αποτύχει.
  *
- * Το T83 προσθέτει `RerunExecutor` στους providers εδώ και αντικαθιστά το
- * `501` του `ActionsService` με κλήση του executor. Κανένα injection token: οι
- * executors είναι concrete κλάσεις — ένα token με προαιρετικό provider θα
- * σήμαινε ότι μια ενέργεια μπορεί να λείπει σιωπηλά στο runtime, ενώ έτσι η
- * απουσία της είναι σφάλμα μεταγλώττισης.
+ * Το T83 πρόσθεσε τον `RerunExecutor` στους providers εδώ. Κανένα injection
+ * token: οι executors είναι concrete κλάσεις — ένα token με προαιρετικό
+ * provider θα σήμαινε ότι μια ενέργεια μπορεί να λείπει σιωπηλά στο runtime,
+ * ενώ έτσι η απουσία της είναι σφάλμα μεταγλώττισης.
  *
- * Το `ZohoModule` δίνει τους clients (Mail σήμερα, Desk από το T82) και το
- * `PersistenceModule` το `processed_messages`. Ο `SettingsService` έρχεται από
- * το global module του.
+ * Το `ZohoModule` δίνει τους clients (Mail σήμερα, Desk από το T82), το
+ * `PersistenceModule` το `processed_messages` και το `QueueModule` το triage
+ * queue — το rerun (T83) είναι το μόνο σημείο των `/admin/*` που βάζει job.
+ * Ο `SettingsService` έρχεται από το global module του.
  */
 @Module({
-  imports: [PersistenceModule, ZohoModule],
+  imports: [PersistenceModule, ZohoModule, QueueModule],
   controllers: [ActionsController],
-  providers: [ActionsService, DismissExecutor, ApproveExecutor, BearerGuard],
+  providers: [
+    ActionsService,
+    DismissExecutor,
+    ApproveExecutor,
+    RerunExecutor,
+    BearerGuard,
+  ],
 })
 export class ActionsModule {}

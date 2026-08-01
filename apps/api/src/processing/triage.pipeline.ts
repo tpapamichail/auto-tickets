@@ -91,10 +91,22 @@ export class TriagePipeline implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.processor.setPipeline((job) => this.run(job.data.zohoMessageId));
+    this.processor.setPipeline((job) =>
+      // Το `forceFreshClassification` είναι το **μόνο** πεδίο του payload πέρα
+      // από το id (D33/T83) — μπαίνει μόνο όταν το job το ζήτησε ρητά.
+      this.run(job.data.zohoMessageId, job.data.forceFreshClassification),
+    );
   }
 
-  async run(zohoMessageId: string): Promise<void> {
+  /**
+   * Το `forceFreshClassification` ταξιδεύει από το payload του job ως το llm
+   * stage: μόνο το rerun του χειριστή (D33) το θέτει, και μόνο για το δικό του
+   * πέρασμα.
+   */
+  async run(
+    zohoMessageId: string,
+    forceFreshClassification?: boolean,
+  ): Promise<void> {
     // Το job κουβαλά **μόνο** το id (T11): τα μεταδεδομένα του μηνύματος
     // έρχονται από την εγγραφή του claim, όχι από δεύτερη κλήση στο Zoho.
     const record = await this.processedMessages.findByMessageId(zohoMessageId);
@@ -121,6 +133,9 @@ export class TriagePipeline implements OnModuleInit {
       zohoMessageId,
       summary: toSummary(record),
       settings,
+      ...(forceFreshClassification === true
+        ? { forceFreshClassification: true }
+        : {}),
     };
 
     try {
