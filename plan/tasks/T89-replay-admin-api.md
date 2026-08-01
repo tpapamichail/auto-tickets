@@ -1,6 +1,6 @@
 # T89 — Replay lab: το admin API
 
-    Status: todo
+    Status: done
     Phase: 17
     depends_on: T87
     blocks: T90, T91

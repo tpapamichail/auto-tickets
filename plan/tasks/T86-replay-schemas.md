@@ -1,6 +1,6 @@
 # T86 — Replay lab: σχήματα Mongo και shared τύποι
 
-    Status: todo
+    Status: done
     Phase: 17
     depends_on: —
     blocks: T87, T88, T89, T90, T91

@@ -25,11 +25,12 @@ auto-tickets/
       app/
         layouts/          # shell + sidebar πλοήγησης
         pages/            # / (dashboard), /triage, /triage/[id],
-                          # /settings, /history
+                          # /settings, /history, /replay, /replay/[id] (D34)
         stores/           # Pinia: health, settings, discovery,
-                          # dashboard, triage, history
+                          # dashboard, triage, history, replay
         components/       # settings/, dashboard/, triage/ (D33: OperatorActions,
-                          # ApproveDialog, OperatorActionsTrace στη λεπτομέρεια)
+                          # ApproveDialog, OperatorActionsTrace στη λεπτομέρεια),
+                          # replay/ (D34: ReplayRunForm, ReplayRunCard, ReplayDiffTable)
       server/
         api/[...path].ts  # Nitro proxy → api, εγχέει το bearer token
   packages/
@@ -73,11 +74,15 @@ src/
       thread-ticket-map.schema.ts
       oauth-token.schema.ts
       classification-audit.schema.ts
+      replay-run.schema.ts         # D34 — replay_runs
+      replay-result.schema.ts      # D34 — replay_results, strict: 'throw'
     repositories/
       processed-message.repository.ts
       thread-ticket-map.repository.ts
       oauth-token.repository.ts
       classification-audit.repository.ts
+      replay-run.repository.ts
+      replay-result.repository.ts
 
   zoho/
     zoho.module.ts
@@ -125,13 +130,24 @@ src/
     bearer.guard.ts
     admin.controller.ts
     shadow-report.service.ts
-    actions/                     # D33 — το μόνο /admin/* που γράφει
+    actions/                     # D33 — το μόνο /admin/* που γράφει προς Zoho
       actions.module.ts
       actions.controller.ts      # POST .../actions/{dismiss,approve,rerun}
       actions.service.ts         # guards λειτουργίας, μετάφραση σε 404/409
       dismiss.executor.ts
       approve.executor.ts        # η δεύτερη ζωντανή ανάγνωση Mail (D23)
       rerun.executor.ts
+    replay.controller.ts         # D34 — preview/create/list/detail/results
+
+  replay/                        # D34 — πλήρης απομόνωση από την παραγωγή:
+                                  # κανένας Zoho client στα dependencies, καμία
+                                  # εγγραφή σε audit/processed/thread-map,
+                                  # δικός του circuit breaker, δική του ουρά
+    replay.module.ts
+    replay.service.ts            # corpus, preview κόστους, δημιουργία run
+    replay.processor.ts          # BullMQ worker, ουρά `replay` (concurrency 1)
+    replay-executor.token.ts     # interface ReplayExecutor
+    replay-executor.service.ts   # OpenRouter → decide, δικός του breaker
 
   health/health.module.ts, health.controller.ts
   metrics/metrics.module.ts, metrics.service.ts, metrics.controller.ts
@@ -290,6 +306,78 @@ conditional update που κλειδώνει την ενέργεια, `404`/`409
 `NEEDS_REVIEW`· ανενεργά με ορατή εξήγηση όταν το σκαλί λειτουργίας (D29) δεν
 τα επιτρέπει, ποτέ κρυμμένα (D19: «δεν ξέρω» δεν είναι «όχι»). Ο guard ζει
 στο `ActionsService`, όχι στο UI — το disabled είναι μόνο οπτικό.
+
+## Replay lab (D34)
+
+Offline backtest: υποψήφιο μοντέλο/θερμοκρασία/κατώφλια/λίστες τρέχουν πάνω
+στα αποθηκευμένα `sentPrompt` (D30) του `classification_audit`, χωρίς καμία
+δαχτυλιά στην παραγωγή.
+
+### Αρχή απομόνωσης
+
+`apps/api/src/replay/` δεν κάνει import κανέναν Zoho client — δομικά, όχι με
+flag: ο executor δεν έχει καν `ZohoMailClient`/`ZohoDeskClient` στα
+dependencies του, άρα δεν υπάρχει μονοπάτι κώδικα προς act/finalize. Το
+`ReplayModule` εισάγει το `ClassificationModule` μόνο για τον
+`OpenRouterClient` — ο `LlmClassifierService` δεν εισάγεται πουθενά, γιατί
+εκείνος γράφει `classification_audit`. Ο replay executor ούτε διαβάζει το
+`findLatestClassification` (θα συνέκρινε το χθες με το χθες) ούτε γράφει στο
+`classification_audit` (θα δηλητηρίαζε το replay store της παραγωγής) — ο
+processor γράφει μόνο στο `replay_runs`/`replay_results`.
+
+Δικός του `CircuitBreaker` instance μέσα στον `ReplayExecutorService`
+(σταθερές στον κώδικα, όχι ρύθμιση: `REPLAY_CIRCUIT_BREAKER_FAILURES = 5`,
+`REPLAY_CIRCUIT_BREAKER_COOLDOWN_MS = 15 λεπτά`) — ένα χαλασμένο candidate
+μοντέλο δεν ανοίγει τον breaker της παραγωγής. Δική του BullMQ ουρά
+(`REPLAY_QUEUE_NAME = 'replay'`, `REPLAY_QUEUE_CONCURRENCY = 1`) στο ίδιο
+Redis, δικό της connection στον `ReplayProcessor` όπως ο `TriageProcessor`
+έχει το δικό του — το triage queue δεν περιμένει ποτέ πίσω από πείραμα.
+
+### Endpoints (T89)
+
+Όλα πίσω από τον ίδιο `BearerGuard`, στο `ReplayController`
+(`apps/api/src/admin/replay.controller.ts`):
+
+```
+POST /admin/replay/preview       # 200, καμία εγγραφή — «τι θα κοστίσει»
+POST /admin/replay                # δημιουργία run, 409 αν υπάρχει ήδη ενεργό
+GET  /admin/replay                 # λίστα, σελιδοποιημένη
+GET  /admin/replay/:id             # λεπτομέρεια run
+GET  /admin/replay/:id/results     # diff ανά μήνυμα, σελιδοποιημένο, ?changed=
+```
+
+Το candidate config περνά τους ίδιους ελέγχους per-key του `PUT
+/admin/settings` (D19)· ο έλεγχος `structured_outputs` (D10) τρέχει **μόνο**
+στο `create`, όχι στο `preview` — το preview καλείται επανειλημμένα καθώς ο
+χειριστής πειράζει φίλτρα, τα χρήματα ξοδεύονται στο create. Καμία
+`sentPrompt` δεν φεύγει ποτέ από το `GET .../results` — whitelist πεδίων,
+`auditId`/`zohoMessageId` ως σύνδεσμος προς το audit view (T73).
+
+### Collections
+
+`replay_runs` — το πείραμα: φίλτρα corpus, candidate config επιλυμένο
+(πλήρες snapshot, όχι μόνο τα overrides), κατάσταση, μετρητές
+(`matched/eligible/ineligible/processed/changed/failed`). Ευρετήριο
+`{createdAt: -1}` για τη λίστα. Χωρίς TTL — ίδια πολιτική με το
+`classification_audit`, διαγράφεται μόνο ρητά (μελλοντική απόφαση, χωρίς
+`DELETE` endpoint ακόμη).
+
+`replay_results` — μία γραμμή ανά μήνυμα: παλιά απόφαση (από το audit record
++ το τρέχον status/decisionPath του `processed_messages`), νέα απόφαση, diff
+(`changed`, `changedFields[]`), usage tokens. Ευρετήριο `{runId: 1, changed:
+1}` για το `GET .../results?changed=`. `strict: 'throw'` αντί για το σιωπηλό
+drop της Mongoose — μια προσπάθεια να γραφτεί `sentPrompt` (ή άλλο άγνωστο
+πεδίο) αποτυγχάνει με θόρυβο, όχι σιωπηλά. Χωρίς TTL.
+
+### UI: `/replay`
+
+Δύο σελίδες στο `apps/web/app/pages/replay/`: `index.vue` (φόρμα πειράματος
+με προεπισκόπηση κόστους μέσω `ReplayRunForm.vue`, λίστα runs με
+`ReplayRunCard.vue`) και `[id].vue` (η λεπτομέρεια ενός run, με τον πίνακα
+diff `ReplayDiffTable.vue` — link στη λεπτομέρεια triage κάθε μηνύματος).
+Κατάσταση στο `stores/replay.ts` (Pinia)· η πρόοδος ενός ενεργού run έρχεται
+με polling, όχι websocket (D22), και το polling ζει μόνο όσο υπάρχει run που
+τρέχει.
 
 ## Κανόνες που ισχύουν παντού
 
