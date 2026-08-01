@@ -1,6 +1,6 @@
 # T91 — D34: τεκμηρίωση του replay lab, ADR sync
 
-    Status: todo
+    Status: done
     Phase: 17
     depends_on: T88, T89, T90
     blocks: —

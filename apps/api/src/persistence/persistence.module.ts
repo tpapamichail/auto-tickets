@@ -19,11 +19,18 @@ import {
   SettingsHistory,
   SettingsHistorySchema,
 } from './schemas/settings-history.schema';
+import { ReplayRun, ReplayRunSchema } from './schemas/replay-run.schema';
+import {
+  ReplayResult,
+  ReplayResultSchema,
+} from './schemas/replay-result.schema';
 import { ProcessedMessageRepository } from './repositories/processed-message.repository';
 import { ThreadTicketMapRepository } from './repositories/thread-ticket-map.repository';
 import { OAuthTokenRepository } from './repositories/oauth-token.repository';
 import { ClassificationAuditRepository } from './repositories/classification-audit.repository';
 import { SettingsRepository } from './repositories/settings.repository';
+import { ReplayRunRepository } from './repositories/replay-run.repository';
+import { ReplayResultRepository } from './repositories/replay-result.repository';
 
 @Module({
   imports: [
@@ -34,6 +41,8 @@ import { SettingsRepository } from './repositories/settings.repository';
       { name: ClassificationAudit.name, schema: ClassificationAuditSchema },
       { name: AppSettings.name, schema: AppSettingsSchema },
       { name: SettingsHistory.name, schema: SettingsHistorySchema },
+      { name: ReplayRun.name, schema: ReplayRunSchema },
+      { name: ReplayResult.name, schema: ReplayResultSchema },
     ]),
   ],
   providers: [
@@ -42,6 +51,8 @@ import { SettingsRepository } from './repositories/settings.repository';
     OAuthTokenRepository,
     ClassificationAuditRepository,
     SettingsRepository,
+    ReplayRunRepository,
+    ReplayResultRepository,
   ],
   exports: [
     MongooseModule,
@@ -50,6 +61,8 @@ import { SettingsRepository } from './repositories/settings.repository';
     OAuthTokenRepository,
     ClassificationAuditRepository,
     SettingsRepository,
+    ReplayRunRepository,
+    ReplayResultRepository,
   ],
 })
 export class PersistenceModule {}

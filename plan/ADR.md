@@ -141,9 +141,9 @@ mutex και προληπτικό refresh στα 55 λεπτά. Τα refresh tok
 Scopes Mail: accounts.READ, folders.READ, folders.CREATE, messages.READ,
 messages.UPDATE, tags.READ (το τελευταίο για τη λίστα ετικετών, D24).
 
-UI (apps/web, D22): Nuxt 4 SPA στη θύρα 3001, τέσσερις περιοχές — dashboard (/),
-triage (λίστα /triage και λεπτομέρεια /triage/:id), ρυθμίσεις (/settings) και
-ιστορικό ρυθμίσεων (/history).
+UI (apps/web, D22): Nuxt 4 SPA στη θύρα 3001, πέντε περιοχές — dashboard (/),
+triage (λίστα /triage και λεπτομέρεια /triage/:id), ρυθμίσεις (/settings),
+ιστορικό ρυθμίσεων (/history) και replay lab (/replay και /replay/:id, D34).
 Κατάσταση σε Pinia stores με polling· καμία δική του βάση, κανένα δικό του
 authentication. Ο browser μιλά μόνο στο /api/** του ίδιου origin: ένας catch-all
 Nitro route (server/api/[...path].ts) προωθεί το αίτημα στο api και εγχέει το
@@ -168,6 +168,28 @@ POST endpoints (D33, παρακάτω).
 discovery. Ο κοινός εφαρμοστής έκβασης disposition-applier
 (apps/api/src/processing/disposition-applier.ts) βγήκε από το act stage και
 τον καλούν τώρα και οι δύο νέοι executors.
+
+Replay lab (D34): offline backtest πάνω στο αποθηκευμένο sentPrompt (D30) του
+classification_audit, σε πλήρη απομόνωση από την παραγωγή. Το
+apps/api/src/replay/ δεν κάνει import κανέναν Zoho client — δομικά, όχι με
+flag. Το ReplayModule εισάγει το ClassificationModule μόνο για τον
+OpenRouterClient· ο LlmClassifierService δεν εισάγεται πουθενά εκεί, γιατί
+εκείνος γράφει classification_audit. Δικός του CircuitBreaker instance
+(σταθερές στον κώδικα, όχι ρύθμιση) και δική του BullMQ ουρά replay
+(concurrency 1) στο ίδιο Redis, ώστε το triage queue να μην περιμένει ποτέ
+πίσω από πείραμα. Τα αποτελέσματα ζουν σε δύο νέες collections χωρίς TTL:
+replay_runs (φίλτρα corpus, candidate config επιλυμένο, κατάσταση, μετρητές,
+ευρετήριο createdAt φθίνον) και replay_results (μία γραμμή ανά μήνυμα: παλιά
+απόφαση, νέα απόφαση, diff, usage tokens· strict throw ώστε καμία προσπάθεια
+να γράψει sentPrompt ή άλλο άγνωστο πεδίο να μην περάσει σιωπηλά· ευρετήριο
+runId συν changed). Το admin API — POST /admin/replay/preview, POST
+/admin/replay, GET /admin/replay, GET /admin/replay/:id, GET
+/admin/replay/:id/results — ζει στο ReplayController: το preview δεν γράφει
+τίποτα, ο έλεγχος structured_outputs (D10) του candidate μοντέλου τρέχει
+μόνο στο create, και μόνο ένα run ενεργό τη φορά (409 στο δεύτερο). Το UI
+προσθέτει την περιοχή /replay: φόρμα πειράματος με προεπισκόπηση κόστους,
+λίστα runs με polling όσο υπάρχει ενεργό run, και πίνακας diff με link στη
+λεπτομέρεια triage κάθε μηνύματος.
 
 Discovery endpoints (η μοναδική εξαίρεση του D23): mail/accounts,
 mail/folders?accountId, mail/labels?accountId, desk/organizations,
@@ -348,6 +370,19 @@ CommonJS για χάρη του Nest.
   μόνο γι' αυτό το πέρασμα. Χωρίς αυτό θα επέστρεφε την παλιά απόφαση από το
   classification_audit και θα έμοιαζε με κουμπί που δουλεύει χωρίς να κάνει
   τίποτα· το audit μένει append-only, η νέα κρίση γράφεται δίπλα στην παλιά.
+- Το replay είναι classification-only πάνω στο αποθηκευμένο sentPrompt (D34)
+  — χτίζει το system prompt από το candidate snapshot (τρέχουσες ρυθμίσεις
+  συγχωνευμένες με τα overrides του πειράματος) και στέλνει ως user message
+  το αποθηκευμένο sentPrompt αυτούσιο· ξανατρέχει το decide ως pure
+  συνάρτηση πάνω στα candidate κατώφλια. Δεν ξανατρέχει fetch, normalize ή
+  redact — το raw σώμα δεν αποθηκεύεται πουθενά και δεν αποθηκεύεται για
+  χάρη του replay. Τρέχει πάντα τον τρέχοντα κώδικα prompt (το PROMPT_VERSION
+  του build που τρέχει το replay), ποτέ παλιό — η σύγκριση είναι πάντα «τι
+  αποφασίστηκε τότε» έναντι «τι θα αποφάσιζε το τώρα», ποτέ τότε έναντι τότε.
+  Κανένα πείραμα δεν αγγίζει το replay store της παραγωγής προς καμία
+  κατεύθυνση: ο executor δεν διαβάζει το findLatestClassification (θα
+  συνέκρινε το χθες με το χθες) και δεν γράφει στο classification_audit (θα
+  δηλητηρίαζε το store της παραγωγής με αποφάσεις πειράματος).
 
 ## TRADEOFFS
 
@@ -467,6 +502,22 @@ CommonJS για χάρη του Nest.
   κατώφλι εντροπίας περνά, και κάθε token με ελληνικό γράμμα εξαιρείται από τη
   στρώση εντροπίας. Το acceptance είναι fixtures αληθινών emails
   (redactor.fixtures.spec.ts), όχι tests που επιβεβαιώνουν τα δικά μας regex.
+- Το sentPrompt ξαναφεύγει προς τρίτο πάροχο στο replay lab (D34),
+  ενδεχομένως άλλο μοντέλο ή upstream απ' αυτό που το είδε αρχικά. Το threat
+  model του D25 δεν αποκτά νέο asset — ό,τι φεύγει έχει ήδη φύγει και κάθεται
+  μόνιμα στο audit — αλλά ο κύκλος παρόχων που το βλέπουν μπορεί να πλατύνει
+  με ένα κλικ χειριστή. Αποδεκτό: το replay υπάρχει ακριβώς για να δοκιμάζονται
+  άλλα μοντέλα, αλλά είναι κανάλι εξόδου λογοκριμένου περιεχομένου ισοδύναμο
+  με το ζωντανό pipeline. Δεύτερο τίμημα: οι συγκρίσεις across PROMPT_VERSION
+  δεν είναι ελεγχόμενο πείραμα — ανάμεσα στο τότε και το τώρα μπορεί να
+  άλλαξαν και ρυθμίσεις και κώδικας μαζί· το run καταγράφει promptVersion και
+  settingsVersion και των δύο πλευρών ώστε η ανάγνωση να ξέρει τι συγκρίνει,
+  αλλά δεν μπορεί να απομονώσει τη μεταβλητή. Τρίτο: μία ακόμη ουρά, ένας
+  worker και δύο collections — μόνιμη επιφάνεια υποδομής για λειτουργία που
+  τρέχει σπάνια. Γνωστό όριο λειτουργίας: ένα run που κόπηκε σε σκληρό
+  τερματισμό μένει RUNNING για πάντα και μπλοκάρει κάθε επόμενο πείραμα με
+  409, μέχρι να παρέμβει χειριστής απευθείας στη Mongo — άμεση συνέπεια του
+  «κανένα resume/cancel στη v1».
 
 ## PHILOSOPHY
 

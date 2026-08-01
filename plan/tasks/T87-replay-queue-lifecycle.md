@@ -1,6 +1,6 @@
 # T87 — Replay lab: ουρά, corpus και κύκλος ζωής του run
 
-    Status: todo
+    Status: done
     Phase: 17
     depends_on: T86
     blocks: T88, T89

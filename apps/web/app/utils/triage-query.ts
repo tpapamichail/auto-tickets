@@ -151,7 +151,7 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
  * κρύβει δεδομένα χωρίς να το πει. Τα άκρα υπολογίζονται στη ζώνη του
  * χειριστή: αυτός διάλεξε «29 Ιουλίου», όχι «29 Ιουλίου UTC».
  */
-function dayBoundary(value: string, edge: 'start' | 'end'): string {
+export function dayBoundary(value: string, edge: 'start' | 'end'): string {
   if (!DATE_ONLY.test(value)) {
     return value;
   }

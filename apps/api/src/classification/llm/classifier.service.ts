@@ -578,14 +578,20 @@ function needsReview(reason: NeedsReviewReason, detail?: string): Decision {
     : { kind: 'NEEDS_REVIEW', reason, detail };
 }
 
-type ParseResult =
+export type ParseResult =
   { ok: true; value: ClassificationResult } | { ok: false; detail: string };
 
 /**
  * Το `detail` κρατά μόνο κωδικούς και ονόματα πεδίων — ποτέ τιμές από την
  * απάντηση, που μπορεί να περιέχουν περιεχόμενο του email.
+ *
+ * Εξαγόμενη για τον ίδιο λόγο με το {@link decideFromClassification}: το
+ * replay lab (D34, T88) κρίνει την απάντηση του υποψήφιου μοντέλου με **το
+ * ίδιο** parsing και το ίδιο schema. Δεύτερο αντίγραφο θα σήμαινε ότι το
+ * πείραμα δέχεται ή απορρίπτει απαντήσεις που η παραγωγή θα έκρινε αλλιώς —
+ * δηλαδή θα μετρούσε άλλο σύστημα.
  */
-function parseClassification(
+export function parseClassification(
   raw: string,
   departments: readonly DepartmentMapping[],
   skippedRules: readonly SkippedRule[],

@@ -1,6 +1,6 @@
 # T88 — Replay lab: η εκτέλεση του πειράματος ανά μήνυμα
 
-    Status: todo
+    Status: done
     Phase: 17
     depends_on: T87
     blocks: T90, T91

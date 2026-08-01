@@ -66,3 +66,61 @@ export const triageDefaultJobOptions: DefaultJobOptions = {
   removeOnComplete: { age: 86_400 },
   removeOnFail: false,
 };
+
+// ── Replay lab (D34, T87) ────────────────────────────────────────
+
+/**
+ * Όνομα του BullMQ queue του replay lab — **δική του ουρά**, στο ίδιο Redis
+ * (D34). Το triage δεν περιμένει ποτέ πίσω από πείραμα: το replay τρέχει σε
+ * έναν worker με concurrency 1, οπότε τα ζωντανά emails έχουν προτεραιότητα εξ
+ * ορισμού. Χρησιμοποιείται και ως job name, όπως στο triage.
+ */
+export const REPLAY_QUEUE_NAME = 'replay';
+
+/** DI token για το BullMQ `Queue` instance του replay queue. */
+export const REPLAY_QUEUE = Symbol('REPLAY_QUEUE');
+
+/**
+ * Payload ενός replay job. **Μόνο το id του run** — φίλτρα, candidate config
+ * και μετρητές ζουν στο `replay_runs` και είναι η πηγή αλήθειας· ένα αντίγραφό
+ * τους στο job θα μπορούσε να διαφωνήσει με το document. Καμία συμβολοσειρά
+ * email δεν ταξιδεύει εδώ, με τον ίδιο κανόνα του `TriageJobData`.
+ */
+export interface ReplayJobData {
+  runId: string;
+}
+
+/**
+ * `jobId` ανά run: δεύτερο επίπεδο dedup πάνω από τη μετάβαση
+ * `PENDING → RUNNING` του repository — δύο `add()` για το ίδιο run παράγουν
+ * ένα job, δωρεάν.
+ */
+export function replayJobId(runId: string): string {
+  return `replay-${runId}`;
+}
+
+/**
+ * **Ένας worker, ένα run τη φορά** (D34). Σταθερά και όχι
+ * `queueConcurrency`: το concurrency του triage ρυθμίζεται για throughput
+ * ζωντανών emails, ενώ αυτό εδώ είναι εγγύηση απομόνωσης — ένα πείραμα που
+ * τρέχει παράλληλα με άλλο διπλασιάζει τη χρέωση και μπερδεύει τους μετρητές.
+ */
+export const REPLAY_QUEUE_CONCURRENCY = 1;
+
+/**
+ * Default job options του replay queue.
+ *
+ * - `attempts: 1` — **καμία αυτόματη επανάληψη**, σε αντίθεση με το triage.
+ *   Ένα run που ξανάτρεχε από την αρχή θα ξαναχρέωνε ό,τι είχε ήδη τρέξει, και
+ *   ούτως ή άλλως η μετάβαση `PENDING → RUNNING` θα απέρριπτε τη δεύτερη
+ *   προσπάθεια (το run δεν είναι πια `PENDING`) — δηλαδή ένα σιωπηλό no-op που
+ *   μοιάζει με επανάληψη. Ένα κομμένο run ξαναπιάνεται **χειροκίνητα**, ως νέο
+ *   run· κανένα auto-resume στη v1 (D34, ρητά).
+ * - `removeOnFail: false` — ίδιος κανόνας με το triage: τίποτα δεν χάνεται
+ *   σιωπηλά.
+ */
+export const replayDefaultJobOptions: DefaultJobOptions = {
+  attempts: 1,
+  removeOnComplete: { age: 86_400 },
+  removeOnFail: false,
+};

@@ -287,6 +287,70 @@ describe('OpenRouterClient — temperature (D27)', () => {
   });
 });
 
+/**
+ * D34 (replay lab): το πείραμα τρέχει με **δικό του** μοντέλο και θερμοκρασία,
+ * που ζουν στο candidate snapshot του run και όχι στις ρυθμίσεις. Χωρίς
+ * override ανά αίτημα, ο replay executor θα έπρεπε είτε να πειράξει τις
+ * ζωντανές ρυθμίσεις (απαγορευμένο: πλήρης απομόνωση) είτε να γράψει δεύτερη
+ * υλοποίηση της κλήσης HTTP.
+ */
+describe('OpenRouterClient — overrides μοντέλου/θερμοκρασίας (D34)', () => {
+  interface ChatRequestBody {
+    model?: string;
+    temperature?: unknown;
+  }
+
+  function captureRequest(): { body: () => ChatRequestBody } {
+    let body = {} as ChatRequestBody;
+
+    nock(HOST)
+      .post(`${BASE_PATH}/chat/completions`)
+      .reply(function (_uri, requestBody) {
+        body = requestBody as unknown as ChatRequestBody;
+        return [200, completionBody()];
+      });
+
+    return { body: () => body };
+  }
+
+  it('στέλνει το μοντέλο και τη θερμοκρασία του αιτήματος, όχι των ρυθμίσεων', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient({ openRouterTemperature: 0.4 });
+    await client.complete({
+      ...PROMPT,
+      model: 'candidate/model-y',
+      temperature: 0.2,
+    });
+
+    expect(captured.body().model).toBe('candidate/model-y');
+    expect(captured.body().temperature).toBe(0.2);
+  });
+
+  it('στέλνει temperature 0 όταν το override είναι άκυρος αριθμός', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient({ openRouterTemperature: 0.4 });
+    await client.complete({
+      ...PROMPT,
+      model: 'candidate/model-y',
+      temperature: Number.NaN,
+    });
+
+    expect(captured.body().temperature).toBe(0);
+  });
+
+  it('χωρίς overrides μένουν οι ρυθμίσεις — καμία αλλαγή για το ζωντανό pipeline', async () => {
+    const captured = captureRequest();
+
+    const client = await createClient({ openRouterTemperature: 0.4 });
+    await client.complete(PROMPT);
+
+    expect(captured.body().model).toBe(MODEL);
+    expect(captured.body().temperature).toBe(0.4);
+  });
+});
+
 describe('OpenRouterClient — retries', () => {
   it('ξαναπροσπαθεί μετά από 429 και επιστρέφει το αποτέλεσμα της δεύτερης κλήσης', async () => {
     let calls = 0;

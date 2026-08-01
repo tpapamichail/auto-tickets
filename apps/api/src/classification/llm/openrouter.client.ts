@@ -62,6 +62,15 @@ export interface CompletionRequest {
   user: string;
   jsonSchema: object;
   schemaName?: string;
+  /**
+   * D34 (replay lab): το μοντέλο **αυτού** του αιτήματος, όταν δεν είναι αυτό
+   * των ρυθμίσεων. Το ζωντανό pipeline δεν το δίνει ποτέ — το candidate
+   * snapshot ενός πειράματος ναι, και είναι ο μόνος τρόπος να δοκιμαστεί άλλο
+   * μοντέλο χωρίς να πειραχτεί η ζωντανή ρύθμιση.
+   */
+  model?: string;
+  /** Ομοίως D34: η θερμοκρασία του πειράματος. Άκυρος αριθμός → `0` (D27). */
+  temperature?: number;
 }
 
 export interface CompletionResult {
@@ -217,7 +226,10 @@ export class OpenRouterClient {
     const response = await this.withRetries(() =>
       this.client.chat.completions.create(
         {
-          model: requireSetting(settings, 'openRouterModel'),
+          // Το override του D34 προηγείται της ρύθμισης — και μόνο τότε
+          // παρακάμπτεται το `requireSetting`: ένα πείραμα φέρνει το δικό του
+          // μοντέλο και δεν έχει λόγο να απαιτεί ρυθμισμένο ζωντανό μοντέλο.
+          model: request.model ?? requireSetting(settings, 'openRouterModel'),
           messages: [
             this.systemMessage(request.system, settings),
             { role: 'user', content: request.user },
@@ -228,7 +240,10 @@ export class OpenRouterClient {
           // isSupportRequest:true — με το default temperature 1.0 του API. Το
           // `strict: true` πιο κάτω εγγυάται τη ΜΟΡΦΗ της απάντησης, όχι το
           // ΠΕΡΙΕΧΟΜΕΝΟ· η αναπαραγωγιμότητα περνά από εδώ.
-          temperature: temperatureOf(settings),
+          temperature:
+            request.temperature === undefined
+              ? temperatureOf(settings)
+              : finiteOrZero(request.temperature),
           response_format: {
             type: 'json_schema',
             json_schema: {
@@ -340,7 +355,11 @@ export class OpenRouterClient {
  * που το D27 προσπαθεί να εξαλείψει.
  */
 function temperatureOf(settings: SettingsSnapshot): number {
-  const value = settings.openRouterTemperature;
+  return finiteOrZero(settings.openRouterTemperature);
+}
+
+/** Ο ίδιος κανόνας του D27 και για το override του αιτήματος (D34). */
+function finiteOrZero(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 

@@ -15,6 +15,7 @@ import { MetricsModule } from './metrics/metrics.module';
 import { PersistenceModule } from './persistence/persistence.module';
 import { PipelineModule } from './processing/pipeline.module';
 import { QueueModule } from './queue/queue.module';
+import { ReplayModule } from './replay/replay.module';
 import { ZohoModule } from './zoho/zoho.module';
 
 /** Λογάρει ένα αντικείμενο και επιστρέφει την παρσαρισμένη γραμμή JSON. */
@@ -164,6 +165,7 @@ describe('AppModule — σύνθεση', () => {
     ['HealthModule', HealthModule],
     ['MetricsModule', MetricsModule],
     ['AdminModule', AdminModule],
+    ['ReplayModule', ReplayModule],
   ])('φορτώνει το %s', (_name, module) => {
     expect(imports).toContain(module);
   });
