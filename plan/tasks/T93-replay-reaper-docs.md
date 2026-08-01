@@ -1,6 +1,6 @@
 # T93 — D35: τεκμηρίωση του reaper, ADR sync
 
-    Status: todo
+    Status: done
     Phase: 18
     depends_on: T92
     blocks: —

@@ -148,6 +148,13 @@ src/
     replay.processor.ts          # BullMQ worker, ουρά `replay` (concurrency 1)
     replay-executor.token.ts     # interface ReplayExecutor
     replay-executor.service.ts   # OpenRouter → decide, δικός του breaker
+    replay-reaper.service.ts     # D35 — @Cron κάθε 5': κλείνει σε FAILED κάθε
+                                  # run RUNNING/PENDING χωρίς πρόοδο πάνω από
+                                  # το κατώφλι του (updatedAt). Άλλο domain και
+                                  # άλλη collection από τον claim reaper του D9
+                                  # (ingestion/claim-reaper.service.ts) — δύο
+                                  # reapers, ίδιο μοτίβο (@Cron, conditional
+                                  # update), καμία κοινή γραμμή κώδικα.
 
   health/health.module.ts, health.controller.ts
   metrics/metrics.module.ts, metrics.service.ts, metrics.controller.ts
