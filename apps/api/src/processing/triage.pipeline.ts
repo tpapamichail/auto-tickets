@@ -3,7 +3,10 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { SettingsService } from '../config/settings.service';
 import { MetricsService } from '../metrics/metrics.service';
 import { ProcessedMessageRepository } from '../persistence/repositories/processed-message.repository';
-import { ProcessedMessage } from '../persistence/schemas/processed-message.schema';
+import {
+  ProcessedMessage,
+  ProcessedMessageStatus,
+} from '../persistence/schemas/processed-message.schema';
 import { MailMessageSummary, PipelineContext } from './pipeline.types';
 import { ActStage } from './stages/act.stage';
 import { DecisionOutcome } from './stages/decide.stage';
@@ -72,6 +75,12 @@ class StageError extends Error {
  * 2. `ProcessedMessageRepository.markStatus` — το `SKIPPED` γράφεται **μόνο**
  *    πάνω σε `CLAIMED`, με ατομικό φίλτρο στη Mongo· και το `FinalizeStage`
  *    δεν μετακινεί email του οποίου το status δεν γράφτηκε.
+ *
+ * **Και ένα τρίτο, που δρα νωρίτερα** (D36, T95): τα δύο παραπάνω απορρίπτουν
+ * την αργοπορημένη απόφαση — ο έλεγχος του {@link TriagePipeline.abandoned}
+ * φροντίζει να μην παραχθεί καν. Αν κάποιος έκλεισε το μήνυμα ενώ ο worker
+ * έτρεχε (claim reaper, ή `dismiss` του χειριστή), η pipeline σταματά πριν
+ * από την επόμενη χρεώσιμη ή εξωτερική κλήση, με `warn` και ομαλή έξοδο.
  */
 @Injectable()
 export class TriagePipeline implements OnModuleInit {
@@ -139,14 +148,19 @@ export class TriagePipeline implements OnModuleInit {
     };
 
     try {
-      await this.execute(ctx);
+      // Το status **αυτής** της στιγμής είναι η βάση σύγκρισης των ελέγχων
+      // ζωής (D36): αν αλλάξει ενώ τρέχουμε, το μήνυμα δεν είναι πια δικό μας.
+      await this.execute(ctx, record.status);
     } catch (error) {
       await this.markNeedsReview(ctx, error);
       throw error instanceof StageError ? error.cause : error;
     }
   }
 
-  private async execute(ctx: PipelineContext): Promise<void> {
+  private async execute(
+    ctx: PipelineContext,
+    claimedStatus: ProcessedMessageStatus,
+  ): Promise<void> {
     const content = await stage('fetchContent', () =>
       this.fetchContent.execute(ctx),
     );
@@ -157,11 +171,24 @@ export class TriagePipeline implements OnModuleInit {
 
     // Πρώτο match κερδίζει: αν ο κανόνας αποφάσισε, **καμία** κλήση στο LLM.
     const ruled = await stage('rules', () => this.rules.execute(ctx));
-    const outcome: DecisionOutcome =
-      ruled ?? (await stage('llm', () => this.llm.execute(ctx)));
+
+    let outcome: DecisionOutcome;
+
+    if (ruled !== null) {
+      outcome = ruled;
+    } else {
+      if (await this.abandoned(ctx, 'llm', claimedStatus)) {
+        return;
+      }
+      outcome = await stage('llm', () => this.llm.execute(ctx));
+    }
 
     ctx.decision = outcome.decision;
     ctx.decisionPath = outcome.decisionPath;
+
+    if (await this.abandoned(ctx, 'act', claimedStatus)) {
+      return;
+    }
 
     const actResult = await stage('act', () =>
       this.act.execute(ctx, outcome.decision),
@@ -175,6 +202,63 @@ export class TriagePipeline implements OnModuleInit {
       `[${ctx.zohoMessageId}] pipeline ολοκληρώθηκε: ` +
         `${outcome.decision.kind} path=${outcome.decisionPath}`,
     );
+  }
+
+  /**
+   * **Ο έλεγχος ζωής** (D36): ζει ακόμη το μήνυμα που πιάσαμε, ή το έκλεισε
+   * κάποιος άλλος ενώ τρέχαμε;
+   *
+   * **Πού μπαίνει και γιατί όχι σε κάθε stage.** Μία ανάγνωση της εγγραφής
+   * (~1ms) απέναντι σε μία **χρεώσιμη** κλήση παρόχου (`llm`) ή μία **εγγραφή
+   * στο Desk** (`act`) — εκεί και μόνο εκεί αγοράζει κάτι. Το `fetchContent`
+   * τρέχει αμέσως μετά την αρχική ανάγνωση της `run()` και είναι read-only
+   * προς το Mail· το `normalize` και το `rules` είναι τοπικά και φθηνά· το
+   * `finalize` το προστατεύει ήδη η σύμβαση του `markStatus` — δεν μετακινεί
+   * φάκελο όταν η μετάβαση δεν εφαρμόστηκε. Ένας έλεγχος σε αυτά θα πλήρωνε
+   * αναγνώσεις χωρίς να αποτρέπει τίποτα.
+   *
+   * **Το κριτήριο είναι «άλλαξε το status», όχι «δεν είναι CLAIMED».** Η
+   * επανάληψη του BullMQ (ως 5 προσπάθειες) ξεκινά από `NEEDS_REVIEW`, αφού
+   * την έγραψε η προηγούμενη αποτυχία· ένας έλεγχος «!== CLAIMED» θα
+   * μετέτρεπε **κάθε** retry σε σιωπηλό no-op και θα άφηνε μόνιμη κάθε
+   * παροδική αστοχία. Καμία λίστα τερματικών status δεν κωδικοποιείται εδώ:
+   * ό,τι κι αν προστεθεί αργότερα, η αλλαγή είναι αλλαγή. Το rerun του
+   * χειριστή (D33) περνά από `NEEDS_REVIEW → CLAIMED` **πριν** το enqueue,
+   * οπότε το δικό του πέρασμα βλέπει σταθερό `CLAIMED`.
+   *
+   * Η ανάγνωση τυλίγεται στο `stage()` του σταδίου που επρόκειτο να τρέξει:
+   * αν πέσει η Mongo, η αστοχία χρεώνεται εκεί που έγινε και ακολουθεί το
+   * κανονικό δίχτυ, αντί να μεταμφιεστεί σε αστοχία του `fetchContent`.
+   */
+  private async abandoned(
+    ctx: PipelineContext,
+    before: PipelineStage,
+    claimedStatus: ProcessedMessageStatus,
+  ): Promise<boolean> {
+    const current = await stage(before, async () => {
+      const record = await this.processedMessages.findByMessageId(
+        ctx.zohoMessageId,
+      );
+      return record?.status ?? null;
+    });
+
+    if (current === claimedStatus) {
+      return false;
+    }
+
+    // Ποτέ σιωπηλά — και ποτέ εγγραφή status: την αιτία την έχει ήδη γράψει
+    // όποιος έκλεισε το μήνυμα (ο reaper στο `lastError`, ο χειριστής στο
+    // ίχνος ενεργειών του D33). Ένα `NEEDS_REVIEW` από εδώ θα ανέσταινε στην
+    // ουρά του χειριστή μήνυμα που κάποιος έκλεισε επίτηδες.
+    this.logger.warn(
+      `[${ctx.zohoMessageId}] Η επεξεργασία εγκαταλείπεται πριν το στάδιο ` +
+        `${before}: το status άλλαξε από ${claimedStatus} σε ` +
+        `${current ?? 'ΑΓΝΩΣΤΟ (δεν υπάρχει εγγραφή)'} ενώ ο worker έτρεχε ` +
+        '(claim reaper ή ενέργεια χειριστή — D36). Καμία κλήση παρόχου, ' +
+        'καμία εγγραφή: την αιτία την έχει ήδη γράψει όποιος το έκλεισε.',
+    );
+
+    return true;
   }
 
   /**

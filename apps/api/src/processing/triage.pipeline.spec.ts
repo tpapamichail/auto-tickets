@@ -88,6 +88,13 @@ function createHarness(
     ruleOutcome?: DecisionOutcome | null;
     record?: ProcessedMessage | null;
     /**
+     * Τα status που βλέπουν οι **διαδοχικές** αναγνώσεις της εγγραφής: `[0]` η
+     * αρχική της `run()`, και μετά μία ανά έλεγχο ζωής (D36). Η τελευταία τιμή
+     * μένει για κάθε επόμενη ανάγνωση — έτσι ένα `['CLAIMED', 'FAILED']`
+     * περιγράφει «κάποιος το σκότωσε ενώ ο worker έτρεχε».
+     */
+    statusSequence?: readonly ProcessedMessage['status'][];
+    /**
      * Τιμές που θα επέστρεφε το `SettingsService.snapshot()` σε διαδοχικές
      * κλήσεις. Το T30 εγγυάται **ακριβώς μία** κλήση ανά job — άρα μόνο η
      * πρώτη τιμή πρέπει ποτέ να φανεί σε ένα stage, ό,τι κι αν θα επέστρεφε
@@ -98,11 +105,23 @@ function createHarness(
 ): Harness {
   const calls: string[] = [];
 
+  let reads = 0;
   const findByMessageId = jest.fn<Promise<ProcessedMessage | null>, [string]>(
-    () =>
-      Promise.resolve(
-        overrides.record === undefined ? claimRecord() : overrides.record,
-      ),
+    () => {
+      if (overrides.record !== undefined) {
+        return Promise.resolve(overrides.record);
+      }
+
+      const record = claimRecord();
+      const sequence = overrides.statusSequence;
+
+      if (sequence !== undefined) {
+        record.status = sequence[Math.min(reads, sequence.length - 1)];
+      }
+
+      reads += 1;
+      return Promise.resolve(record);
+    },
   );
   const markStatus = jest.fn<Promise<void>, [string, StatusPatch]>(() =>
     Promise.resolve(),
@@ -396,6 +415,188 @@ describe('TriagePipeline — σφάλμα σε stage', () => {
     expect(String(harness.markStatus.mock.calls[0][1].lastError)).not.toContain(
       'hunter2',
     );
+  });
+});
+
+/**
+ * **D36 / T95** — ο worker σέβεται τον reaper. Το περιστατικό της 2026-08-01:
+ * ο claim reaper χαρακτήρισε `FAILED` μήνυμα του οποίου ο worker ζούσε ακόμη
+ * (ο φορητός κοιμόταν, το `updatedAt` γερνούσε κανονικά), και ο worker
+ * ολοκλήρωσε **δεύτερη χρεωμένη** κλήση στον πάροχο για απόφαση που το
+ * `markStatus` απέρριψε τέσσερα δευτερόλεπτα αργότερα.
+ *
+ * Ο έλεγχος μπαίνει **μόνο** πριν από τα στάδια που κοστίζουν (`llm`) ή
+ * γράφουν προς τα έξω (`act`).
+ */
+describe('TriagePipeline — εγκατάλειψη μηνύματος που δεν είναι πια δικό μας (D36)', () => {
+  it('μήνυμα που γίνεται FAILED ενώ ο worker τρέχει δεν παράγει δεύτερη κλήση παρόχου', async () => {
+    const harness = createHarness({ statusSequence: ['CLAIMED', 'FAILED'] });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.llm).not.toHaveBeenCalled();
+    expect(harness.act).not.toHaveBeenCalled();
+    expect(harness.calls).toEqual(['fetchContent', 'normalize', 'rules']);
+  });
+
+  it('FAILED ανάμεσα στο llm και το act αφήνει το act ανέγγιχτο', async () => {
+    const harness = createHarness({
+      statusSequence: ['CLAIMED', 'CLAIMED', 'FAILED'],
+    });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.llm).toHaveBeenCalledTimes(1);
+    expect(harness.act).not.toHaveBeenCalled();
+    expect(harness.finalize).not.toHaveBeenCalled();
+  });
+
+  /** Ο έλεγχος είναι «άλλαξε το status», όχι «έγινε FAILED». */
+  it('εγκαταλείπει το ίδιο όταν άλλος worker το έγραψε SKIPPED', async () => {
+    const harness = createHarness({ statusSequence: ['CLAIMED', 'SKIPPED'] });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.llm).not.toHaveBeenCalled();
+    expect(harness.act).not.toHaveBeenCalled();
+  });
+
+  /** Το `dismiss` του χειριστή (D33) γράφει `SKIPPED` πάνω σε ζωντανό πέρασμα. */
+  it('εγκαταλείπει όταν ο χειριστής έκανε dismiss ενώ έτρεχε το πέρασμα', async () => {
+    const harness = createHarness({
+      statusSequence: ['CLAIMED', 'CLAIMED', 'SKIPPED'],
+    });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.act).not.toHaveBeenCalled();
+  });
+
+  it('δεν γράφει NEEDS_REVIEW και δεν αγγίζει καθόλου το status', async () => {
+    const harness = createHarness({ statusSequence: ['CLAIMED', 'FAILED'] });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.markStatus).not.toHaveBeenCalled();
+    expect(harness.recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('δεν πετά — το νεκρό μήνυμα δεν ξαναμπαίνει σε retry του BullMQ', async () => {
+    const harness = createHarness({ statusSequence: ['CLAIMED', 'FAILED'] });
+
+    await expect(harness.pipeline.run('msg-1')).resolves.toBeUndefined();
+  });
+
+  it('η εγκατάλειψη είναι ορατή: warn με το id, το στάδιο και την κατάσταση', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn');
+    const harness = createHarness({ statusSequence: ['CLAIMED', 'FAILED'] });
+
+    await harness.pipeline.run('msg-1');
+
+    const lines = warn.mock.calls.map((call) => String(call[0]));
+    expect(lines.some((line) => line.includes('msg-1'))).toBe(true);
+    expect(lines.some((line) => line.includes('llm'))).toBe(true);
+    expect(lines.some((line) => line.includes('FAILED'))).toBe(true);
+  });
+
+  it('μήνυμα που μένει CLAIMED σε όλη τη διαδρομή τρέχει ακριβώς όπως πριν', async () => {
+    const harness = createHarness({
+      statusSequence: ['CLAIMED', 'CLAIMED', 'CLAIMED'],
+    });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.calls).toEqual([
+      'fetchContent',
+      'normalize',
+      'rules',
+      'llm',
+      'act',
+      'finalize',
+    ]);
+  });
+
+  /**
+   * **Το rerun του χειριστή (D33) περνά από `CLAIMED`.** Ο `RerunExecutor`
+   * κάνει `applyOperatorAction({ from: 'NEEDS_REVIEW', to: 'CLAIMED' })`
+   * **πριν** βάλει το job στην ουρά — αλλιώς αυτός ο έλεγχος θα σκότωνε κάθε
+   * rerun. Ο στατικός έλεγχος κατοχυρώνει τη μετάβαση χωρίς να στήσει DI· το
+   * επόμενο test δείχνει ότι το πέρασμα του rerun τρέχει ως το τέλος.
+   */
+  it('ο RerunExecutor βάζει το μήνυμα σε CLAIMED πριν το enqueue', () => {
+    const source = readFileSync(
+      join(__dirname, '..', 'admin', 'actions', 'rerun.executor.ts'),
+      'utf8',
+    );
+
+    expect(source).toContain("to: 'CLAIMED'");
+  });
+
+  it('το πέρασμα του rerun δεν εγκαταλείπεται', async () => {
+    const harness = createHarness();
+    harness.pipeline.onModuleInit();
+
+    const handler = harness.setPipeline.mock.calls[0][0];
+    await handler({
+      data: { zohoMessageId: 'msg-1', forceFreshClassification: true },
+    } as never);
+
+    expect(harness.llm).toHaveBeenCalledTimes(1);
+    expect(harness.act).toHaveBeenCalledTimes(1);
+    expect(harness.finalize).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * **Η επανάληψη του BullMQ ξεκινά από `NEEDS_REVIEW`, όχι από `CLAIMED`.**
+   * Η πρώτη προσπάθεια που έσπασε άφησε το μήνυμα εκεί και ξαναπέταξε το
+   * σφάλμα ώστε το job να ξαναδοκιμαστεί (ως 5 φορές). Ένας έλεγχος «status
+   * !== CLAIMED» θα μετέτρεπε **κάθε** retry σε σιωπηλό no-op και θα άφηνε
+   * κάθε παροδική αστοχία μόνιμη — γι' αυτό ο έλεγχος είναι «άλλαξε το status
+   * από τότε που ξεκίνησε αυτό το πέρασμα».
+   */
+  it('η επανάληψη του BullMQ πάνω σε NEEDS_REVIEW τρέχει κανονικά', async () => {
+    const harness = createHarness({
+      statusSequence: ['NEEDS_REVIEW', 'NEEDS_REVIEW', 'NEEDS_REVIEW'],
+    });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.calls).toEqual([
+      'fetchContent',
+      'normalize',
+      'rules',
+      'llm',
+      'act',
+      'finalize',
+    ]);
+  });
+
+  it('αλλά εγκαταλείπει αν το μήνυμα πεθάνει στη μέση της επανάληψης', async () => {
+    const harness = createHarness({
+      statusSequence: ['NEEDS_REVIEW', 'FAILED'],
+    });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.llm).not.toHaveBeenCalled();
+    expect(harness.act).not.toHaveBeenCalled();
+  });
+
+  /** Ο έλεγχος μπαίνει όπου κοστίζει — τα φθηνά, τοπικά stages δεν πληρώνουν. */
+  it('δεν διαβάζει την εγγραφή πριν από κάθε stage: μία αρχική και δύο έλεγχοι', async () => {
+    const harness = createHarness();
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.findByMessageId).toHaveBeenCalledTimes(3);
+  });
+
+  it('όταν αποφασίσει κανόνας, ο έλεγχος του llm δεν γίνεται καν', async () => {
+    const harness = createHarness({ ruleOutcome: RULE_SKIP });
+
+    await harness.pipeline.run('msg-1');
+
+    expect(harness.findByMessageId).toHaveBeenCalledTimes(2);
   });
 });
 
