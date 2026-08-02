@@ -216,7 +216,9 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
 
       await service.reapStaleClaims();
 
-      expect(queueGetJobStateMock).toHaveBeenCalledWith(`mail-live-${jobState}`);
+      expect(queueGetJobStateMock).toHaveBeenCalledWith(
+        `mail-live-${jobState}`,
+      );
       expect(queueAddMock).not.toHaveBeenCalled();
 
       const stored = await model.findOne({ zohoMessageId: `live-${jobState}` });
