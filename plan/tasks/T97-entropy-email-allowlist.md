@@ -1,6 +1,6 @@
 # T97 — Η στρώση εντροπίας σβήνει διεύθυνση email των 20 χαρακτήρων
 
-    Status: todo
+    Status: done
     Phase: 12
     depends_on: T57, T61
     blocks: —
