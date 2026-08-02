@@ -447,6 +447,26 @@ describe('redact — στρώση 1β: entropy', () => {
 
     expect(result.hits.map((hit) => hit.type)).toEqual(['secret']);
   });
+
+  /**
+   * T97 — ζωντανό μήνυμα (2026-08-02, WordPress compromise report): ο
+   * πελάτης έδινε δύο διευθύνσεις επικοινωνίας στην ίδια γραμμή. Πριν το T97
+   * η `Johnkabou@gmail.com` (19 χαρακτήρες) περνούσε από τύχη ενώ η
+   * `Reanmarkop@gmail.com` (ακριβώς 20) γινόταν `[SECRET_1]`, το `verdict`
+   * γινόταν `degraded` και το ticket έπαιρνε ψευδώς το tag
+   * `contains-credentials`.
+   */
+  it('δεν λογοκρίνει διευθύνσεις email σε πρόταση με τηλέφωνα — μόνο phone hits (T97)', () => {
+    const text =
+      'να στειλετε email στα παρακάτω: 6943803044 6947174741 Johnkabou@gmail.com Reanmarkop@gmail.com Σας ευχαριστώ πολύ.';
+    const result = redact(text);
+
+    expect(textOf(result)).toBe(
+      'να στειλετε email στα παρακάτω: [PHONE_1] [PHONE_2] Johnkabou@gmail.com Reanmarkop@gmail.com Σας ευχαριστώ πολύ.',
+    );
+    expect(result.hits.map((hit) => hit.type)).toEqual(['phone', 'phone']);
+    expect(result.verdict).toBe('degraded');
+  });
 });
 
 describe('redact — στρώση 2: ελληνικά αναγνωριστικά με checksum (T57)', () => {

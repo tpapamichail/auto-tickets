@@ -195,6 +195,42 @@ describe('isHighEntropySecret — γειτονική στίξη', () => {
   });
 });
 
+/**
+ * T97 — μια διεύθυνση email δεν είναι τυχαία συμβολοσειρά και δεν ανήκει σε
+ * αυτή τη στρώση (D25, κενό 2: emails πελατών δεν αφαιρούνται). Πριν το T97
+ * η έκβαση εξαρτιόταν από το μήκος: `Johnkabou@gmail.com` (19) περνούσε από
+ * τύχη, `Reanmarkop@gmail.com` (ακριβώς 20) σβηνόταν.
+ */
+describe('isHighEntropySecret — διεύθυνση email (T97)', () => {
+  it('δεν σβήνει διεύθυνση email ακριβώς 20 χαρακτήρων', () => {
+    expect(isHighEntropySecret('Reanmarkop@gmail.com')).toBe(false);
+  });
+
+  it('δεν σβήνει διεύθυνση email 19 χαρακτήρων (μη-παλινδρόμηση)', () => {
+    expect(isHighEntropySecret('Johnkabou@gmail.com')).toBe(false);
+  });
+
+  it('δεν σβήνει μεγάλη διεύθυνση email με τελεία στο local part', () => {
+    expect(
+      isHighEntropySecret('dimitris.papadopoulos@mirrormirrorshop.gr'),
+    ).toBe(false);
+  });
+
+  it('εξακολουθεί να πιάνει τυχαίο μυστικό 20 χαρακτήρων', () => {
+    expect(isHighEntropySecret('Xk9$mPq2vTn7Zs1!aBcD')).toBe(true);
+  });
+});
+
+describe('findEntropySecret — διεύθυνση email με περιβάλλουσα στίξη (T97)', () => {
+  it('δεν σβήνει διεύθυνση email ακολουθούμενη από κόμμα', () => {
+    expect(findEntropySecret('Reanmarkop@gmail.com,')).toBe(null);
+  });
+
+  it('δεν σβήνει διεύθυνση email μέσα σε παρένθεση', () => {
+    expect(findEntropySecret('(Reanmarkop@gmail.com)')).toBe(null);
+  });
+});
+
 describe('findEntropySecret — το span αγνοεί τη στίξη', () => {
   it('επιστρέφει null για token που δεν είναι μυστικό', () => {
     expect(

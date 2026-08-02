@@ -41,6 +41,12 @@ const BOUNDARY_PATTERN = /^-{2,4}=_Part_|^--__/;
 const DKIM_PATTERN = /^v=\d+;\s*a=/i;
 const DOMAIN_OR_URL_PATTERN =
   /^(?:https?:\/\/\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?)$/i;
+/**
+ * Διεύθυνση email (T97): local part, `@`, domain με τουλάχιστον μία τελεία
+ * και TLD ≥2 γραμμάτων. Αγκυρωμένο στο ολόκληρο token — δεν αρκεί ένα `@`
+ * κάπου μέσα. Το `.` επιτρέπεται μέσα στο local part (`dimitris.papadopoulos`).
+ */
+const EMAIL_PATTERN = /^[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}$/i;
 /** Ελληνικό block Unicode (μονοτονικό + πολυτονικό). */
 const GREEK_LETTER_PATTERN = /[Ͱ-Ͽἀ-῿]/u;
 
@@ -118,8 +124,9 @@ function countCategories(token: string): number {
 /**
  * Allowlist γνωστών σχημάτων που ΔΕΝ είναι μυστικά παρότι μοιάζουν τυχαία:
  * UUID, git SHA, message-id, content-type boundary, DKIM/ARC signature,
- * domain/URL, και οτιδήποτε περιέχει ελληνικό γράμμα (σύνθετη ελληνική λέξη ή
- * πολυτονικό κείμενο έχει ψηλή εντροπία χωρίς να είναι τυχαίο).
+ * domain/URL, διεύθυνση email (T97, D25 κενό 2 — emails πελατών δεν
+ * αφαιρούνται), και οτιδήποτε περιέχει ελληνικό γράμμα (σύνθετη ελληνική λέξη
+ * ή πολυτονικό κείμενο έχει ψηλή εντροπία χωρίς να είναι τυχαίο).
  *
  * Οι έλεγχοι hex/base64 «χωρίς 3η κατηγορία» είναι ήδη καλυμμένοι από τον
  * κανόνα κατηγοριών παρακάτω — μένουν εδώ ρητά, με το ίδιο guard, ώστε να
@@ -143,6 +150,7 @@ function isAllowlisted(token: string): boolean {
   if (BOUNDARY_PATTERN.test(token)) return true;
   if (DKIM_PATTERN.test(token)) return true;
   if (DOMAIN_OR_URL_PATTERN.test(token)) return true;
+  if (EMAIL_PATTERN.test(token)) return true;
   return false;
 }
 
