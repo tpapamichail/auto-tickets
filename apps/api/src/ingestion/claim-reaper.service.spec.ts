@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
   getConnectionToken,
@@ -31,6 +32,7 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
   let model: Model<ProcessedMessageDocument>;
   let service: ClaimReaperService;
   let queueAddMock: jest.Mock;
+  let queueGetJobStateMock: jest.Mock;
 
   const claimInput = (overrides: Partial<ClaimInput> = {}): ClaimInput => ({
     zohoMessageId: 'msg-1',
@@ -56,6 +58,10 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
     mongod = await MongoMemoryServer.create();
     const uri = mongod.getUri();
     queueAddMock = jest.fn();
+    // Εξ ορισμού: κανένα job στην ουρά για κανένα μήνυμα — 'unknown' είναι η
+    // απάντηση του BullMQ όταν το jobId δεν υπάρχει καθόλου. Έτσι τα
+    // υπάρχοντα tests (χωρίς job ζωντανό) βλέπουν την ίδια συμπεριφορά με πριν.
+    queueGetJobStateMock = jest.fn().mockResolvedValue('unknown');
 
     const moduleRef = await Test.createTestingModule({
       imports: [MongooseModule.forRoot(uri), PersistenceModule],
@@ -73,7 +79,7 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
         },
         {
           provide: TRIAGE_QUEUE,
-          useValue: { add: queueAddMock },
+          useValue: { add: queueAddMock, getJobState: queueGetJobStateMock },
         },
       ],
     }).compile();
@@ -100,6 +106,7 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
   afterEach(async () => {
     await model.deleteMany({});
     queueAddMock.mockClear();
+    queueGetJobStateMock.mockReset().mockResolvedValue('unknown');
     jest.restoreAllMocks();
   });
 
@@ -196,5 +203,115 @@ describe('ClaimReaperService (integration, mongodb-memory-server)', () => {
     );
     const ok = await model.findOne({ zohoMessageId: 'ok-1' });
     expect(ok?.attempts).toBe(1);
+  });
+
+  // ── T94 / D36: ο reaper ρωτά την ουρά πριν θερίσει ──────────────────
+
+  it.each(['active', 'waiting', 'delayed'] as const)(
+    'δεν αγγίζει claim με job σε κατάσταση %s στην ουρά — καμία αύξηση attempts, κανένα queue.add, κανένα FAILED',
+    async (jobState) => {
+      await repository.claim(claimInput({ zohoMessageId: `live-${jobState}` }));
+      await setUpdatedAt(`live-${jobState}`, staleDate());
+      queueGetJobStateMock.mockResolvedValueOnce(jobState);
+
+      await service.reapStaleClaims();
+
+      expect(queueGetJobStateMock).toHaveBeenCalledWith(`mail-live-${jobState}`);
+      expect(queueAddMock).not.toHaveBeenCalled();
+
+      const stored = await model.findOne({ zohoMessageId: `live-${jobState}` });
+      expect(stored?.status).toBe('CLAIMED');
+      expect(stored?.attempts).toBe(0);
+    },
+  );
+
+  it('claim stale χωρίς job στην ουρά διατηρεί τη σημερινή συμπεριφορά (attempts++ και ξανα-enqueue)', async () => {
+    await repository.claim(claimInput({ zohoMessageId: 'no-job-1' }));
+    await setUpdatedAt('no-job-1', staleDate());
+    queueGetJobStateMock.mockResolvedValueOnce('unknown');
+
+    await service.reapStaleClaims();
+
+    expect(queueAddMock).toHaveBeenCalledWith(
+      TRIAGE_QUEUE_NAME,
+      { zohoMessageId: 'no-job-1' },
+      { jobId: 'mail-no-job-1' },
+    );
+    const stored = await model.findOne({ zohoMessageId: 'no-job-1' });
+    expect(stored?.status).toBe('CLAIMED');
+    expect(stored?.attempts).toBe(1);
+  });
+
+  it('όταν η ερώτηση στην ουρά πετάει, δεν αυξάνει attempts ούτε κάνει FAILED, log error, και τα υπόλοιπα του batch συνεχίζουν', async () => {
+    await repository.claim(claimInput({ zohoMessageId: 'queue-error-1' }));
+    await setUpdatedAt('queue-error-1', staleDate());
+    await repository.claim(claimInput({ zohoMessageId: 'queue-ok-1' }));
+    await setUpdatedAt('queue-ok-1', staleDate());
+
+    queueGetJobStateMock.mockImplementation((jobId: string) => {
+      if (jobId === 'mail-queue-error-1') {
+        return Promise.reject(new Error('Redis unreachable'));
+      }
+      return Promise.resolve('unknown');
+    });
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+    await expect(service.reapStaleClaims()).resolves.toBeUndefined();
+
+    const broken = await model.findOne({ zohoMessageId: 'queue-error-1' });
+    expect(broken?.status).toBe('CLAIMED');
+    expect(broken?.attempts).toBe(0);
+    expect(errorSpy).toHaveBeenCalled();
+
+    const ok = await model.findOne({ zohoMessageId: 'queue-ok-1' });
+    expect(ok?.attempts).toBe(1);
+    expect(queueAddMock).toHaveBeenCalledWith(
+      TRIAGE_QUEUE_NAME,
+      { zohoMessageId: 'queue-ok-1' },
+      { jobId: 'mail-queue-ok-1' },
+    );
+  });
+
+  it('το log line του κύκλου ξεχωρίζει βρεθέντα, ξανα-μπασμένα και ζωντανά-προσπερασμένα', async () => {
+    await repository.claim(claimInput({ zohoMessageId: 'log-reap-1' }));
+    await setUpdatedAt('log-reap-1', staleDate());
+    await repository.claim(claimInput({ zohoMessageId: 'log-live-1' }));
+    await setUpdatedAt('log-live-1', staleDate());
+
+    queueGetJobStateMock.mockImplementation((jobId: string) =>
+      Promise.resolve(jobId === 'mail-log-live-1' ? 'active' : 'unknown'),
+    );
+    const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+
+    await service.reapStaleClaims();
+
+    const summary = logSpy.mock.calls
+      .map((args) => String(args[0]))
+      .find((msg) => msg.includes('Claim reaper'));
+
+    expect(summary).toBeDefined();
+    expect(summary).toEqual(expect.stringContaining('βρέθηκαν 2'));
+    expect(summary).toEqual(expect.stringContaining('ξανα-μπήκαν 1'));
+    expect(summary).toEqual(expect.stringContaining('ζωντανά 1'));
+  });
+
+  it('regression (D36): claim με updatedAt δύο ωρών και ενεργό job δεν φτάνει ποτέ σε FAILED, όσους κύκλους reaper κι αν τρέξεις', async () => {
+    const zohoMessageId = 'd36-1785611782002141700';
+    await repository.claim(claimInput({ zohoMessageId }));
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await setUpdatedAt(zohoMessageId, twoHoursAgo);
+
+    // Το job τρέχει ακόμη — π.χ. μια αργή κλήση στον πάροχο πίσω από darkwake
+    // sleep, όπως στο περιστατικό.
+    queueGetJobStateMock.mockResolvedValue('active');
+
+    for (let cycle = 0; cycle < 6; cycle += 1) {
+      await service.reapStaleClaims();
+    }
+
+    expect(queueAddMock).not.toHaveBeenCalled();
+    const stored = await model.findOne({ zohoMessageId });
+    expect(stored?.status).toBe('CLAIMED');
+    expect(stored?.attempts).toBe(0);
   });
 });

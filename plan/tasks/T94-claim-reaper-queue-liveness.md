@@ -1,6 +1,6 @@
 # T94 — Ο claim reaper ρωτά την ουρά πριν θερίσει
 
-    Status: todo
+    Status: done
     Phase: 19
     depends_on: —
     blocks: T96

@@ -30,7 +30,16 @@ const REAP_BATCH_LIMIT = 100;
  * Κλείνει το κενό του claim-before-work (D9): αν το process πέσει ανάμεσα
  * σε `claim()` και `queue.add()`, το μήνυμα μένει `CLAIMED` για πάντα και
  * χάνεται σιωπηλά. Ο reaper τρέχει πιο αραιά από τον poller και ξανα-βάζει
- * στην ουρά ό,τι έχει μείνει `CLAIMED` πέρα από το κατώφλι.
+ * στην ουρά ό,τι έχει μείνει `CLAIMED` πέρα από το κατώφλι — **μόνο** αν δεν
+ * υπάρχει ήδη job να το δουλεύει (D36).
+ *
+ * Το κατώφλι `claimReaperStaleMinutes` μετρά wall-clock, όχι αν κάποιος
+ * δουλεύει το μήνυμα — τα δύο συμπίπτουν μόνο όσο ρολόι και process τρέχουν
+ * μαζί (π.χ. σε process suspend δεν συμπίπτουν). Γι' αυτό πριν από κάθε
+ * `incrementAttempts` ο reaper ρωτά το BullMQ (`isJobLive`) αν υπάρχει job σε
+ * `active`/`waiting`/`delayed` για το ίδιο `zohoMessageId`· αν ναι, το μήνυμα
+ * αργεί αλλά δεν είναι εγκαταλελειμμένο και προσπερνιέται αμετάβλητο. Το
+ * stalled detection του BullMQ μένει η δικλείδα από κάτω — δεν αντικαθίσταται.
  *
  * Το `jobId: zohoMessageId` στο ξανα-enqueue σημαίνει ότι αν το job
  * υπάρχει ήδη στην ουρά (π.χ. απλά καθυστερεί), το BullMQ το απορρίπτει
@@ -71,8 +80,36 @@ export class ClaimReaperService {
     );
 
     let reEnqueuedCount = 0;
+    let skippedLiveCount = 0;
 
     for (const message of staleMessages) {
+      // Το σήμα ζωής είναι η ουρά, όχι το ρολόι (D36): πριν αγγίξουμε
+      // attempts, ρωτάμε αν κάποιος worker δουλεύει αυτό το μήνυμα *τώρα*.
+      // Αναστρέψιμος έλεγχος πρώτα, μη αναστρέψιμο incrementAttempts μετά —
+      // ποτέ αντίστροφα.
+      let isLive: boolean;
+      try {
+        isLive = await this.isJobLive(message.zohoMessageId);
+      } catch (error) {
+        // Το Redis δεν απαντά: δεν μπορούμε να αποφασίσει αν το claim είναι
+        // εγκαταλελειμμένο ή απλώς αργεί. Δεν θερίζουμε στα τυφλά — ένα
+        // claim ορφανό θα είναι εξίσου ορφανό στον επόμενο κύκλο, ενώ ένα
+        // attempts++ πάνω σε άγνωστη κατάσταση δεν παίρνεται πίσω.
+        this.logger.error(
+          `Claim reaper: απέτυχε η ερώτηση στην ουρά για ${message.zohoMessageId} — προσπερνάω τον κύκλο.`,
+          error instanceof Error ? error.stack : String(error),
+        );
+        continue;
+      }
+
+      if (isLive) {
+        this.logger.debug(
+          `Claim reaper: ${message.zohoMessageId} έχει ενεργό job στην ουρά — προσπερνάω, δεν είναι εγκαταλελειμμένο.`,
+        );
+        skippedLiveCount += 1;
+        continue;
+      }
+
       try {
         const reEnqueued = await this.reapOne(
           message.zohoMessageId,
@@ -91,8 +128,21 @@ export class ClaimReaperService {
     }
 
     this.logger.log(
-      `Claim reaper: βρέθηκαν ${staleMessages.length} stale CLAIMED εγγραφές, ξανα-μπήκαν στην ουρά ${reEnqueuedCount}.`,
+      `Claim reaper: βρέθηκαν ${staleMessages.length} stale CLAIMED εγγραφές — ` +
+        `ξανα-μπήκαν ${reEnqueuedCount}, προσπεράστηκαν ως ζωντανά ${skippedLiveCount}.`,
     );
+  }
+
+  /**
+   * Ρωτά το BullMQ αν υπάρχει job για αυτό το μήνυμα σε κατάσταση που
+   * σημαίνει «κάποιος το δουλεύει ή θα το δουλέψει σύντομα» (D36). Το
+   * `jobId` είναι το ίδιο σχήμα με τον poller και το `reapOne` — αλλιώς θα
+   * ρωτούσαμε για λάθος κλειδί.
+   */
+  private async isJobLive(zohoMessageId: string): Promise<boolean> {
+    const jobId = `${TRIAGE_JOB_ID_PREFIX}${zohoMessageId}`;
+    const state = await this.queue.getJobState(jobId);
+    return state === 'active' || state === 'waiting' || state === 'delayed';
   }
 
   /**
