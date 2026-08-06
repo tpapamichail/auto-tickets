@@ -198,6 +198,29 @@ describe('parseMessageListQuery (T42)', () => {
       pageSize: 25,
     });
   });
+
+  /** D37/T99 — το φίλτρο δουλεύει και για SKIP και για NEEDS_REVIEW reasons. */
+  it('δέχεται reason SKIP και το μετατρέπει σε φίλτρο', () => {
+    expect(parseMessageListQuery({ reason: 'AUTO_SUBMITTED' })).toEqual({
+      reason: 'AUTO_SUBMITTED',
+      page: 1,
+      pageSize: 25,
+    });
+  });
+
+  it('δέχεται reason NEEDS_REVIEW το ίδιο — δεν είναι μόνο για SKIP', () => {
+    expect(parseMessageListQuery({ reason: 'LOW_CONFIDENCE' })).toEqual({
+      reason: 'LOW_CONFIDENCE',
+      page: 1,
+      pageSize: 25,
+    });
+  });
+
+  it('απορρίπτει με 422 άγνωστο reason αντί να το αγνοήσει σιωπηλά', () => {
+    expect(() => parseMessageListQuery({ reason: 'ΑΓΝΩΣΤΟ' })).toThrow(
+      UnprocessableEntityException,
+    );
+  });
 });
 
 describe('parseStatsQuery (T42)', () => {
@@ -274,6 +297,16 @@ describe('MessagesController (T42)', () => {
       });
     });
 
+    it('περνά το reason στο repository (D37/T99)', async () => {
+      await controller.list({ reason: 'AUTO_SUBMITTED' });
+
+      expect(list).toHaveBeenCalledWith({
+        reason: 'AUTO_SUBMITTED',
+        page: 1,
+        pageSize: 25,
+      });
+    });
+
     it('επιστρέφει items, total, page και pageSize', async () => {
       list.mockResolvedValue({ items: [buildMessage()], total: 42 });
 
@@ -339,6 +372,34 @@ describe('MessagesController (T42)', () => {
 
       expect(items[0].skippedRuleKey).toBe('promotional');
       expect(items[1].skippedRuleKey).toBeNull();
+    });
+
+    /**
+     * D37 — ο λόγος της απόφασης φεύγει και στο wire. Τα ιστορικά documents
+     * (πριν το D37) δεν έχουν τα πεδία και **κανένα backfill** δεν πρόκειται
+     * να τα γεμίσει: απαντούν `null` — «άγνωστος λόγος» — ποτέ `undefined`.
+     */
+    it('εκθέτει decisionReason και decisionDetail, null όταν λείπουν', async () => {
+      list.mockResolvedValue({
+        items: [
+          buildMessage({
+            status: 'SKIPPED',
+            decisionReason: 'AUTO_SUBMITTED',
+            decisionDetail: 'precedence',
+          }),
+          buildMessage({ zohoMessageId: 'msg-2' }),
+        ],
+        total: 2,
+      });
+
+      const { items } = await controller.list({});
+
+      expect(items[0].decisionReason).toBe('AUTO_SUBMITTED');
+      expect(items[0].decisionDetail).toBe('precedence');
+      expect(items[1].decisionReason).toBeNull();
+      expect(items[1].decisionDetail).toBeNull();
+      expect(Object.keys(items[1])).toContain('decisionReason');
+      expect(Object.keys(items[1])).toContain('decisionDetail');
     });
 
     /**

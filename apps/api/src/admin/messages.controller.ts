@@ -11,7 +11,9 @@ import {
   DECISION_PATHS,
   MESSAGE_LIST_DEFAULT_PAGE_SIZE,
   MESSAGE_LIST_MAX_PAGE_SIZE,
+  NEEDS_REVIEW_REASONS,
   PROCESSED_MESSAGE_STATUSES,
+  SKIP_REASONS,
   STATS_DEFAULT_HOURS,
   STATS_MAX_HOURS,
 } from '@auto-tickets/shared';
@@ -49,6 +51,9 @@ import { StatsService } from './stats.service';
  */
 const statusSchema = z.enum(PROCESSED_MESSAGE_STATUSES);
 const decisionPathSchema = z.enum(DECISION_PATHS);
+/** D37/T99 — ο λόγος της απόφασης είναι η ένωση των δύο closed enum. */
+const DECISION_REASONS = [...SKIP_REASONS, ...NEEDS_REVIEW_REASONS] as const;
+const reasonSchema = z.enum(DECISION_REASONS);
 
 /**
  * Το query του `GET /admin/messages` → φίλτρα του repository. Όλα τα σφάλματα
@@ -72,6 +77,13 @@ export function parseMessageListQuery(
     query.decisionPath,
     'decisionPath',
     DECISION_PATHS,
+    errors,
+  );
+  const reason = parseEnum(
+    reasonSchema,
+    query.reason,
+    'reason',
+    DECISION_REASONS,
     errors,
   );
   const q = stringOf(query.q);
@@ -107,6 +119,7 @@ export function parseMessageListQuery(
   return {
     ...(status !== undefined ? { status } : {}),
     ...(decisionPath !== undefined ? { decisionPath } : {}),
+    ...(reason !== undefined ? { reason } : {}),
     ...(q !== undefined ? { q } : {}),
     ...(from !== undefined ? { from } : {}),
     ...(to !== undefined ? { to } : {}),
@@ -192,6 +205,12 @@ function toListItem(message: ProcessedMessage): ProcessedMessageListItem {
     // ενεργές εγγραφές. Έτσι απαντούν σωστά χωρίς κανένα migration.
     deskWritesEnabled: message.deskWritesEnabled ?? true,
     skippedRuleKey: message.skippedRuleKey ?? null,
+    // D37 — ίδιο μοτίβο με το `skippedRuleKey ?? null`: τα documents που
+    // γράφτηκαν πριν την απόφαση δεν έχουν τα πεδία και δεν πρόκειται να τα
+    // αποκτήσουν (κανένα backfill). Απαντούν `null` — «άγνωστος λόγος» — και
+    // ποτέ `undefined` στο wire.
+    decisionReason: message.decisionReason ?? null,
+    decisionDetail: message.decisionDetail ?? null,
     decision: summarizeDecision(message.decision),
     createdAt: isoOf(message.createdAt),
     updatedAt: isoOf(message.updatedAt),

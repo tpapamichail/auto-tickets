@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import type {
+  DecisionReason,
   OperatorAction,
   OperatorActionOutcome,
   OperatorActionType,
@@ -53,6 +54,19 @@ export interface StatusPatch {
    * ώστε μια επανάληψη να μην κληρονομεί το κλειδί προηγούμενης απόπειρας.
    */
   skippedRuleKey?: string | null;
+  /**
+   * Ο λόγος της απόφασης (D37) — ο κωδικός του closed enum για κάθε `SKIP` και
+   * κάθε `NEEDS_REVIEW`. Ρητό `null` σε κάθε άλλη έκβαση, ίδιο μοτίβο με το
+   * `skippedRuleKey`: μια επανάληψη δεν κληρονομεί τον λόγο προηγούμενης
+   * απόπειρας.
+   */
+  decisionReason?: DecisionReason | null;
+  /**
+   * Ο κωδικός διάγνωσης δίπλα στον λόγο (D37) — **ποτέ περιεχόμενο email**.
+   * Ίδια σύμβαση `null` με το `decisionReason`, και `null` επίσης όταν η
+   * απόφαση δεν κουβαλά καθόλου `detail`.
+   */
+  decisionDetail?: string | null;
   deskTicketId?: string | null;
   lastError?: string | null;
   /**
@@ -126,6 +140,8 @@ export interface MessageListFilter {
   status?: ProcessedMessageStatus;
   /** Μόνο γνωστό μονοπάτι — το `null` δεν είναι φίλτρο, είναι απουσία. */
   decisionPath?: Exclude<DecisionPath, null>;
+  /** Ο λόγος της απόφασης (D37/T99) — closed enum, ίδιο μοτίβο με `decisionPath`. */
+  reason?: DecisionReason;
   /** Substring σε `subject` ή `fromAddress`, case-insensitive. */
   q?: string;
   from?: Date;
@@ -482,6 +498,10 @@ function buildListQuery(filter: MessageListFilter): Record<string, unknown> {
 
   if (filter.decisionPath !== undefined) {
     query.decisionPath = filter.decisionPath;
+  }
+
+  if (filter.reason !== undefined) {
+    query.decisionReason = filter.reason;
   }
 
   if (filter.from !== undefined || filter.to !== undefined) {

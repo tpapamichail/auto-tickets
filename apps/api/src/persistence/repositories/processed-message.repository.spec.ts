@@ -671,6 +671,60 @@ describe('ProcessedMessageRepository (integration, mongodb-memory-server)', () =
       expect(page.items.map((item) => item.zohoMessageId)).toEqual(['middle']);
     });
 
+    /** D37/T99 — το φίλτρο πατά στο decisionReason, όπως λέει το task file. */
+    it('φιλτράρει ανά reason (SKIP)', async () => {
+      await seedThree();
+      await repository.markStatus('newest', {
+        status: 'SKIPPED',
+        decisionReason: 'AUTO_SUBMITTED',
+      });
+
+      const page = await repository.list({
+        reason: 'AUTO_SUBMITTED',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['newest']);
+    });
+
+    it('φιλτράρει ανά reason NEEDS_REVIEW το ίδιο — δεν είναι μόνο για SKIP', async () => {
+      await seedThree();
+      await repository.markStatus('middle', {
+        status: 'NEEDS_REVIEW',
+        decisionReason: 'LOW_CONFIDENCE',
+      });
+
+      const page = await repository.list({
+        reason: 'LOW_CONFIDENCE',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['middle']);
+    });
+
+    it('reason μαζί με status τέμνονται, δεν αντικαθιστά το ένα το άλλο', async () => {
+      await seedThree();
+      await repository.markStatus('newest', {
+        status: 'SKIPPED',
+        decisionReason: 'AUTO_SUBMITTED',
+      });
+      await repository.markStatus('old', {
+        status: 'SKIPPED',
+        decisionReason: 'DROP_SENDER',
+      });
+
+      const page = await repository.list({
+        status: 'SKIPPED',
+        reason: 'AUTO_SUBMITTED',
+        page: 1,
+        pageSize: 25,
+      });
+
+      expect(page.items.map((item) => item.zohoMessageId)).toEqual(['newest']);
+    });
+
     it('φιλτράρει ανά receivedTime με from και to συμπεριληπτικά', async () => {
       await seedThree();
 

@@ -7,7 +7,12 @@ import {
   ProcessedMessageRepository,
   StatusPatch,
 } from '../../persistence/repositories/processed-message.repository';
-import { Decision, PipelineContext } from '../pipeline.types';
+import {
+  Decision,
+  NEEDS_REVIEW_REASONS,
+  PipelineContext,
+  SKIP_REASONS,
+} from '../pipeline.types';
 import { ActResult, ActStage, DispositionResult } from './act.stage';
 import { DecisionOutcome } from './decide.stage';
 import { FinalizeStage } from './finalize.stage';
@@ -143,6 +148,9 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
       decision: CLASSIFICATION,
       // Ρητό `null`: ό,τι δεν είναι SKIP με κανόνα καθαρίζει το πεδίο (D28).
       skippedRuleKey: null,
+      // Ίδια σύμβαση για τον λόγο (D37): το ticket δεν έχει λόγο.
+      decisionReason: null,
+      decisionDetail: null,
       deskTicketId: 'ticket-99',
       shadowMode: false,
       // D29 — ό,τι είπε το act stage, αυτούσιο.
@@ -269,6 +277,141 @@ describe('FinalizeStage — εγγραφή στο processed_messages', () => {
     expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
       status: 'NEEDS_REVIEW',
     });
+  });
+});
+
+/**
+ * D37 — ο λόγος της απόφασης παύει να ζει μόνο στα logs. Το finalize τον
+ * γράφει στο `processed_messages` για κάθε `SKIP` και κάθε `NEEDS_REVIEW`,
+ * με ρητό `null` παντού αλλού (ίδια σύμβαση με `decision`/`skippedRuleKey`:
+ * μια επανάληψη δεν κληρονομεί τον λόγο προηγούμενης απόπειρας).
+ */
+describe('FinalizeStage — decisionReason / decisionDetail (D37)', () => {
+  it('γράφει τον λόγο και τη διάγνωση ενός SKIP', async () => {
+    const harness = createHarness();
+
+    await harness.execute(
+      context(),
+      outcome({
+        kind: 'SKIP',
+        reason: 'AUTO_SUBMITTED',
+        detail: 'precedence',
+      }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'SKIPPED',
+      decisionReason: 'AUTO_SUBMITTED',
+      decisionDetail: 'precedence',
+    });
+  });
+
+  it('γράφει τον λόγο ενός NEEDS_REVIEW με decisionDetail null όταν δεν υπάρχει διάγνωση', async () => {
+    const harness = createHarness();
+
+    await harness.execute(
+      context(),
+      outcome({ kind: 'NEEDS_REVIEW', reason: 'LOW_CONFIDENCE' }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      status: 'NEEDS_REVIEW',
+      decisionReason: 'LOW_CONFIDENCE',
+      decisionDetail: null,
+    });
+  });
+
+  /** Ρητό `null` — ποτέ `undefined`, ποτέ κατάλοιπο προηγούμενης απόπειρας. */
+  it.each([
+    ['CREATE_TICKET', CREATE_TICKET],
+    [
+      'APPEND_TO_TICKET',
+      { kind: 'APPEND_TO_TICKET', deskTicketId: 'ticket-42' },
+    ],
+  ] as const)(
+    'καθαρίζει και τα δύο πεδία με ρητό null σε %s',
+    async (_case, decision) => {
+      const harness = createHarness();
+
+      await harness.execute(context(), outcome(decision), { executed: true });
+
+      const patch = harness.markStatus.mock.calls[0][1];
+      expect(patch.decisionReason).toBeNull();
+      expect(patch.decisionDetail).toBeNull();
+    },
+  );
+
+  /**
+   * Σε shadow mode η αλήθεια είναι τι **θα** γινόταν: ο λόγος διαβάζεται από
+   * το `wouldBe` του act stage, όχι από το `outcome.decision`.
+   */
+  it('γράφει τον λόγο του wouldBe σε shadow mode', async () => {
+    const harness = createHarness();
+
+    await harness.execute(context(), outcome(CREATE_TICKET), {
+      executed: false,
+      wouldBe: { kind: 'SKIP', reason: 'DROP_SENDER', detail: 'dropSenders' },
+    });
+
+    expect(harness.markStatus.mock.calls[0][1]).toMatchObject({
+      shadowMode: true,
+      decisionReason: 'DROP_SENDER',
+      decisionDetail: 'dropSenders',
+    });
+  });
+
+  /** Η εγγύηση του D37: κάθε κωδικός του closed enum γράφεται ως έχει. */
+  it.each(SKIP_REASONS)(
+    'γράφει τον κωδικό SKIP %s αυτούσιο',
+    async (reason) => {
+      const harness = createHarness();
+
+      await harness.execute(context(), outcome({ kind: 'SKIP', reason }), {
+        executed: true,
+      });
+
+      expect(harness.markStatus.mock.calls[0][1].decisionReason).toBe(reason);
+    },
+  );
+
+  it.each(NEEDS_REVIEW_REASONS)(
+    'γράφει τον κωδικό NEEDS_REVIEW %s αυτούσιο',
+    async (reason) => {
+      const harness = createHarness();
+
+      await harness.execute(
+        context(),
+        outcome({ kind: 'NEEDS_REVIEW', reason }),
+        { executed: true },
+      );
+
+      expect(harness.markStatus.mock.calls[0][1].decisionReason).toBe(reason);
+    },
+  );
+
+  /**
+   * Το πεδίο **δεν φιλτράρει τίποτα**: περνά αυτούσιο ό,τι έδωσε η pipeline.
+   * Η εγγύηση «ποτέ περιεχόμενο email» επιβάλλεται στην πηγή κάθε `detail`
+   * (κανόνες και `parseClassification`) — εδώ τεκμηριώνεται ότι το finalize
+   * δεν κόβει, δεν συντομεύει και δεν μεταφράζει.
+   */
+  it.each([
+    'schema_miss confidence',
+    'Precedence: bulk',
+    'x-autoreply',
+    'llmDepartmentConfidenceThreshold',
+  ])('περνά το detail «%s» αυτούσιο στο decisionDetail', async (detail) => {
+    const harness = createHarness();
+
+    await harness.execute(
+      context(),
+      outcome({ kind: 'NEEDS_REVIEW', reason: 'LLM_INVALID_OUTPUT', detail }),
+      { executed: true },
+    );
+
+    expect(harness.markStatus.mock.calls[0][1].decisionDetail).toBe(detail);
   });
 });
 

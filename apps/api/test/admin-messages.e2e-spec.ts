@@ -149,6 +149,7 @@ describe('Read-only endpoints του admin (e2e)', () => {
         status: 'NEEDS_REVIEW',
         decisionPath: 'LLM',
         decision: decision({ confidence: 0.42, category: 'billing' }),
+        decisionReason: 'LOW_CONFIDENCE',
         attempts: 2,
         lastError: 'χαμηλή βεβαιότητα',
         shadowMode: true,
@@ -161,6 +162,7 @@ describe('Read-only endpoints του admin (e2e)', () => {
         receivedTime: new Date('2026-07-22T10:00:00.000Z'),
         status: 'SKIPPED',
         decisionPath: 'RULE',
+        decisionReason: 'AUTO_SUBMITTED',
         attempts: 0,
         shadowMode: false,
       },
@@ -268,6 +270,55 @@ describe('Read-only endpoints του admin (e2e)', () => {
       expect(body.items.map((item) => item.zohoMessageId)).toEqual([
         'msg-skipped',
       ]);
+    });
+
+    /** D37/T99 — «δείξε μου όλα όσα κόπηκαν ως AUTO_SUBMITTED». */
+    it('φιλτράρει ανά reason SKIP', async () => {
+      await seed();
+
+      const body = (
+        await get('/admin/messages?reason=AUTO_SUBMITTED').expect(200)
+      ).body as MessageListView;
+
+      expect(body.items.map((item) => item.zohoMessageId)).toEqual([
+        'msg-skipped',
+      ]);
+    });
+
+    it('φιλτράρει ανά reason NEEDS_REVIEW το ίδιο — δεν είναι μόνο για SKIP', async () => {
+      await seed();
+
+      const body = (
+        await get('/admin/messages?reason=LOW_CONFIDENCE').expect(200)
+      ).body as MessageListView;
+
+      expect(body.items.map((item) => item.zohoMessageId)).toEqual([
+        'msg-review',
+      ]);
+    });
+
+    it('reason μαζί με status τέμνονται, δεν αντικαθιστά το ένα το άλλο', async () => {
+      await seed();
+
+      const matching = (
+        await get(
+          '/admin/messages?status=SKIPPED&reason=AUTO_SUBMITTED',
+        ).expect(200)
+      ).body as MessageListView;
+      const empty = (
+        await get(
+          '/admin/messages?status=NEEDS_REVIEW&reason=AUTO_SUBMITTED',
+        ).expect(200)
+      ).body as MessageListView;
+
+      expect(matching.items.map((item) => item.zohoMessageId)).toEqual([
+        'msg-skipped',
+      ]);
+      expect(empty.items).toEqual([]);
+    });
+
+    it('απορρίπτει με 422 άγνωστο reason', async () => {
+      await get('/admin/messages?reason=ΑΓΝΩΣΤΟ').expect(422);
     });
 
     it('φιλτράρει ανά εύρος receivedTime', async () => {
