@@ -77,6 +77,12 @@ export class FinalizeStage {
       // logs. Ρητό `null` παντού αλλού, με το ίδιο σκεπτικό του `decision`.
       skippedRuleKey:
         decision.kind === 'SKIP' ? (decision.skippedRuleKey ?? null) : null,
+      // D37 — ο **λόγος** της απόφασης παύει να ζει μόνο στη γραμμή του log.
+      // Διαβάζεται από το ίδιο `decision` με τα παραπάνω, άρα σε shadow mode
+      // από το `wouldBe`: εκεί η αλήθεια είναι τι *θα* γινόταν. Ρητό `null` σε
+      // ticket/append, με το ίδιο σκεπτικό του `skippedRuleKey`.
+      decisionReason: hasReason(decision) ? decision.reason : null,
+      decisionDetail: hasReason(decision) ? (decision.detail ?? null) : null,
       deskTicketId: actResult.deskTicketId ?? null,
       shadowMode,
       // D29 — από το `actResult` και **ποτέ** από τα `ctx.settings`: το
@@ -160,6 +166,17 @@ export class FinalizeStage {
       return { applied: [] };
     }
   }
+}
+
+/**
+ * Οι δύο εκβάσεις που κουβαλούν λόγο (D37). Type guard και όχι δύο ξεχωριστοί
+ * έλεγχοι, ώστε ο compiler να στενεύει το union και να μη χρειάζεται cast για
+ * να διαβαστούν τα `reason` / `detail`.
+ */
+function hasReason(
+  decision: Decision,
+): decision is Extract<Decision, { kind: 'SKIP' | 'NEEDS_REVIEW' }> {
+  return decision.kind === 'SKIP' || decision.kind === 'NEEDS_REVIEW';
 }
 
 /** Τι όντως έγινε με το μήνυμα, σε λέξεις που διαβάζει άνθρωπος (D24). */

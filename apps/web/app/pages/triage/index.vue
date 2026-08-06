@@ -10,6 +10,7 @@ import { useTriageStore } from '~/stores/triage';
 import { formatDateTime } from '~/utils/format';
 import {
   decisionPathLabel,
+  decisionReasonLabel,
   showsDeskWritesDisabledBadge,
 } from '~/utils/triage-display';
 import type { TriageFilters } from '~/utils/triage-query';
@@ -68,6 +69,7 @@ const columns: TableColumn<ProcessedMessageListItem>[] = [
   { accessorKey: 'subject', header: 'Θέμα' },
   { accessorKey: 'status', header: 'Έκβαση' },
   { accessorKey: 'decisionPath', header: 'Ποιος έκρινε' },
+  { id: 'reason', header: 'Λόγος' },
   { id: 'category', header: 'Κατηγορία' },
   { id: 'department', header: 'Τμήμα' },
   { id: 'ticket', header: 'Ticket' },
@@ -184,6 +186,35 @@ function onFilters(patch: Partial<TriageFilters>): void {
           :title="decisionPathLabel(row.original.decisionPath)"
         >
           {{ row.original.decisionPath ?? '—' }}
+        </span>
+      </template>
+
+      <!--
+        D37 — ο κωδικός ωμός (πάνω του πατά το φίλτρο και ο κανόνας που θα
+        αλλάξει ο χειριστής), η ελληνική ετικέτα ως tooltip. Η ένδειξη κόβεται
+        αντί να σπρώξει τη στήλη — ολόκληρη ζει στη λεπτομέρεια.
+      -->
+      <template #reason-cell="{ row }">
+        <span
+          class="flex max-w-56 items-center gap-1 text-sm"
+          data-testid="reason-cell"
+          :title="decisionReasonLabel(row.original.decisionReason)"
+        >
+          <template v-if="row.original.decisionReason">
+            <UBadge
+              color="neutral"
+              :label="row.original.decisionReason"
+              size="sm"
+              variant="subtle"
+            />
+            <span
+              v-if="row.original.decisionDetail"
+              class="truncate text-muted"
+            >
+              · {{ row.original.decisionDetail }}
+            </span>
+          </template>
+          <span v-else class="text-muted">—</span>
         </span>
       </template>
 

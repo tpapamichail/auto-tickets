@@ -386,6 +386,29 @@ diff `ReplayDiffTable.vue` — link στη λεπτομέρεια triage κάθ�
 με polling, όχι websocket (D22), και το polling ζει μόνο όσο υπάρχει run που
 τρέχει.
 
+## Ο λόγος της απόφασης (D37)
+
+Δύο πεδία στο `processed_messages`, γραμμένα από το `finalize` για κάθε
+`SKIP` και κάθε `NEEDS_REVIEW`, με ρητό `null` σε `CREATE_TICKET`/
+`APPEND_TO_TICKET` — ίδια σύμβαση με το `decision` και το `skippedRuleKey`:
+
+- `decisionReason` — ο κωδικός του closed enum (η ένωση `SKIP_REASONS` +
+  `NEEDS_REVIEW_REASONS`). Κλειδί ομαδοποίησης· πάνω του πατά το φίλτρο.
+- `decisionDetail` — κωδικός διάγνωσης ελεύθερης μορφής (όνομα header,
+  pattern ρύθμισης, `schema_miss …`). **Ποτέ περιεχόμενο email** — η εγγύηση
+  επιβάλλεται στην πηγή (κανόνες, `parseClassification`), εδώ απλώς ταξιδεύει
+  αυτούσιος στο wire.
+
+Χωρίς default σε κανένα από τα δύο: τα ιστορικά documents δεν αποκτούν πεδίο
+και διαβάζονται ως `null` («άγνωστος λόγος») — κανένα backfill, γιατί η
+πληροφορία δεν υπάρχει πουθενά να ανακτηθεί.
+
+`GET /admin/messages` παίρνει τρίτο query param `reason` (closed enum, άγνωστη
+τιμή → `422`), στο ίδιο μοτίβο με το `decisionPath`. Κανένα index στο
+`decisionReason`: το `decisionPath`, ίδιας τάξης φίλτρο, δεν έχει δικό του
+index (μόνο το `status` συμμετέχει σε compound index) — δεν εισάγεται νέο
+μοτίβο για ένα φίλτρο ίδιας τάξης.
+
 ## Κανόνες που ισχύουν παντού
 
 - Κάθε log line φέρει `zohoMessageId` ως correlation id.

@@ -69,6 +69,9 @@ function message(
     // δηλώνεται ρητά όπου κάποιο test τη χρειάζεται.
     deskWritesEnabled: true,
     skippedRuleKey: null,
+    // D37 — το wire κουβαλά πάντα τα δύο πεδία· «άγνωστος λόγος» είναι null.
+    decisionReason: null,
+    decisionDetail: null,
     decision: classification(),
     createdAt: null,
     updatedAt: null,
@@ -185,6 +188,54 @@ describe('DecisionCard — SKIPPED', () => {
     const text = wrapper.text();
     expect(text).toContain('Διαφημιστικό newsletter.');
     expect(text).toContain('audit');
+  });
+});
+
+describe('DecisionCard — ο λόγος της απόφασης (D37)', () => {
+  it('δείχνει την ελληνική ετικέτα, τον ωμό κωδικό και την ένδειξη', async () => {
+    const wrapper = await mount({
+      status: 'SKIPPED',
+      decisionPath: 'RULE',
+      decision: null,
+      decisionReason: 'AUTO_SUBMITTED',
+      decisionDetail: 'precedence',
+    });
+
+    const text = wrapper.text();
+
+    expect(wrapper.find('[data-testid="decision-reason"]').exists()).toBe(true);
+    expect(text).toContain('Αυτόματο ή μαζικό μήνυμα');
+    expect(text).toContain('AUTO_SUBMITTED');
+    expect(text).toContain('precedence');
+  });
+
+  it('χωρίς ένδειξη δεν υπάρχει καθόλου η γραμμή — ούτε παύλα', async () => {
+    const wrapper = await mount({
+      status: 'SKIPPED',
+      decisionPath: 'RULE',
+      decision: null,
+      decisionReason: 'DROP_SENDER',
+      decisionDetail: null,
+    });
+
+    expect(wrapper.find('[data-testid="decision-reason"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="decision-detail"]').exists()).toBe(false);
+  });
+
+  it('χωρίς λόγο δείχνει παύλα και λέει ότι είναι μήνυμα πριν την καταγραφή', async () => {
+    const wrapper = await mount({
+      status: 'SKIPPED',
+      decisionPath: 'RULE',
+      decision: null,
+      decisionReason: null,
+      decisionDetail: null,
+    });
+
+    const row = wrapper.find('[data-testid="decision-reason"]');
+
+    expect(row.exists()).toBe(true);
+    expect(row.text()).toContain('—');
+    expect(row.attributes('title')).toContain('πριν την καταγραφή');
   });
 });
 

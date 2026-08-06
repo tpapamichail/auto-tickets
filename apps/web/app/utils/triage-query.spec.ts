@@ -19,6 +19,7 @@ describe('parseTriageQuery', () => {
     expect(parseTriageQuery({})).toEqual({
       status: null,
       decisionPath: null,
+      reason: null,
       q: '',
       from: null,
       to: null,
@@ -47,12 +48,19 @@ describe('parseTriageQuery', () => {
     ).toEqual({
       status: 'TICKETED',
       decisionPath: 'LLM',
+      reason: null,
       q: 'τιμολόγιο',
       from: '2026-07-01',
       to: '2026-07-29',
       page: 3,
       pageSize: 50,
     });
+  });
+
+  it('διαβάζει το ?reason του λόγου απόφασης (D37)', () => {
+    expect(parseTriageQuery({ reason: 'AUTO_SUBMITTED' }).reason).toBe(
+      'AUTO_SUBMITTED',
+    );
   });
 
   it('κρατά άγνωστη τιμή enum αυτούσια — το API θα την απορρίψει με 422, δεν την πετάμε σιωπηλά', () => {
@@ -105,6 +113,7 @@ describe('toRouteQuery', () => {
     const original = filters({
       status: 'SKIPPED',
       decisionPath: 'RULE',
+      reason: 'BLOCKED_DOMAIN',
       q: 'domain',
       from: '2026-01-01',
       to: '2026-01-31',
@@ -161,6 +170,13 @@ describe('buildMessagesUrl', () => {
     expect(params.get('pageSize')).toBe('25');
   });
 
+  it('στέλνει τον λόγο ως ?reason στο api (D37/T99)', () => {
+    const url = buildMessagesUrl(filters({ reason: 'DROP_SENDER' }));
+    const params = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+
+    expect(params.get('reason')).toBe('DROP_SENDER');
+  });
+
   it('κωδικοποιεί το ελεύθερο κείμενο αντί να το βάλει ωμό στο URL', () => {
     const url = buildMessagesUrl(filters({ q: 'a&b=c' }));
     const params = new URLSearchParams(url.slice(url.indexOf('?') + 1));
@@ -180,5 +196,6 @@ describe('hasActiveFilters', () => {
     expect(hasActiveFilters(filters({ q: 'x' }))).toBe(true);
     expect(hasActiveFilters(filters({ from: '2026-07-01' }))).toBe(true);
     expect(hasActiveFilters(filters({ decisionPath: 'LLM' }))).toBe(true);
+    expect(hasActiveFilters(filters({ reason: 'LOW_CONFIDENCE' }))).toBe(true);
   });
 });

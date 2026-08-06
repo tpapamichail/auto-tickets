@@ -2,9 +2,12 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, SchemaTypes } from 'mongoose';
 import {
   DECISION_PATHS,
+  NEEDS_REVIEW_REASONS,
   OPERATOR_ACTION_OUTCOMES,
   OPERATOR_ACTION_TYPES,
   PROCESSED_MESSAGE_STATUSES,
+  SKIP_REASONS,
+  type DecisionReason,
   type OperatorActionOutcome,
   type OperatorActionType,
   type PersistedDecisionPath,
@@ -121,6 +124,34 @@ export class ProcessedMessage {
   @Prop({ type: String, required: false })
   skippedRuleKey?: string | null;
 
+  /**
+   * Ο **λόγος** της απόφασης (D37): ο κωδικός του closed enum που έγραψε το
+   * finalize για κάθε `SKIP` και κάθε `NEEDS_REVIEW`. Είναι το κλειδί
+   * ομαδοποίησης — πάνω του μετράμε και φιλτράρουμε — γι' αυτό και `enum`,
+   * ίδιο μοτίβο με το `decisionPath`.
+   *
+   * **Χωρίς default**, όπως το `skippedRuleKey`: τα υπάρχοντα documents δεν
+   * αποκτούν πεδίο (κανένα backfill — η πληροφορία δεν υπάρχει πουθενά για να
+   * ανακτηθεί) και η απουσία διαβάζεται σωστά ως «άγνωστος λόγος».
+   */
+  @Prop({
+    type: String,
+    required: false,
+    enum: [...SKIP_REASONS, ...NEEDS_REVIEW_REASONS, null],
+  })
+  decisionReason?: DecisionReason | null;
+
+  /**
+   * Ο κωδικός **διάγνωσης** δίπλα στον λόγο (D37): όνομα header, pattern
+   * ρύθμισης, `schema_miss …`. **Ποτέ περιεχόμενο email** — η εγγύηση
+   * επιβάλλεται στην πηγή κάθε `detail` (κανόνες, `parseClassification`).
+   *
+   * Χωρίς `enum`, σε αντίθεση με το `decisionReason`: είναι ελεύθερος κωδικός
+   * και όχι κλειδί ομαδοποίησης.
+   */
+  @Prop({ type: String, required: false })
+  decisionDetail?: string | null;
+
   @Prop({ type: String, default: null })
   deskTicketId!: string | null;
 
@@ -189,3 +220,8 @@ ProcessedMessageSchema.index({ status: 1, updatedAt: 1 });
 // στη μνήμη. Το σκέτο `receivedTime` (index του πεδίου) καλύπτει την
 // αφιλτράριστη προβολή.
 ProcessedMessageSchema.index({ status: 1, receivedTime: -1 });
+
+// D37/T99 — σκόπιμα ΧΩΡΙΣ index στο decisionReason: το decisionPath, το ίδιο
+// φίλτρο σήμερα (T42), δεν έχει δικό του index (μόνο το status συμμετέχει σε
+// index, συνδυασμένο με updatedAt/receivedTime) — δεν εισάγουμε νέο μοτίβο
+// για ένα φίλτρο ίδιας τάξης.

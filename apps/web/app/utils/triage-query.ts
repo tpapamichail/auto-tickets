@@ -1,4 +1,8 @@
-import type { DecisionPath, ProcessedMessageStatus } from '@auto-tickets/shared';
+import type {
+  DecisionPath,
+  DecisionReason,
+  ProcessedMessageStatus,
+} from '@auto-tickets/shared';
 import {
   MESSAGE_LIST_DEFAULT_PAGE_SIZE,
   MESSAGE_LIST_MAX_PAGE_SIZE,
@@ -7,13 +11,16 @@ import {
 /**
  * Τα φίλτρα της λίστας triage — **μία δομή, τρεις αναγνώσεις**: το URL, το
  * store και το query του `GET /admin/messages` μιλούν όλα με τα ίδια ονόματα
- * (`status`, `decisionPath`, `q`, `from`, `to`, `page`, `pageSize`). Έτσι ένας
+ * (`status`, `decisionPath`, `reason`, `q`, `from`, `to`, `page`, `pageSize`).
+ * Έτσι ένας
  * σύνδεσμος `/triage?status=NEEDS_REVIEW` από το dashboard δεν χρειάζεται
  * καμία μετάφραση, και το refresh/back κρατά ό,τι έβλεπε ο χειριστής.
  */
 export interface TriageFilters {
   status: ProcessedMessageStatus | null;
   decisionPath: DecisionPath | null;
+  /** Ο κωδικός του λόγου (D37) — closed enum, όπως τα δύο από πάνω. */
+  reason: DecisionReason | null;
   /** Substring σε `subject` ή `fromAddress` — κενό σημαίνει «χωρίς φίλτρο». */
   q: string;
   /** `YYYY-MM-DD` όπως το διάλεξε ο χρήστης (ή πλήρες ISO αν ήρθε έτσι). */
@@ -38,6 +45,7 @@ export type RouteQuery = Record<string, RouteQueryValue>;
 export const TRIAGE_DEFAULT_FILTERS: TriageFilters = {
   status: null,
   decisionPath: null,
+  reason: null,
   q: '',
   from: null,
   to: null,
@@ -96,6 +104,7 @@ export function parseTriageQuery(query: RouteQuery): TriageFilters {
   return {
     status: firstString(query.status) as ProcessedMessageStatus | null,
     decisionPath: firstString(query.decisionPath) as DecisionPath | null,
+    reason: firstString(query.reason) as DecisionReason | null,
     q: firstString(query.q) ?? '',
     from: firstString(query.from),
     to: firstString(query.to),
@@ -121,6 +130,9 @@ export function toRouteQuery(filters: TriageFilters): Record<string, string> {
   }
   if (filters.decisionPath !== null) {
     query.decisionPath = filters.decisionPath;
+  }
+  if (filters.reason !== null) {
+    query.reason = filters.reason;
   }
   if (filters.q !== '') {
     query.q = filters.q;
@@ -206,6 +218,7 @@ export function hasActiveFilters(filters: TriageFilters): boolean {
   return (
     filters.status !== null ||
     filters.decisionPath !== null ||
+    filters.reason !== null ||
     filters.q !== '' ||
     filters.from !== null ||
     filters.to !== null

@@ -10,9 +10,11 @@ import type {
   ClassificationCategory,
   ClassificationResult,
   DecisionPath,
+  NeedsReviewReason,
   OperatorAction,
   PersistedDecisionPath,
   ProcessedMessageStatus,
+  SkipReason,
 } from './message';
 import type {
   SettingKey,
@@ -264,6 +266,8 @@ export interface ShadowReport {
 export interface MessageListQuery {
   readonly status?: ProcessedMessageStatus;
   readonly decisionPath?: DecisionPath;
+  /** Ο λόγος της απόφασης (D37) — closed enum, όπως τα άλλα δύο. */
+  readonly reason?: DecisionReason;
   /** Substring σε `subject` **ή** `fromAddress`, case-insensitive. */
   readonly q?: string;
   /** ISO — κάτω/άνω όριο του `receivedTime` (συμπεριληπτικά). */
@@ -293,6 +297,13 @@ export interface MessageDecisionSummary {
   readonly confidence?: number;
 }
 
+/**
+ * Ο λόγος της απόφασης όπως αποθηκεύεται (D37) — η ένωση των δύο closed enum
+ * που ήδη ζουν στο `message.ts`. `null` σημαίνει είτε «δεν υπάρχει λόγος»
+ * (ticket / append) είτε «μήνυμα από πριν το D37».
+ */
+export type DecisionReason = SkipReason | NeedsReviewReason;
+
 /** Μια γραμμή της λίστας — **χωρίς** σώμα email (D23: δεν υπάρχει καν). */
 export interface ProcessedMessageListItem {
   readonly zohoMessageId: string;
@@ -318,6 +329,10 @@ export interface ProcessedMessageListItem {
   readonly deskWritesEnabled: boolean;
   /** Ο κανόνας τακτοποίησης που εφαρμόστηκε σε SKIPPED (D28) — αλλιώς `null`. */
   readonly skippedRuleKey: string | null;
+  /** Ο κωδικός του λόγου (D37) — closed enum, πάνω του πατά το φίλτρο. */
+  readonly decisionReason: DecisionReason | null;
+  /** Κωδικός διάγνωσης· ποτέ περιεχόμενο email (D37). */
+  readonly decisionDetail: string | null;
   /** `null` όταν δεν υπάρχει απόφαση ακόμη. */
   readonly decision: MessageDecisionSummary | null;
   /** ISO. */

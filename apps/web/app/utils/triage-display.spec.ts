@@ -1,14 +1,20 @@
 import type {
   ClassificationAuditView,
   ClassificationResult,
+  DecisionReason,
   ProcessedMessageDetail,
   ProcessedMessageStatus,
 } from '@auto-tickets/shared';
-import { PROCESSED_MESSAGE_STATUSES } from '@auto-tickets/shared';
+import {
+  NEEDS_REVIEW_REASONS,
+  PROCESSED_MESSAGE_STATUSES,
+  SKIP_REASONS,
+} from '@auto-tickets/shared';
 import { describe, expect, it } from 'vitest';
 
 import {
   decisionPathLabel,
+  decisionReasonLabel,
   deskTicketMissingReason,
   destinationFolder,
   explainDecision,
@@ -79,6 +85,9 @@ function message(
     // δηλώνεται ρητά όπου κάποιο test τη χρειάζεται.
     deskWritesEnabled: true,
     skippedRuleKey: null,
+    // D37 — το wire κουβαλά πάντα τα δύο πεδία· «άγνωστος λόγος» είναι null.
+    decisionReason: null,
+    decisionDetail: null,
     decision: classification(),
     createdAt: null,
     updatedAt: null,
@@ -124,6 +133,37 @@ describe('decisionPathLabel', () => {
 
   it('λέει ρητά ότι δεν έχει ληφθεί απόφαση όταν λείπει το μονοπάτι', () => {
     expect(decisionPathLabel(null)).not.toBe('');
+  });
+});
+
+describe('decisionReasonLabel (D37)', () => {
+  it('κάθε κωδικός των δύο enum έχει δική του ελληνική ετικέτα — κανένας ξεχασμένος', () => {
+    for (const reason of [...SKIP_REASONS, ...NEEDS_REVIEW_REASONS]) {
+      const label = decisionReasonLabel(reason);
+
+      expect(label).not.toBe('');
+      // Ίση με τον κωδικό σημαίνει «έπεσε στο fallback»: νέος κωδικός στο api
+      // πρέπει να σπάει εδώ, όχι να περνά σιωπηλά ως ωμό enum στην οθόνη.
+      expect(label).not.toBe(reason);
+    }
+  });
+
+  it('ονομάζει με ανθρώπινα λόγια τους λόγους που βλέπει πιο συχνά ο χειριστής', () => {
+    expect(decisionReasonLabel('AUTO_SUBMITTED')).toContain('Αυτόματο');
+    expect(decisionReasonLabel('LOW_CONFIDENCE')).toContain('βεβαιότητα');
+    expect(decisionReasonLabel('CONTAINS_CREDENTIALS')).toContain(
+      'διαπιστευτήρια',
+    );
+  });
+
+  it('χωρίς λόγο δείχνει παύλα — τα μηνύματα πριν το D37 δεν έχουν πεδίο', () => {
+    expect(decisionReasonLabel(null)).toBe('—');
+  });
+
+  it('άγνωστος κωδικός επιστρέφεται αυτούσιος — το UI δεν εξαφανίζει πληροφορία', () => {
+    expect(
+      decisionReasonLabel('SOMETHING_NEW' as unknown as DecisionReason),
+    ).toBe('SOMETHING_NEW');
   });
 });
 

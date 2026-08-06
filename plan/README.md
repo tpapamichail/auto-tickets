@@ -69,6 +69,11 @@ lab μέχρι χειροκίνητη παρέμβαση στη Mongo. Ο `Repla
 ο processor σταματά όταν το run που εκτελεί δεν είναι πια `RUNNING`. Cancel
 χειριστή και resume παραμένουν εκτός.
 
+**Η Φάση 19 (T98–T101) είναι `done`** (2026-08-06, D37): ο λόγος κάθε SKIP
+και NEEDS_REVIEW γράφεται πλέον στο `processed_messages` (`decisionReason` +
+`decisionDetail`), φιλτράρεται στο `GET /admin/messages` και φαίνεται στο
+Triage Explorer· χωρίς backfill — τα μηνύματα πριν την αλλαγή δείχνουν `—`.
+
 ## Γράφημα εξαρτήσεων
 
 ```mermaid
@@ -335,6 +340,24 @@ graph TD
 παράλληλα, γιατί το runbook πρέπει να γράψει το **πραγματικό** κατώφλι που
 επέλεξε το T92.
 
+### Φάση 19 — ο λόγος της απόφασης γράφεται στη Mongo (D37)
+
+```mermaid
+graph TD
+  T98[T98 persistence + wire] --> T99[T99 φίλτρο reason]
+  T98 --> T100[T100 UI: λεπτομέρεια, λίστα, φίλτρο]
+  T99 --> T100
+  T99 --> T101[T101 docs + ADR sync]
+  T100 --> T101
+```
+
+Το T98 μόνο του: τα δύο πεδία στο `processed_messages`, στο shared και στο
+`finalize`, χωρίς φίλτρο ούτε UI. Το T99 (`GET /admin/messages` + repository +
+index) καταναλώνει τον τύπο `DecisionReason` που πρόσθεσε το T98 — σειριακά
+μετά. Το T100 (`apps/web`) εξαρτάται από τα δύο πεδία (T98) και το query
+param (T99) για να τα δείξει. Το T101 είναι καθαρή τεκμηρίωση (μόνο `.md`),
+μετά το πράσινο τέλος και των τριών.
+
 ## Waves — τι τρέχει παράλληλα
 
 Κάθε wave ξεκινά μόνο όταν ολοκληρωθεί το προηγούμενο. Μέσα στο wave, όλα
@@ -391,6 +414,10 @@ graph TD
 | **47** | T90, T91 | UI `/replay` (`apps/web`) ↔ D34 docs (μόνο `.md`) — χωρίς κοινά αρχεία |
 | **48** | T92 | Ο reaper των κολλημένων run + ο έλεγχος εγκατάλειψης στον processor — μόνο του |
 | **49** | T93 | D35 + runbook + ADR sync — μετά το T92, γιατί γράφει το πραγματικό κατώφλι |
+| **50** | T98 | `decisionReason` + `decisionDetail`: persistence και wire — θεμέλιο της Φάσης 19, μόνο του |
+| **51** | T99 | Φίλτρο `reason` στο `GET /admin/messages` — καταναλώνει τον τύπο του T98 |
+| **52** | T100 | Triage Explorer: λεπτομέρεια, λίστα, φίλτρο (`apps/web`) — μετά τα πεδία (T98) και το query param (T99) |
+| **53** | T101 | Τεκμηρίωση Φάσης 19 + ADR sync (D37), μετά το πράσινο τέλος όλων |
 
 > Τα T29/T30 σχεδιάστηκαν παράλληλα αλλά έτρεξαν σειριακά: δεν έχουν κοινά
 > αρχεία, όμως τρέχουν και τα δύο `pnpm test` στο ίδιο working tree, οπότε
@@ -493,6 +520,10 @@ graph TD
 | T91 | D34 και τεκμηρίωση του replay lab, ADR sync | 17 | T88, T89, T90 |
 | T92 | Replay lab: reaper κολλημένων run | 18 | T87, T89 |
 | T93 | D35 και τεκμηρίωση του reaper, ADR sync | 18 | T92 |
+| T98 | `decisionReason` + `decisionDetail`: persistence και wire | 19 | — |
+| T99 | Φίλτρο ανά λόγο στο `GET /admin/messages` | 19 | T98 |
+| T100 | Ο λόγος στο Triage Explorer: λεπτομέρεια, λίστα, φίλτρο | 19 | T98, T99 |
+| T101 | Τεκμηρίωση του D37 και συγχρονισμός ADR | 19 | T98, T99, T100 |
 
 ## Ανοιχτά blockers
 
