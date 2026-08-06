@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import { formatPercent } from '~/utils/format';
 import {
   decisionPathLabel,
+  decisionReasonLabel,
   deskTicketMissingReason,
   explainDecision,
 } from '~/utils/triage-display';
@@ -85,6 +86,37 @@ const TONE_COLOR = {
       variant="subtle"
       class="mb-4"
     />
+
+    <!--
+      D37 — ο καταγεγραμμένος λόγος, δίπλα στο «ποιος έκρινε» της κεφαλίδας.
+      Έξω από το `v-if` της ταξινόμησης επίτηδες: τα rule skips δεν έχουν
+      καθόλου ταξινόμηση, κι είναι ακριβώς αυτά που ρωτά ο χειριστής.
+    -->
+    <dl class="mb-4 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+      <div
+        data-testid="decision-reason"
+        :title="
+          message.decisionReason === null
+            ? 'Χωρίς καταγεγραμμένο λόγο: έκβαση που δεν έχει λόγο (ticket) ή μήνυμα πριν την καταγραφή λόγου (D37).'
+            : undefined
+        "
+      >
+        <dt class="text-xs text-muted">Λόγος</dt>
+        <dd class="font-medium">
+          {{ decisionReasonLabel(message.decisionReason) }}
+          <code v-if="message.decisionReason" class="text-xs text-muted">
+            {{ message.decisionReason }}
+          </code>
+        </dd>
+      </div>
+      <!-- Καμία παύλα εδώ: «δεν υπάρχει ένδειξη» δεν είναι πληροφορία. -->
+      <div v-if="message.decisionDetail" data-testid="decision-detail">
+        <dt class="text-xs text-muted">Ένδειξη</dt>
+        <dd class="font-medium break-all">
+          <code class="text-xs">{{ message.decisionDetail }}</code>
+        </dd>
+      </div>
+    </dl>
 
     <div v-if="explanation.classification" class="space-y-4">
       <p

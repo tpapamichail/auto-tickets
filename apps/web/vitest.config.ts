@@ -20,7 +20,11 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           include: ['{app,server}/**/*.spec.ts'],
-          exclude: ['**/node_modules/**', 'app/components/**/*.spec.ts'],
+          exclude: [
+            '**/node_modules/**',
+            'app/components/**/*.spec.ts',
+            'app/pages/**/*.spec.ts',
+          ],
           globals: false,
         },
         resolve: {

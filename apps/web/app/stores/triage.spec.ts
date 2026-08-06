@@ -29,6 +29,9 @@ function listItem(
     // δηλώνεται ρητά όπου κάποιο test τη χρειάζεται.
     deskWritesEnabled: true,
     skippedRuleKey: null,
+    // D37 — το wire κουβαλά πάντα τα δύο πεδία· «άγνωστος λόγος» είναι null.
+    decisionReason: null,
+    decisionDetail: null,
     decision: { category: 'hosting', department: 'support', confidence: 0.9 },
     createdAt: '2026-07-29T09:00:01.000Z',
     updatedAt: '2026-07-29T09:00:02.000Z',
@@ -168,6 +171,23 @@ describe('useTriageStore — η λίστα', () => {
     await Promise.resolve();
 
     expect(calls).toHaveLength(1);
+  });
+
+  it('D37 — ο λόγος ταξιδεύει ως ?reason στο api και ξαναφορτώνει όταν αλλάξει', async () => {
+    stubFetch();
+    const store = useTriageStore();
+
+    store.setFilter({ reason: 'AUTO_SUBMITTED' });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(lastQuery().get('reason')).toBe('AUTO_SUBMITTED');
+    expect(store.routeQuery.reason).toBe('AUTO_SUBMITTED');
+
+    store.applyRouteQuery({ reason: 'DROP_SENDER' });
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    expect(store.filters.reason).toBe('DROP_SENDER');
+    expect(lastQuery().get('reason')).toBe('DROP_SENDER');
   });
 
   it('συγχρονίζει και το πεδίο αναζήτησης από το URL', () => {

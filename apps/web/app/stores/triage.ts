@@ -556,6 +556,7 @@ function sameFilters(a: TriageFilters, b: TriageFilters): boolean {
   return (
     a.status === b.status &&
     a.decisionPath === b.decisionPath &&
+    a.reason === b.reason &&
     a.q === b.q &&
     a.from === b.from &&
     a.to === b.to &&

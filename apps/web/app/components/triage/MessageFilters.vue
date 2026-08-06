@@ -1,9 +1,22 @@
 <script setup lang="ts">
-import type { DecisionPath, ProcessedMessageStatus } from '@auto-tickets/shared';
-import { DECISION_PATHS, PROCESSED_MESSAGE_STATUSES } from '@auto-tickets/shared';
+import type {
+  DecisionPath,
+  DecisionReason,
+  ProcessedMessageStatus,
+} from '@auto-tickets/shared';
+import {
+  DECISION_PATHS,
+  NEEDS_REVIEW_REASONS,
+  PROCESSED_MESSAGE_STATUSES,
+  SKIP_REASONS,
+} from '@auto-tickets/shared';
 import { computed } from 'vue';
 
-import { decisionPathLabel, statusMeta } from '~/utils/triage-display';
+import {
+  decisionPathLabel,
+  decisionReasonLabel,
+  statusMeta,
+} from '~/utils/triage-display';
 import { hasActiveFilters, type TriageFilters } from '~/utils/triage-query';
 
 /**
@@ -42,6 +55,18 @@ const decisionPathItems = computed(() => [
   })),
 ]);
 
+/**
+ * D37 — και τα δύο enum μαζί, με τη σειρά που τα γράφει το `shared`: πρώτα οι
+ * λόγοι απόρριψης, μετά οι λόγοι ανθρώπινης κρίσης.
+ */
+const reasonItems = computed(() => [
+  { label: 'Όλοι οι λόγοι', value: ALL },
+  ...[...SKIP_REASONS, ...NEEDS_REVIEW_REASONS].map((reason) => ({
+    label: decisionReasonLabel(reason),
+    value: reason as string,
+  })),
+]);
+
 const isFiltered = computed(() => hasActiveFilters(props.filters));
 
 function onStatus(value: string): void {
@@ -53,6 +78,12 @@ function onStatus(value: string): void {
 function onDecisionPath(value: string): void {
   emit('update:filters', {
     decisionPath: value === ALL ? null : (value as DecisionPath),
+  });
+}
+
+function onReason(value: string): void {
+  emit('update:filters', {
+    reason: value === ALL ? null : (value as DecisionReason),
   });
 }
 
@@ -88,6 +119,15 @@ function onDate(field: 'from' | 'to', value: string): void {
         :model-value="filters.decisionPath ?? ALL"
         class="w-56"
         @update:model-value="onDecisionPath(String($event))"
+      />
+    </UFormField>
+
+    <UFormField label="Λόγος">
+      <USelect
+        :items="reasonItems"
+        :model-value="filters.reason ?? ALL"
+        class="w-56"
+        @update:model-value="onReason(String($event))"
       />
     </UFormField>
 

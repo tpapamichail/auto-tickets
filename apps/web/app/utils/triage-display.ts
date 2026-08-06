@@ -1,5 +1,6 @@
 import type {
   ClassificationResult,
+  DecisionReason,
   PersistedDecisionPath,
   ProcessedMessageDetail,
   ProcessedMessageStatus,
@@ -101,6 +102,42 @@ export function decisionPathLabel(path: PersistedDecisionPath): string {
   }
 
   return DECISION_PATH_LABEL[path] ?? String(path);
+}
+
+/**
+ * D37 — ο κωδικός του λόγου σε ανθρώπινα ελληνικά. Ο τύπος `Record` πάνω στα
+ * δύο closed enum είναι το συμβόλαιο: ένας νέος κωδικός στο api σπάει τον
+ * typecheck εδώ αντί να φτάσει άγλωσσος στην οθόνη.
+ */
+const DECISION_REASON_LABEL: Record<DecisionReason, string> = {
+  AUTO_SUBMITTED: 'Αυτόματο ή μαζικό μήνυμα',
+  DROP_SENDER: 'Αποστολέας σε λίστα απόρριψης',
+  BLOCKED_DOMAIN: 'Domain σε λίστα αποκλεισμού',
+  NOT_SUPPORT_REQUEST: 'Δεν είναι αίτημα υποστήριξης',
+  LOW_CONFIDENCE: 'Χαμηλή βεβαιότητα του μοντέλου',
+  LOW_DEPARTMENT_CONFIDENCE: 'Χαμηλή βεβαιότητα για το τμήμα',
+  LLM_UNAVAILABLE: 'Το μοντέλο δεν ήταν διαθέσιμο',
+  LLM_INVALID_OUTPUT: 'Άκυρη απάντηση του μοντέλου',
+  LLM_ERROR: 'Σφάλμα του παρόχου',
+  CONTENT_UNAVAILABLE: 'Το περιεχόμενο δεν ανακτήθηκε',
+  CONTENT_EMPTY: 'Κενό περιεχόμενο μετά την κανονικοποίηση',
+  CONTAINS_CREDENTIALS: 'Πιθανά διαπιστευτήρια στο κείμενο',
+  CONTENT_BLOCKED_SENSITIVE: 'Μπλοκαρίστηκε από τη λογοκρισία',
+};
+
+/**
+ * `null` σημαίνει «μήνυμα πριν την καταγραφή λόγου» (D37: κανένα backfill) ή
+ * έκβαση που δεν έχει λόγο — παύλα, όχι εφευρημένη εξήγηση.
+ *
+ * Άγνωστος κωδικός επιστρέφεται **αυτούσιος**: ένα enum που μεγάλωσε στο api
+ * δεν επιτρέπεται να εξαφανίσει πληροφορία από την οθόνη.
+ */
+export function decisionReasonLabel(reason: DecisionReason | null): string {
+  if (reason === null) {
+    return '—';
+  }
+
+  return DECISION_REASON_LABEL[reason] ?? String(reason);
 }
 
 /**
