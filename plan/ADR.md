@@ -404,6 +404,11 @@ CommonJS για χάρη του Nest.
   μοντέλο, μόλις δει ότι το run που εκτελεί δεν είναι πια δικό του — ώστε ένα
   run που έκλεισε ο reaper να μην ξαναγραφτεί σιωπηλά από τον worker του που
   ζούσε ακόμη.
+- Ο λόγος της απόφασης είναι δεδομένο της Mongo, όχι log (D37) — το
+  processed_messages κρατά decisionReason (closed enum) και decisionDetail
+  (κωδικός διάγνωσης, ποτέ περιεχόμενο email) για κάθε SKIP και NEEDS_REVIEW,
+  φιλτραρίσιμο από το GET /admin/messages και ορατό στο Triage Explorer.
+  Χωρίς backfill: τα ιστορικά μηνύματα διαβάζονται ως null.
 
 ## TRADEOFFS
 

@@ -654,7 +654,7 @@ web, 84 των scripts — όλα πράσινα). Τα παρακάτω είν�
 | Σελίδα | Τι δείχνει |
 |---|---|
 | `/` **Dashboard** | Τι αποφάσισε το σύστημα τις τελευταίες ώρες (24h / 7 μέρες): κατανομή status, ποιος έκρινε (κανόνας, thread, LLM, fallback), και ο πίνακας του shadow report — τι *θα* γινόταν ticket. |
-| `/triage` **Triage** | Κάθε μήνυμα που πέρασε από την pipeline, με φίλτρα (status, ποιος έκρινε, αναζήτηση σε θέμα/αποστολέα, εύρος ημερομηνιών) και σελιδοποίηση **server-side**. |
+| `/triage` **Triage** | Κάθε μήνυμα που πέρασε από την pipeline, με φίλτρα (status, ποιος έκρινε, λόγος της απόφασης, αναζήτηση σε θέμα/αποστολέα, εύρος ημερομηνιών) και σελιδοποίηση **server-side**. |
 | `/triage/:id` **Λεπτομέρεια** | Η απάντηση στο «γιατί αυτό το email κατέληξε εκεί;»: η απόφαση με το confidence και την αιτιολόγησή της, το ticket, και το πλήρες audit της κλήσης στο LLM (μοντέλο, tokens, latency, prompt version, ό,τι είδε το μοντέλο μετά το redact). |
 | `/settings` **Ρυθμίσεις** | Η φόρμα που παράγεται από το schema του api· κάθε αλλαγή πιάνει χωρίς restart. |
 | `/history` **Ιστορικό** | Ποιος άλλαξε τι και πότε, με diff ανά αλλαγή. |
@@ -1117,7 +1117,7 @@ Nuxt, που προσθέτει το bearer token (D22) — π.χ. `/api/admin/m
 
 | Endpoint | Auth | Τι επιστρέφει |
 |---|---|---|
-| `GET /admin/messages` | bearer | Λίστα μηνυμάτων. Φίλτρα: `status`, `decisionPath`, `q` (θέμα/αποστολέας), `from`, `to`, `page`, `pageSize`. Σελιδοποίηση server-side· άκυρη παράμετρος → `422` με το όνομά της. |
+| `GET /admin/messages` | bearer | Λίστα μηνυμάτων. Φίλτρα: `status`, `decisionPath`, `reason` (ο λόγος της απόφασης, D37), `q` (θέμα/αποστολέας), `from`, `to`, `page`, `pageSize`. Σελιδοποίηση server-side· άκυρη παράμετρος → `422` με το όνομά της. |
 | `GET /admin/messages/:zohoMessageId` | bearer | Η λεπτομέρεια ενός μηνύματος μαζί με το `classification_audit` του. `404` αν δεν υπάρχει. |
 | `GET /admin/stats?hours=N` | bearer | Aggregates ανά status και decision path για τις τελευταίες `N` ώρες. |
 | `GET /admin/shadow-report?from=&to=` | bearer | Η αναφορά shadow mode (JSON). Χωρίς παραμέτρους: τελευταίο 24ωρο. |
