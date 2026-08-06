@@ -122,6 +122,9 @@ scripts/        zero-dep εργαλεία (zoho-discover, smoke) — μένου�
 ## Εντολές
 
 ```bash
+pnpm start:all            # build + api (:3000) + web (:3001) μαζί, κοινή μοίρα στο Ctrl+C
+                          # -- --no-build για σήκωμα χωρίς build
+
 pnpm start:prod           # api από το build (:3000) — cwd apps/api, αλλιώς χάνει το .env
 HOST=127.0.0.1 PORT=3001 pnpm --filter @auto-tickets/web preview   # web (:3001)
 

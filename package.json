@@ -14,6 +14,7 @@
     "start:dev": "pnpm --filter @auto-tickets/api start:dev",
     "start:debug": "pnpm --filter @auto-tickets/api start:debug",
     "start:prod": "pnpm --filter @auto-tickets/api start:prod",
+    "start:all": "node scripts/start-all.mjs",
     "lint": "pnpm --filter @auto-tickets/api lint",
     "test": "pnpm --filter @auto-tickets/api test",
     "test:watch": "pnpm --filter @auto-tickets/api test:watch",

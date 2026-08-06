@@ -474,6 +474,17 @@ pnpm dev
 #### Production build και τρέξιμο (χωρίς watch)
 
 ```bash
+pnpm start:all                                      # build + api (:3000) + web (:3001)
+```
+
+Ένα Ctrl+C σταματά και τα δύο, και αν πέσει το ένα φεύγει και το άλλο — ένα
+api που κρασάρει δεν αφήνει πίσω του web που δείχνει σφάλματα δικτύου σαν να
+φταίει το UI. Ορίσματα: `--no-build` (σήκωμα χωρίς build), `--web-port`,
+`--web-host`. Zero-dep, στο `scripts/start-all.mjs`.
+
+Χειροκίνητα, όταν θέλεις τα δύο σε ξεχωριστά terminals:
+
+```bash
 pnpm build                                          # shared → api → web
 
 pnpm start:prod                                     # api  → :3000
